@@ -258,6 +258,9 @@ export interface vtkObject {
    * const newActor = vtk(JSON.parse(actorStr));
    * ```
    *
+   * A reference back to an object that is already being serialized
+   * becomes null, like a reference to a deleted object.
+   *
    * Pass `{ preserveTypedArrays: true }` to keep TypedArrays
    * without converting and copying to plain Arrays. Useful for
    * structured clone / postMessage transfers.
