@@ -92,9 +92,9 @@ export interface vtkTimeStepBasedAnimationHandler extends vtkObject {
   getApplySettings(): Nullable<ApplySettings>;
 
   /**
-   * Gets the metadata passed at construction.
+   * Gets the metadata passed at construction or to `setScene()`.
    */
-  getOriginalMetada(): object | undefined;
+  getOriginalMetadata(): Nullable<object>;
 
   getRenderers(): vtkRenderer[];
   setRenderers(renderers: vtkRenderer[]): boolean;
