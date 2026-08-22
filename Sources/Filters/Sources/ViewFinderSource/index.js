@@ -3,6 +3,9 @@ import vtkMatrixBuilder from 'vtk.js/Sources/Common/Core/MatrixBuilder';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 
 function vtkViewFinderSource(publicAPI, model) {
+  // Set our className
+  model.classHierarchy.push('vtkViewFinderSource');
+
   publicAPI.requestData = (inData, outData) => {
     const dataset = outData[0]?.initialize() || vtkPolyData.newInstance();
 
@@ -117,7 +120,7 @@ export function extend(publicAPI, model, initialValues = {}) {
 
 // ----------------------------------------------------------------------------
 
-export const newInstance = macro.newInstance(extend, 'vtkArrow2DSource');
+export const newInstance = macro.newInstance(extend, 'vtkViewFinderSource');
 
 // ----------------------------------------------------------------------------
 
