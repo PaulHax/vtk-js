@@ -291,11 +291,16 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
       }
 
       const numberOfPoints = options.points.getNumberOfPoints();
-      const packedVBO = new Float32Array(numberOfPoints * model.blockSize);
-      let vboidx = 0;
-
       const { useShiftAndScale, coordShift, coordScale } =
         computeCoordShiftAndScale(options.points);
+      const packedVBO =
+        !useShiftAndScale &&
+        model.blockSize === 3 &&
+        pointData instanceof Float32Array &&
+        options.points.getNumberOfComponents() === 3
+          ? pointData
+          : new Float32Array(numberOfPoints * model.blockSize);
+      let vboidx = 0;
 
       if (useShiftAndScale) {
         publicAPI.setCoordShiftAndScale(coordShift, coordScale);
@@ -303,7 +308,11 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
         publicAPI.setCoordShiftAndScale(null, null);
       }
 
-      for (let pointId = 0; pointId < numberOfPoints; pointId++) {
+      for (
+        let pointId = 0;
+        packedVBO !== pointData && pointId < numberOfPoints;
+        pointId++
+      ) {
         pointIdx = pointId * 3;
         if (!model.coordShiftAndScaleEnabled) {
           packedVBO[vboidx++] = pointData[pointIdx++];
@@ -343,9 +352,18 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
       publicAPI.upload(packedVBO, ObjectType.ARRAY_BUFFER);
 
       if (model.colorBO) {
-        const packedUCVBO = new Uint8Array(numberOfPoints * 4);
+        const packedUCVBO =
+          colorComponents === 4 &&
+          (colorData instanceof Uint8Array ||
+            colorData instanceof Uint8ClampedArray)
+            ? colorData
+            : new Uint8Array(numberOfPoints * 4);
         let ucidx = 0;
-        for (let pointId = 0; pointId < numberOfPoints; pointId++) {
+        for (
+          let pointId = 0;
+          packedUCVBO !== colorData && pointId < numberOfPoints;
+          pointId++
+        ) {
           colorIdx = pointId * colorComponents;
           packedUCVBO[ucidx++] = colorData[colorIdx++];
           packedUCVBO[ucidx++] = colorData[colorIdx++];
