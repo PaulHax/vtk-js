@@ -618,6 +618,10 @@ function vtkOpenGLTexture(publicAPI, model) {
     return sx * sy * sz;
   }
 
+  function getExtentValueCount(extent) {
+    return getExtentPixelCount(extent) * model.components;
+  }
+
   //----------------------------------------------------------------------------
 
   /**
@@ -636,21 +640,18 @@ function vtkOpenGLTexture(publicAPI, model) {
     const [xmin, xmax, ymin, ymax, zmin, zmax] = extent;
     const [dx, dy] = dataDims;
     const sxy = dx * dy;
+    const components = model.components;
 
     let writeOffset = outOffset;
     for (let zi = zmin; zi <= zmax; zi++) {
       const zOffset = zi * sxy;
       for (let yi = ymin; yi <= ymax; yi++) {
         const zyOffset = zOffset + yi * dx;
-        // explicit alternative to data.subarray,
-        // due to potential perf issues on v8
-        for (
-          let readOffset = zyOffset + xmin, end = zyOffset + xmax;
-          readOffset <= end;
-          readOffset++, writeOffset++
-        ) {
-          outArray[writeOffset] = data[readOffset];
-        }
+        const readStart = (zyOffset + xmin) * components;
+        const readEnd = (zyOffset + xmax + 1) * components;
+        const row = data.subarray(readStart, readEnd);
+        outArray.set(row, writeOffset);
+        writeOffset += row.length;
       }
     }
   }
@@ -667,17 +668,17 @@ function vtkOpenGLTexture(publicAPI, model) {
    */
   function readExtents(data, extents, typedArrayConstructor = null) {
     const constructor = typedArrayConstructor || data.constructor;
-    const numPixels = extents.reduce(
-      (count, extent) => count + getExtentPixelCount(extent),
+    const numValues = extents.reduce(
+      (count, extent) => count + getExtentValueCount(extent),
       0
     );
-    const extentPixels = new constructor(numPixels);
+    const extentPixels = new constructor(numValues);
     const dataDims = [model.width, model.height, model.depth];
 
     let writeOffset = 0;
     extents.forEach((extent) => {
       readExtentIntoArray(data, dataDims, extent, extentPixels, writeOffset);
-      writeOffset += getExtentPixelCount(extent);
+      writeOffset += getExtentValueCount(extent);
     });
 
     return extentPixels;
@@ -817,6 +818,27 @@ function vtkOpenGLTexture(publicAPI, model) {
       return true;
     }
     return false;
+  }
+
+  function canUploadTypedArrayDirectly(data) {
+    switch (model.openGLDataType) {
+      case model.context.BYTE:
+        return data instanceof Int8Array;
+      case model.context.UNSIGNED_BYTE:
+        return data instanceof Uint8Array || data instanceof Uint8ClampedArray;
+      case model.context.SHORT:
+        return data instanceof Int16Array;
+      case model.context.UNSIGNED_SHORT:
+        return data instanceof Uint16Array;
+      case model.context.INT:
+        return data instanceof Int32Array;
+      case model.context.UNSIGNED_INT:
+        return data instanceof Uint32Array;
+      case model.context.FLOAT:
+        return data instanceof Float32Array;
+      default:
+        return false;
+    }
   }
 
   //----------------------------------------------------------------------------
@@ -1581,12 +1603,16 @@ function vtkOpenGLTexture(publicAPI, model) {
     // Create an array of texture with one texture
     const dataArray = [dataToUse];
     const is3DArray = true;
-    const pixData = publicAPI.updateArrayDataTypeForGL(
-      dataTypeToUse,
-      dataArray,
-      is3DArray,
-      rebuildEntireTexture ? [] : updatedExtents
-    );
+    const directSubExtentUpload =
+      !rebuildEntireTexture && canUploadTypedArrayDirectly(dataToUse);
+    const pixData = directSubExtentUpload
+      ? dataArray
+      : publicAPI.updateArrayDataTypeForGL(
+          dataTypeToUse,
+          dataArray,
+          is3DArray,
+          rebuildEntireTexture ? [] : updatedExtents
+        );
 
     // Source texture data from the PBO.
     // model.context.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -1636,30 +1662,64 @@ function vtkOpenGLTexture(publicAPI, model) {
     } else if (hasUpdatedExtents) {
       const extentPixels = pixData[0];
       let readOffset = 0;
-      for (let i = 0; i < updatedExtents.length; i++) {
-        const extent = updatedExtents[i];
-        const extentSize = getExtentSize(extent);
-        const extentPixelCount = getExtentPixelCount(extent);
-        const textureData = new extentPixels.constructor(
-          extentPixels.buffer,
-          readOffset,
-          extentPixelCount
-        );
-        readOffset += textureData.byteLength;
+      try {
+        for (let i = 0; i < updatedExtents.length; i++) {
+          const extent = updatedExtents[i];
+          const extentSize = getExtentSize(extent);
+          let textureData = extentPixels;
+          if (directSubExtentUpload) {
+            model.context.pixelStorei(
+              model.context.UNPACK_ROW_LENGTH,
+              model.width
+            );
+            model.context.pixelStorei(
+              model.context.UNPACK_IMAGE_HEIGHT,
+              model.height
+            );
+            model.context.pixelStorei(
+              model.context.UNPACK_SKIP_PIXELS,
+              extent[0]
+            );
+            model.context.pixelStorei(
+              model.context.UNPACK_SKIP_ROWS,
+              extent[2]
+            );
+            model.context.pixelStorei(
+              model.context.UNPACK_SKIP_IMAGES,
+              extent[4]
+            );
+          } else {
+            const extentValueCount = getExtentValueCount(extent);
+            textureData = new extentPixels.constructor(
+              extentPixels.buffer,
+              readOffset,
+              extentValueCount
+            );
+            readOffset += textureData.byteLength;
+          }
 
-        model.context.texSubImage3D(
-          model.target,
-          0,
-          extent[0],
-          extent[2],
-          extent[4],
-          extentSize[0],
-          extentSize[1],
-          extentSize[2],
-          model.format,
-          model.openGLDataType,
-          textureData
-        );
+          model.context.texSubImage3D(
+            model.target,
+            0,
+            extent[0],
+            extent[2],
+            extent[4],
+            extentSize[0],
+            extentSize[1],
+            extentSize[2],
+            model.format,
+            model.openGLDataType,
+            textureData
+          );
+        }
+      } finally {
+        if (directSubExtentUpload) {
+          model.context.pixelStorei(model.context.UNPACK_ROW_LENGTH, 0);
+          model.context.pixelStorei(model.context.UNPACK_IMAGE_HEIGHT, 0);
+          model.context.pixelStorei(model.context.UNPACK_SKIP_PIXELS, 0);
+          model.context.pixelStorei(model.context.UNPACK_SKIP_ROWS, 0);
+          model.context.pixelStorei(model.context.UNPACK_SKIP_IMAGES, 0);
+        }
       }
     }
 
