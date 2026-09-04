@@ -81,6 +81,40 @@ function vtkOpenGLBufferObject(publicAPI, model) {
     return true;
   };
 
+  publicAPI.allocate = (byteLength, type) => {
+    const alreadyGenerated = publicAPI.generateBuffer(type);
+    if (!alreadyGenerated || !Number.isInteger(byteLength) || byteLength < 0) {
+      error = 'Trying to allocate an incompatible buffer or invalid size.';
+      return false;
+    }
+    model.context.bindBuffer(convertType(internalType), internalHandle);
+    model.context.bufferData(
+      convertType(internalType),
+      byteLength,
+      model.context.DYNAMIC_DRAW
+    );
+    model.allocatedGPUMemoryInBytes = byteLength;
+    dirty = false;
+    return true;
+  };
+
+  publicAPI.uploadRange = (data, type, byteOffset = 0) => {
+    const alreadyGenerated = publicAPI.generateBuffer(type);
+    const byteLength = data.length * data.BYTES_PER_ELEMENT;
+    if (
+      !alreadyGenerated ||
+      dirty ||
+      byteOffset < 0 ||
+      byteOffset + byteLength > model.allocatedGPUMemoryInBytes
+    ) {
+      error = 'Trying to update an incompatible or unallocated buffer range.';
+      return false;
+    }
+    model.context.bindBuffer(convertType(internalType), internalHandle);
+    model.context.bufferSubData(convertType(internalType), byteOffset, data);
+    return true;
+  };
+
   publicAPI.bind = () => {
     if (!internalHandle) {
       return false;

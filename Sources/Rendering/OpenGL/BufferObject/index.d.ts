@@ -22,6 +22,12 @@ export interface vtkOpenGLBufferObject extends vtkObject {
    */
   upload(data: any, type: any): boolean;
 
+  /** Allocates buffer storage without uploading initial contents. */
+  allocate(byteLength: number, type: any): boolean;
+
+  /** Replaces a byte range in an existing allocation without reallocating. */
+  uploadRange(data: any, type: any, byteOffset?: number): boolean;
+
   /**
    * Binds the buffer object.
    * @returns {boolean} Whether the binding was successful.
