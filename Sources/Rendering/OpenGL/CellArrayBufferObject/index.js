@@ -273,21 +273,40 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
     let custIdx = 0;
 
     if (canUseIndexedVBO(options)) {
-      const { indices: indexArray, cellCount } = buildIndexArray(
-        cellArray,
-        inRep,
-        outRep,
-        options
-      );
-      if (!model.indexBO) {
-        model.indexBO = vtkBufferObject.newInstance();
-      }
-      model.indexBO.setOpenGLRenderWindow(model._openGLRenderWindow);
-      model.indexBO.upload(indexArray, ObjectType.ELEMENT_ARRAY_BUFFER);
-      if (indexArray instanceof Uint16Array) {
-        model.indexElementType = model.context.UNSIGNED_SHORT;
-      } else {
-        model.indexElementType = model.context.UNSIGNED_INT;
+      const useUint16 = options.points.getNumberOfPoints() <= 0xffff;
+      const canReuseIndices =
+        model.indexBuildState &&
+        model.indexBuildState.cellArray === cellArray &&
+        model.indexBuildState.cellMTime === cellArray.getMTime() &&
+        model.indexBuildState.inRep === inRep &&
+        model.indexBuildState.outRep === outRep &&
+        model.indexBuildState.useUint16 === useUint16 &&
+        model.indexBO?.isReady();
+
+      if (!canReuseIndices) {
+        const { indices: indexArray, cellCount } = buildIndexArray(
+          cellArray,
+          inRep,
+          outRep,
+          options
+        );
+        if (!model.indexBO) {
+          model.indexBO = vtkBufferObject.newInstance();
+        }
+        model.indexBO.setOpenGLRenderWindow(model._openGLRenderWindow);
+        model.indexBO.upload(indexArray, ObjectType.ELEMENT_ARRAY_BUFFER);
+        model.indexElementType = useUint16
+          ? model.context.UNSIGNED_SHORT
+          : model.context.UNSIGNED_INT;
+        model.indexBuildState = {
+          cellArray,
+          cellMTime: cellArray.getMTime(),
+          inRep,
+          outRep,
+          useUint16,
+          cellCount,
+          elementCount: indexArray.length,
+        };
       }
 
       const numberOfPoints = options.points.getNumberOfPoints();
@@ -360,14 +379,15 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
         model.colorBO.upload(packedUCVBO, ObjectType.ARRAY_BUFFER);
       }
 
-      model.elementCount = indexArray.length;
+      model.elementCount = model.indexBuildState.elementCount;
       model.indexed = true;
-      return cellCount;
+      return model.indexBuildState.cellCount;
     }
 
     if (model.indexBO) {
       model.indexBO.releaseGraphicsResources();
     }
+    model.indexBuildState = null;
     model.indexed = false;
     model.indexElementType = null;
 
@@ -552,6 +572,7 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
     if (model.indexBO) {
       model.indexBO.releaseGraphicsResources();
     }
+    model.indexBuildState = null;
     if (model.colorBO) {
       model.colorBO.releaseGraphicsResources();
     }
@@ -574,6 +595,7 @@ const DEFAULT_VALUES = {
   elementCount: 0,
   indexed: false,
   indexBO: null,
+  indexBuildState: null,
   indexElementType: null,
   stride: 0,
   colorBOStride: 0,
