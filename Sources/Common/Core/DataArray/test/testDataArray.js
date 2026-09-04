@@ -10,6 +10,28 @@ it('Test vtkDataArray instance', () => {
   expect(instance, 'newInstance should create an instance').toBeTruthy();
 });
 
+it('records a ranged data change for consumers that have the previous MTime', () => {
+  const values = new Float32Array(12);
+  const array = vtkDataArray.newInstance({
+    numberOfComponents: 3,
+    values,
+  });
+  const previousMTime = array.getMTime();
+
+  values.fill(2, 3, 6);
+  array.dataChange(3, 6);
+
+  expect(array.getDataChange()).toEqual({
+    previousMTime,
+    mtime: array.getMTime(),
+    startValue: 3,
+    endValue: 6,
+  });
+
+  array.dataChange();
+  expect(array.getDataChange()).toBeNull();
+});
+
 it('Test vtkDataArray getRange function with single-channel data.', () => {
   // create a data array with a single channel.
   const newArray = new Uint16Array(256 * 3);

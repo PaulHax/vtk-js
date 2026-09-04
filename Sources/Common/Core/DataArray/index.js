@@ -178,21 +178,46 @@ function vtkDataArray(publicAPI, model) {
     return true;
   }
 
-  publicAPI.dataChange = () => {
+  publicAPI.dataChange = (startValue, endValue) => {
     model.ranges = null;
+    const previousMTime = publicAPI.getMTime();
     publicAPI.modified();
+    if (
+      Number.isInteger(startValue) &&
+      Number.isInteger(endValue) &&
+      startValue >= 0 &&
+      endValue > startValue &&
+      endValue <= model.size
+    ) {
+      model.lastDataChange = {
+        previousMTime,
+        mtime: publicAPI.getMTime(),
+        startValue,
+        endValue,
+      };
+    } else {
+      model.lastDataChange = null;
+    }
   };
+
+  publicAPI.getDataChange = () => model.lastDataChange;
 
   publicAPI.allocate = (extraNumTuples) => {
     resize(publicAPI.getNumberOfTuples() + extraNumTuples);
   };
 
   publicAPI.resize = (requestedNumTuples) => {
+    const previousValues = model.values;
+    const previousSize = model.size;
     resize(requestedNumTuples);
     const newSize = requestedNumTuples * publicAPI.getNumberOfComponents();
     if (model.size !== newSize) {
       model.size = newSize;
-      publicAPI.dataChange();
+      if (model.values === previousValues && newSize > previousSize) {
+        publicAPI.dataChange(previousSize, newSize);
+      } else {
+        publicAPI.dataChange();
+      }
       return true;
     }
     return false;
@@ -417,6 +442,7 @@ function vtkDataArray(publicAPI, model) {
   publicAPI.getNumberOfComponents = () => model.numberOfComponents;
   publicAPI.getNumberOfValues = () => model.size;
   publicAPI.getNumberOfTuples = () => model.size / model.numberOfComponents;
+  publicAPI.getCapacity = () => model.values.length / model.numberOfComponents;
   publicAPI.getDataType = () => model.dataType;
   /* eslint-disable no-use-before-define */
   publicAPI.newClone = () =>
@@ -460,6 +486,7 @@ function vtkDataArray(publicAPI, model) {
       jsonArchive.values = Array.from(jsonArchive.values);
     }
     delete jsonArchive.buffer;
+    delete jsonArchive.lastDataChange;
 
     // Clean any empty data
     Object.keys(jsonArchive).forEach((keyName) => {
@@ -567,6 +594,7 @@ const DEFAULT_VALUES = {
   numberOfComponents: 1,
   dataType: DefaultDataType,
   rangeTuple: [0, 0],
+  lastDataChange: null,
   // size: undefined,
   // values: null,
   // ranges: null,

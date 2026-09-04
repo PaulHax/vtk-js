@@ -35,6 +35,9 @@ export interface IDataArrayInitialValues {
 }
 
 export interface vtkDataArray extends vtkObject {
+  /** Number of tuples that fit in the current underlying allocation. */
+  getCapacity(): number;
+
   /**
    * Get the size, in bytes, of the lowest-level element of an array.
    */
@@ -67,7 +70,22 @@ export interface vtkDataArray extends vtkObject {
    * to get the underlying array with `getData()`, modify it, and then call
    * `dataChange()`.
    */
-  dataChange(): void;
+  dataChange(startValue?: number, endValue?: number): void;
+
+  /**
+   * Describes the most recent ranged data change. Indices address scalar
+   * values, `endValue` is exclusive, and `previousMTime` lets a consumer prove
+   * that it did not miss an earlier change. Returns null for an unbounded
+   * change.
+   */
+  getDataChange(): Nullable<
+    Readonly<{
+      previousMTime: number;
+      mtime: number;
+      startValue: number;
+      endValue: number;
+    }>
+  >;
 
   /**
    * Get the range of the given component.
