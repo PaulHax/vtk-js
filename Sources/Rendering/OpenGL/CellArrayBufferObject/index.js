@@ -176,6 +176,21 @@ function buildIndexArray(cellArray, inRep, outRep, options) {
   return { indices, cellCount };
 }
 
+function getUploadRange(dataArray, previousMTime, values) {
+  const change = dataArray?.getDataChange?.();
+  if (
+    !change ||
+    change.previousMTime !== previousMTime ||
+    change.mtime !== dataArray.getMTime()
+  ) {
+    return null;
+  }
+  return {
+    byteOffset: change.startValue * values.BYTES_PER_ELEMENT,
+    values: values.subarray(change.startValue, change.endValue),
+  };
+}
+
 // ----------------------------------------------------------------------------
 // vtkOpenGLCellArrayBufferObject methods
 // ----------------------------------------------------------------------------
@@ -183,6 +198,9 @@ function buildIndexArray(cellArray, inRep, outRep, options) {
 function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLCellArrayBufferObject');
+
+  publicAPI.getVertexAllocatedGPUMemoryInBytes =
+    publicAPI.getAllocatedGPUMemoryInBytes;
 
   publicAPI.setType(ObjectType.ARRAY_BUFFER);
 
@@ -349,7 +367,45 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
         }
       }
 
-      publicAPI.upload(packedVBO, ObjectType.ARRAY_BUFFER);
+      const previousVertexState = model.vertexBuildState;
+      const canUpdateVertexRange =
+        previousVertexState &&
+        previousVertexState.points === options.points &&
+        previousVertexState.blockSize === model.blockSize &&
+        packedVBO === pointData &&
+        publicAPI.isReady() &&
+        publicAPI.getVertexAllocatedGPUMemoryInBytes() >= packedVBO.byteLength;
+      const vertexUpload = canUpdateVertexRange
+        ? getUploadRange(
+            options.points,
+            previousVertexState.pointsMTime,
+            pointData
+          )
+        : null;
+      const vertexCapacityBytes =
+        options.points.getCapacity() *
+        options.points.getNumberOfComponents() *
+        pointData.BYTES_PER_ELEMENT;
+      if (vertexUpload) {
+        publicAPI.uploadRange(
+          vertexUpload.values,
+          ObjectType.ARRAY_BUFFER,
+          vertexUpload.byteOffset
+        );
+      } else if (
+        packedVBO === pointData &&
+        vertexCapacityBytes > packedVBO.byteLength
+      ) {
+        publicAPI.allocate(vertexCapacityBytes, ObjectType.ARRAY_BUFFER);
+        publicAPI.uploadRange(packedVBO, ObjectType.ARRAY_BUFFER, 0);
+      } else {
+        publicAPI.upload(packedVBO, ObjectType.ARRAY_BUFFER);
+      }
+      model.vertexBuildState = {
+        points: options.points,
+        pointsMTime: options.points.getMTime(),
+        blockSize: model.blockSize,
+      };
 
       if (model.colorBO) {
         const packedUCVBO =
@@ -386,6 +442,7 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
     if (model.indexBO) {
       model.indexBO.releaseGraphicsResources();
     }
+    model.vertexBuildState = null;
     model.indexed = false;
     model.indexElementType = null;
 
@@ -570,6 +627,7 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
     if (model.indexBO) {
       model.indexBO.releaseGraphicsResources();
     }
+    model.vertexBuildState = null;
     if (model.colorBO) {
       model.colorBO.releaseGraphicsResources();
     }
@@ -592,6 +650,7 @@ const DEFAULT_VALUES = {
   elementCount: 0,
   indexed: false,
   indexBO: null,
+  vertexBuildState: null,
   indexElementType: null,
   stride: 0,
   colorBOStride: 0,
