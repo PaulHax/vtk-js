@@ -1034,32 +1034,8 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
 
     // do we need lighting?
     if (actor.getProperty().getLighting() && needLighting) {
-      // consider the lighting complexity to determine which case applies
-      // simple headlight, Light Kit, the whole feature set of VTK
-      lightComplexity = 0;
-      const lights = ren.getLightsByReference();
-      for (let index = 0; index < lights.length; ++index) {
-        const light = lights[index];
-        const status = light.getSwitch();
-        if (status > 0) {
-          numberOfLights++;
-          if (lightComplexity === 0) {
-            lightComplexity = 1;
-          }
-        }
-
-        if (
-          lightComplexity === 1 &&
-          (numberOfLights > 1 ||
-            light.getIntensity() !== 1.0 ||
-            !light.lightTypeIsHeadLight())
-        ) {
-          lightComplexity = 2;
-        }
-        if (lightComplexity < 3 && light.getPositional()) {
-          lightComplexity = 3;
-        }
-      }
+      lightComplexity = model._openGLRenderer.getLightingComplexity();
+      numberOfLights = model._openGLRenderer.getLightingCount();
     }
 
     let needRebuild = false;

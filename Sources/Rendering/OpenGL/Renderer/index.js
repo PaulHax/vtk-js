@@ -33,21 +33,41 @@ function vtkOpenGLRenderer(publicAPI, model) {
   };
 
   publicAPI.updateLights = () => {
-    let count = 0;
-
-    const lights = model.renderable.getLightsByReference();
-    for (let index = 0; index < lights.length; ++index) {
-      if (lights[index].getSwitch() > 0.0) {
-        count++;
+    const classify = (lights) => {
+      let count = 0;
+      let complexity = 0;
+      for (let index = 0; index < lights.length; ++index) {
+        const light = lights[index];
+        if (light.getSwitch() > 0.0) {
+          count++;
+          if (complexity === 0) complexity = 1;
+        }
+        if (
+          complexity === 1 &&
+          (count > 1 ||
+            light.getIntensity() !== 1.0 ||
+            !light.lightTypeIsHeadLight())
+        ) {
+          complexity = 2;
+        }
+        if (complexity < 3 && light.getPositional()) {
+          complexity = 3;
+        }
       }
-    }
+      return { count, complexity };
+    };
 
-    if (!count) {
+    let classification = classify(model.renderable.getLightsByReference());
+
+    if (!classification.count) {
       vtkDebugMacro('No lights are on, creating one.');
       model.renderable.createLight();
+      classification = classify(model.renderable.getLightsByReference());
     }
 
-    return count;
+    model.lightingCount = classification.count;
+    model.lightingComplexity = classification.complexity;
+    return classification.count;
   };
 
   publicAPI.zBufferPass = (prepass) => {
@@ -198,6 +218,8 @@ const DEFAULT_VALUES = {
   context: null,
   _openGLRenderWindow: null,
   selector: null,
+  lightingCount: 0,
+  lightingComplexity: 0,
 };
 
 // ----------------------------------------------------------------------------
@@ -209,7 +231,11 @@ export function extend(publicAPI, model, initialValues = {}) {
   vtkViewNode.extend(publicAPI, model, initialValues);
 
   // Build VTK API
-  macro.get(publicAPI, model, ['shaderCache']);
+  macro.get(publicAPI, model, [
+    'shaderCache',
+    'lightingCount',
+    'lightingComplexity',
+  ]);
 
   macro.setGet(publicAPI, model, ['selector']);
 
