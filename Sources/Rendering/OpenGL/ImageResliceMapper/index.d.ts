@@ -4,6 +4,7 @@ import { vtkImageProperty } from '../../Core/ImageProperty';
 import { vtkImageSlice } from '../../Core/ImageSlice';
 import { vtkRenderer } from '../../Core/Renderer';
 import vtkOpenGLTexture from '../Texture';
+import vtkOpenGLRenderWindow from '../RenderWindow';
 import vtkPolyData from '../../../Common/DataModel/PolyData';
 import { vtkRenderPass } from '../../SceneGraph/RenderPass';
 import { IViewNodeInitialValues, vtkViewNode } from '../../SceneGraph/ViewNode';
@@ -54,6 +55,9 @@ export interface IOpenGLImageResliceMapperInitialValues extends IViewNodeInitial
 }
 
 export interface vtkOpenGLImageResliceMapper extends vtkViewNode {
+  /** Release the GPU resources this mapper owns and its hold on shared textures. */
+  releaseGraphicsResources(renderWindow?: vtkOpenGLRenderWindow): void;
+
   /**
    * Apply the shader replacements a renderable declares under its OpenGL view
    * specific properties.

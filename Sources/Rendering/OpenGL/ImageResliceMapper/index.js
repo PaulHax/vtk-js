@@ -119,20 +119,38 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     increaseGraphicsResourceCount(openGLRenderWindow, newResourceCoreObject);
   }
 
-  function unregisterGraphicsResources(renderWindow) {
+  publicAPI.releaseGraphicsResources = (
+    renderWindow = model._openGLRenderWindow
+  ) => {
+    if (!renderWindow) {
+      return;
+    }
     // The tris helper is not shared
     model.tris.releaseGraphicsResources(renderWindow);
     // Convert to an array using the spread operator as Firefox doesn't support Iterator.forEach()
     [...graphicsResourceReferenceCount.keys()].forEach((coreObject) =>
       renderWindow.unregisterGraphicsResourceUser(coreObject, publicAPI)
     );
-    // The default lookup textures are not shared
-    [model._defaultColorTexture, model._defaultPwfTexture].forEach((entry) =>
-      entry?.oglObject.releaseGraphicsResources(renderWindow)
-    );
+    // Forget the counts so that the next render registers with its own window
+    graphicsResourceReferenceCount.clear();
+    model._scalarTexturesCore = [];
+    model._colorTextureCore = null;
+    model._pwfTextureCore = null;
+    // The default lookup and label outline textures are not shared
+    [
+      model._defaultColorTexture?.oglObject,
+      model._defaultPwfTexture?.oglObject,
+      model.labelOutlineThicknessTexture,
+      model.labelOutlineOpacityTexture,
+    ].forEach((texture) => texture?.releaseGraphicsResources(renderWindow));
     model._defaultColorTexture = null;
     model._defaultPwfTexture = null;
-  }
+    model.labelOutlineThicknessTexture = null;
+    model.labelOutlineOpacityTexture = null;
+    // Upload the geometry again on the next render, even when shared textures
+    // outlive the release
+    model.VBOBuildTime.set({ mtime: 0 });
+  };
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -156,8 +174,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         !oldOglRenderWindow.isDeleted() &&
         oldOglRenderWindow !== model._openGLRenderWindow
       ) {
-        // Unregister the mapper when the render window changes
-        unregisterGraphicsResources(oldOglRenderWindow);
+        publicAPI.releaseGraphicsResources(oldOglRenderWindow);
       }
       model.context = model._openGLRenderWindow.getContext();
       model.tris.setOpenGLRenderWindow(model._openGLRenderWindow);
@@ -2004,7 +2021,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     );
     // the width too, so that a new width rebuilds the texture
     const hash = `${dataHash}:${model.renderable.getLabelOutlineTextureWidth()}`;
-    if (hash === model[hashKey]) {
+    if (hash === model[hashKey] && model[textureKey]?.getHandle()) {
       return;
     }
     model[hashKey] = hash;
@@ -2054,19 +2071,10 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     model._externalOpenGLTexture = true;
   };
 
-  publicAPI.delete = macro.chain(() => {
-    if (model._openGLRenderWindow) {
-      unregisterGraphicsResources(model._openGLRenderWindow);
-    }
-    if (model.labelOutlineThicknessTexture) {
-      model.labelOutlineThicknessTexture.releaseGraphicsResources();
-      model.labelOutlineThicknessTexture = null;
-    }
-    if (model.labelOutlineOpacityTexture) {
-      model.labelOutlineOpacityTexture.releaseGraphicsResources();
-      model.labelOutlineOpacityTexture = null;
-    }
-  }, publicAPI.delete);
+  publicAPI.delete = macro.chain(
+    () => publicAPI.releaseGraphicsResources(),
+    publicAPI.delete
+  );
 }
 
 // ----------------------------------------------------------------------------

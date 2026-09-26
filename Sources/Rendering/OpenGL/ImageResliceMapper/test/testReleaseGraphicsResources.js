@@ -1,13 +1,18 @@
 import { it, expect } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
-import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
+import {
+  createTrackedRenderView,
+  expectSameImageAfterRelease,
+} from 'vtk.js/Sources/Testing/renderTestUtils';
 
+import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkOpenGLImageResliceMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageResliceMapper';
+import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 
@@ -119,13 +124,103 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'frees its default lookup textures when the slice leaves the scene',
   () => {
     const gc = testUtils.createGarbageCollector();
-    const { tracker, renderer, renderWindow, actor } = renderResliceSlice(gc);
-    const objectsInScene = tracker.count();
+    const { tracker, renderer, renderWindow, actor, emptySceneObjects } =
+      renderResliceSlice(gc);
+    expect(tracker.count()).toBeGreaterThan(emptySceneObjects);
 
     renderer.removeActor(actor);
     renderWindow.render();
-    // at least the scalar, color and opacity textures
-    expect(objectsInScene - tracker.count()).toBeGreaterThanOrEqual(3);
+    expect(tracker.count()).toBe(emptySceneObjects);
+
+    gc.releaseResources();
+  }
+);
+
+// An oblique slice whose lookup textures are shared through its transfer
+// functions, or one that draws label outlines from textures of its own
+function createObliqueActor(gc, { labelOutline = false } = {}) {
+  const center = [8, 8, 8];
+  const slicePlane = gc.registerResource(
+    vtkPlane.newInstance({ normal: [1, 1, 1], origin: center })
+  );
+  const mapper = gc.registerResource(vtkImageResliceMapper.newInstance());
+  mapper.setInputData(testUtils.createImage([16, 16, 16], [1, 1, 1]));
+  mapper.setSlicePlane(slicePlane);
+  const actor = gc.registerResource(vtkImageSlice.newInstance());
+  actor.setMapper(mapper);
+
+  const color = gc.registerResource(vtkColorTransferFunction.newInstance());
+  color.addRGBPoint(0, 0, 0, 1);
+  color.addRGBPoint(255, 1, 0.5, 0);
+  const opacity = gc.registerResource(vtkPiecewiseFunction.newInstance());
+  opacity.addPoint(0, 0.5);
+  opacity.addPoint(255, 1);
+  actor.getProperty().setRGBTransferFunction(color);
+  actor.getProperty().setPiecewiseFunction(opacity);
+  actor.getProperty().setUseLabelOutline(labelOutline);
+  return actor;
+}
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['a slice', false],
+  ['label outlines', true],
+])('draws %s again after its resources are released', (_, labelOutline) =>
+  expectSameImageAfterRelease((gc) => createObliqueActor(gc, { labelOutline }))
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'holds its shared textures again after a release',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { tracker, renderer, renderWindow, view } =
+      createTrackedRenderView(gc);
+    const actor = createObliqueActor(gc);
+    renderer.addActor(actor);
+    renderer.resetCamera();
+    renderWindow.render();
+    const objectsAlone = tracker.count();
+
+    const other = createObliqueActor(gc);
+    other.getMapper().setInputData(actor.getMapper().getInputData());
+    other.setProperty(actor.getProperty());
+    renderer.addActor(other);
+    renderWindow.render();
+    view.getViewNodeFor(actor.getMapper()).releaseGraphicsResources();
+    renderWindow.render();
+
+    // A hidden slice cannot rebuild a texture that the other one frees
+    actor.setVisibility(false);
+    renderer.removeActor(other);
+    renderWindow.render();
+    expect(tracker.count()).toBe(objectsAlone);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'frees the label outline textures it replaces and the ones it draws with',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { tracker, renderer, renderWindow, emptySceneObjects } =
+      createTrackedRenderView(gc);
+    const actor = createObliqueActor(gc, { labelOutline: true });
+    renderer.addActor(actor);
+    renderer.resetCamera();
+    renderWindow.render();
+    const objectsInUse = tracker.count();
+
+    actor.getProperty().setLabelOutlineThickness([2]);
+    renderWindow.render();
+    expect(tracker.count()).toBe(objectsInUse);
+
+    actor.getProperty().setLabelOutlineOpacity([0.5]);
+    renderWindow.render();
+    expect(tracker.count()).toBe(objectsInUse);
+
+    renderer.removeActor(actor);
+    renderWindow.render();
+    expect(tracker.count()).toBe(emptySceneObjects);
 
     gc.releaseResources();
   }
