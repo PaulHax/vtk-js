@@ -214,7 +214,9 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
       vmtime < actor.getMTime() ||
       vmtime < model.currentImageDataInput.getMTime() ||
       vmtime < model.currentCenterlineInput.getMTime() ||
-      !model.volumeTexture?.getHandle()
+      !model.volumeTexture?.getHandle() ||
+      !model.colorTexture?.getHandle() ||
+      !model.pwfTexture?.getHandle()
     );
   };
 
