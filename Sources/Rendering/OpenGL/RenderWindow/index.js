@@ -264,6 +264,19 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     }
   };
 
+  // The state every pass starts from and restores after changing it.
+  function applyDefaultState(gl) {
+    gl.blendFuncSeparate(
+      gl.SRC_ALPHA,
+      gl.ONE_MINUS_SRC_ALPHA,
+      gl.ONE,
+      gl.ONE_MINUS_SRC_ALPHA
+    );
+    gl.depthFunc(gl.LEQUAL);
+    gl.enable(gl.BLEND);
+    publicAPI.disableCullFace();
+  }
+
   publicAPI.initialize = () => {
     if (!model.initialized) {
       // Set root parent if there is one
@@ -285,16 +298,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
         model.textureUnitManager = vtkOpenGLTextureUnitManager.newInstance();
         model.textureUnitManager.setContext(model.context);
         model.shaderCache.setContext(model.context);
-        // initialize blending for transparency
-        const gl = model.context;
-        gl.blendFuncSeparate(
-          gl.SRC_ALPHA,
-          gl.ONE_MINUS_SRC_ALPHA,
-          gl.ONE,
-          gl.ONE_MINUS_SRC_ALPHA
-        );
-        gl.depthFunc(gl.LEQUAL);
-        gl.enable(gl.BLEND);
+        applyDefaultState(model.context);
       }
       model.initialized = true;
     }
@@ -1077,13 +1081,44 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     return model._glInformation;
   };
 
+  // Runs the restores a throw skipped, innermost first, back to the framebuffer
+  // that was active when the traversal started. Each framebuffer saved the
+  // binding it replaced, so the starting binding is never read back from GL.
+  function restoreFramebufferBindings(startingFramebuffer) {
+    const restored = new Set();
+    let framebuffer = publicAPI.getActiveFramebuffer();
+    while (
+      framebuffer &&
+      framebuffer !== startingFramebuffer &&
+      !restored.has(framebuffer)
+    ) {
+      restored.add(framebuffer);
+      framebuffer.restorePreviousBindings();
+      framebuffer = publicAPI.getActiveFramebuffer();
+    }
+    publicAPI.setActiveFramebuffer(startingFramebuffer);
+  }
+
   publicAPI.traverseAllPasses = () => {
-    // A lost context draws nothing and fails every shader build, so wait for
-    // the browser to restore it
-    if (model.renderPasses && !publicAPI.getContext()?.isContextLost()) {
-      for (let index = 0; index < model.renderPasses.length; ++index) {
-        model.renderPasses[index].traverse(publicAPI, null);
+    // null until the first render creates the context
+    const gl = publicAPI.getContext();
+    const activeFramebuffer = publicAPI.getActiveFramebuffer();
+    try {
+      // A lost context draws nothing and fails every shader build, so wait for
+      // the browser to restore it
+      if (model.renderPasses && !gl?.isContextLost()) {
+        for (let index = 0; index < model.renderPasses.length; ++index) {
+          model.renderPasses[index].traverse(publicAPI, null);
+        }
       }
+    } catch (error) {
+      // a throw skips the passes' own restores, which later renders rely on
+      restoreFramebufferBindings(activeFramebuffer);
+      const context = publicAPI.getContext();
+      if (context) {
+        applyDefaultState(context);
+      }
+      throw error;
     }
     publicAPI.copyParentContent();
     if (model.notifyStartCaptureImage) {
