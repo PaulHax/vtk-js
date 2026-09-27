@@ -92,8 +92,9 @@ function vtkWebGPUImageMapper(publicAPI, model) {
     }
   };
 
-  publicAPI.computeImageState = () => {
-    const actorProperty = model.WebGPUImageSlice.getRenderable().getProperty();
+  publicAPI.computeImageState = (
+    actorProperty = model.WebGPUImageSlice.getRenderable().getProperty()
+  ) => {
     const tView = publicAPI.getTextureViews()[TextureSlot.IMAGE];
     const numberOfComponents = tView?.getTexture().getNumberOfComponents() ?? 1;
     const independentComponents = actorProperty.getIndependentComponents();
@@ -185,6 +186,10 @@ function vtkWebGPUImageMapper(publicAPI, model) {
     model.currentInput = model.renderable.getCurrentImage();
     if (!model.currentInput) {
       vtkErrorMacro('No input!');
+      return;
+    }
+    if (!model.currentInput.getPointData().getScalars()) {
+      model.device.getTextureManager().releaseTexture(model.imageTextureOwner);
       return;
     }
 

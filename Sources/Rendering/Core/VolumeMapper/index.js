@@ -3,6 +3,7 @@ import Constants from 'vtk.js/Sources/Rendering/Core/VolumeMapper/Constants';
 import vtkAbstractMapper3D from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D';
 import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
+import { getGeometryImage } from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D/ImageInputHelper';
 
 const { BlendMode } = Constants;
 
@@ -81,11 +82,7 @@ function vtkVolumeMapper(publicAPI, model) {
   const superClass = { ...publicAPI };
 
   publicAPI.computeBounds = () => {
-    // The first valid input defines the geometry, as it does when rendering
-    const input = Array.from(
-      { length: publicAPI.getNumberOfInputPorts() },
-      (_, port) => publicAPI.getInputData(port)
-    ).find((image) => image && !image.isDeleted());
+    const input = getGeometryImage(publicAPI);
     if (!input) {
       vtkBoundingBox.reset(model.bounds);
       return;

@@ -260,7 +260,7 @@ export interface vtkImageCPRMapper
   getUniformDirection(): vec3;
 
   /**
-   * @returns A boolean indicating if the mapper is ready to render
+   * @returns A boolean indicating if the mapper is ready to render, which needs an image with point scalars
    */
   preRenderCheck(): boolean;
 

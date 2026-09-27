@@ -43,8 +43,10 @@ export interface vtkWebGPUImageMapper extends vtkWebGPUFullScreenQuad {
   /**
    * Compute how the image scalars map onto the texture channels from the
    * property and the image texture currently bound.
+   *
+   * @param {vtkImageProperty} [actorProperty] (default: the property of the first input)
    */
-  computeImageState(): IWebGPUImageState;
+  computeImageState(actorProperty?: vtkImageProperty): IWebGPUImageState;
 
   /**
    * Give the texture view a sampler matching the given options, unless the

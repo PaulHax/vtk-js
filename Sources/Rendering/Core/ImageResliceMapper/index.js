@@ -3,6 +3,7 @@ import Constants from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper/Constant
 import macro from 'vtk.js/Sources/macros';
 import vtkAbstractImageMapper from 'vtk.js/Sources/Rendering/Core/AbstractImageMapper';
 import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
+import { getGeometryImage } from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D/ImageInputHelper';
 
 const { SlabTypes } = Constants;
 
@@ -17,7 +18,7 @@ function vtkImageResliceMapper(publicAPI, model) {
   model.classHierarchy.push('vtkImageResliceMapper');
 
   publicAPI.computeBounds = () => {
-    const image = publicAPI.getInputData();
+    const image = getGeometryImage(publicAPI);
     if (publicAPI.getSlicePolyData()) {
       vtkBoundingBox.setBounds(
         model.bounds,

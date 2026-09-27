@@ -2,6 +2,7 @@ import { mat3, mat4, quat, vec3 } from 'gl-matrix';
 import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
 import CoincidentTopologyHelper from 'vtk.js/Sources/Rendering/Core/Mapper/CoincidentTopologyHelper';
 import vtkAbstractImageMapper from 'vtk.js/Sources/Rendering/Core/AbstractImageMapper';
+import { hasScalars } from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D/ImageInputHelper';
 import macro from 'vtk.js/Sources/macros';
 import vtkPoints from 'vtk.js/Sources/Common/Core/Points';
 import vtkPolyLine from 'vtk.js/Sources/Common/DataModel/PolyLine';
@@ -276,11 +277,12 @@ function vtkImageCPRMapper(publicAPI, model) {
 
   // Check if the rendering can occur
   publicAPI.preRenderCheck = () => {
-    if (!publicAPI.getInputData(0)) {
+    const image = publicAPI.getInputData(0);
+    if (!image) {
       vtkErrorMacro('No image data input');
       return false;
     }
-    return true;
+    return hasScalars(image);
   };
 
   publicAPI.useStraightenedMode = () => {

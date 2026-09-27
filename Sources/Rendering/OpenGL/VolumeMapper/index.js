@@ -33,6 +33,7 @@ import vtkVolumeVS from 'vtk.js/Sources/Rendering/OpenGL/glsl/vtkVolumeVS.glsl';
 import vtkVolumeFS from 'vtk.js/Sources/Rendering/OpenGL/glsl/vtkVolumeFS.glsl';
 
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
+import { getDrawableInputs } from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D/ImageInputHelper';
 
 const { vtkWarningMacro, vtkErrorMacro } = macro;
 
@@ -1506,14 +1507,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
 
     // Get the valid image data inputs
     model.renderable.update();
-    const numberOfInputs = model.renderable.getNumberOfInputPorts();
-    model.currentValidInputs = [];
-    for (let inputIndex = 0; inputIndex < numberOfInputs; ++inputIndex) {
-      const imageData = model.renderable.getInputData(inputIndex);
-      if (imageData && !imageData.isDeleted()) {
-        model.currentValidInputs.push({ imageData, inputIndex });
-      }
-    }
+    model.currentValidInputs = getDrawableInputs(model.renderable);
     let newNumberOfLights = 0;
     if (model.currentValidInputs.length > 0) {
       const volumeProperties = actor.getProperties();

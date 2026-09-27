@@ -15,6 +15,10 @@ import vtkShaderProgram from 'vtk.js/Sources/Rendering/OpenGL/ShaderProgram';
 import vtkTransform from 'vtk.js/Sources/Common/Transform/Transform';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 import {
+  getDrawableInputs,
+  getImages,
+} from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D/ImageInputHelper';
+import {
   findLabelOutlineProperties,
   getLabelOutlineTextureParameters,
   fillLabelOutlineTextureTable,
@@ -229,19 +233,15 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
   publicAPI.renderPiece = (ren, actor) => {
     publicAPI.invokeEvent({ type: 'StartEvent' });
     model.renderable.update();
-    const numberOfInputs = model.renderable.getNumberOfInputPorts();
-    model.currentValidInputs = [];
-    for (let inputIndex = 0; inputIndex < numberOfInputs; ++inputIndex) {
-      const imageData = model.renderable.getInputData(inputIndex);
-      if (imageData && !imageData.isDeleted()) {
-        model.currentValidInputs.push({ imageData, inputIndex });
-      }
-    }
+    model.currentValidInputs = getDrawableInputs(model.renderable);
 
     const numberOfValidInputs = model.currentValidInputs.length;
     if (numberOfValidInputs <= 0) {
       holdScalarTextures([]);
-      vtkErrorMacro('No input!');
+      // Images that wait for their scalars are not an error
+      if (!getImages(model.renderable).length) {
+        vtkErrorMacro('No input!');
+      }
       return;
     }
 

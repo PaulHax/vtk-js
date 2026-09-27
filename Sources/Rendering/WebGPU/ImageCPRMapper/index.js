@@ -351,6 +351,7 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
   publicAPI.render = () => {
     model.renderable.update();
     if (!model.renderable.preRenderCheck()) {
+      model.device.getTextureManager().releaseTexture(model.volumeTextureOwner);
       return;
     }
 

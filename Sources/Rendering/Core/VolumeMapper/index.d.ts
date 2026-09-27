@@ -22,6 +22,8 @@ export interface IVolumeMapperInitialValues extends IAbstractMapper3DInitialValu
 export interface vtkVolumeMapper extends vtkAbstractMapper3D {
   /**
    * Get the bounds for this mapper as [xmin, xmax, ymin, ymax,zmin, zmax].
+   * They are those of the first image with point scalars. Until scalars arrive,
+   * they are those of the first image with points.
    * @return {Bounds} The bounds for the mapper.
    */
   getBounds(): Bounds;

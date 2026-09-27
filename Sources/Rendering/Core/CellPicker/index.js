@@ -9,6 +9,7 @@ import * as vtkMath from 'vtk.js/Sources/Common/Core/Math';
 import { CellType } from 'vtk.js/Sources/Common/DataModel/CellTypes/Constants';
 import { vec3, vec4 } from 'gl-matrix';
 import vtkBox from 'vtk.js/Sources/Common/DataModel/Box';
+import { hasScalars } from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D/ImageInputHelper';
 
 // ----------------------------------------------------------------------------
 // Global methods
@@ -269,7 +270,7 @@ function vtkCellPicker(publicAPI, model) {
     let tMin = Number.MAX_VALUE;
     const mapper = volume.getMapper();
     const imageData = mapper.getInputData();
-    if (!imageData || imageData.isDeleted()) {
+    if (!hasScalars(imageData)) {
       return tMin;
     }
     const dims = imageData.getDimensions();

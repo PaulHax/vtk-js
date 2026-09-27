@@ -121,6 +121,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 it.skipIf(__VTK_TEST_NO_WEBGL__).each([
   ['empty', (mapper) => mapper.setInputData(null, 0)],
   ['deleted', (mapper, first) => first.delete()],
+  ['without scalars', (mapper, first) => first.getPointData().setScalars(null)],
 ])(
   'picks nothing in a volume whose first input is %s',
   async (state, removeFirstInput) => {

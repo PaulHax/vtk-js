@@ -3,6 +3,7 @@ import { mat4 } from 'gl-matrix';
 import macro from 'vtk.js/Sources/macros';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 
+import { hasScalars } from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D/ImageInputHelper';
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
 
@@ -37,11 +38,13 @@ function vtkWebGPUVolume(publicAPI, model) {
         return;
       }
 
-      // This backend draws the first input only, while the mapper takes its
-      // bounds from the first valid one
+      // This backend draws the first input only, while the mapper can take its
+      // bounds from another one
       const mapper = model.renderable.getMapper();
-      const firstInput = mapper.getInputData();
-      if (!firstInput || firstInput.isDeleted()) {
+      if (!hasScalars(mapper.getInputData())) {
+        model.WebGPURenderWindow.getDevice()
+          .getTextureManager()
+          .releaseTexture(publicAPI);
         return;
       }
 

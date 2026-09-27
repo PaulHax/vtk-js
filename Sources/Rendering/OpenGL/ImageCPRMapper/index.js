@@ -140,6 +140,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
 
     // Check if the ImageCPRMapper has everything it needs to render
     if (!model.renderable.preRenderCheck()) {
+      publicAPI.releaseGraphicsResources();
       return;
     }
 

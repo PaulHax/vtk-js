@@ -12,6 +12,11 @@ import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import { getTextureChannelMode } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ImageSampling';
 import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
 import {
+  getDrawableInputs,
+  getImages,
+} from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D/ImageInputHelper';
+import {
+  findLabelOutlineProperties,
   getInputProperty,
   getLabelOutlineTextureParameters,
   fillLabelOutlineTextureTable,
@@ -74,27 +79,6 @@ function getOutlineTexelSizeName(index) {
 
 function getTextureSlotForInput(index) {
   return index;
-}
-
-function collectValidInputs(actor, renderable) {
-  const currentValidInputs = [];
-  const labelOutlineProperties = [];
-  const numberOfInputs = renderable.getNumberOfInputPorts();
-
-  for (let inputIndex = 0; inputIndex < numberOfInputs; ++inputIndex) {
-    const imageData = renderable.getInputData(inputIndex);
-    if (imageData && !imageData.isDeleted()) {
-      const arrayIndex = currentValidInputs.length;
-      currentValidInputs.push({ imageData, inputIndex });
-
-      const property = getInputProperty(actor, inputIndex);
-      if (property?.getUseLabelOutline()) {
-        labelOutlineProperties.push({ property, arrayIndex });
-      }
-    }
-  }
-
-  return { currentValidInputs, labelOutlineProperties };
 }
 
 function getTextureLabelForInput(index) {
@@ -160,6 +144,14 @@ function releaseScalarTexture(model, index) {
   const owner = model.scalarTextureOwners[index];
   if (owner) {
     model.device?.getTextureManager().releaseTexture(owner);
+  }
+}
+
+// Release the textures of the inputs from `firstIndex` on
+function releaseScalarTextures(model, firstIndex) {
+  for (let i = firstIndex; i < model.scalarTextures.length; i++) {
+    model.scalarTextures[i] = null;
+    releaseScalarTexture(model, i);
   }
 }
 
@@ -891,18 +883,21 @@ function vtkWebGPUImageResliceMapper(publicAPI, model) {
     model.renderable.update();
 
     const actor = model.WebGPUImageSlice.getRenderable();
-    const { currentValidInputs, labelOutlineProperties } = collectValidInputs(
-      actor,
-      model.renderable
-    );
-    model.currentValidInputs = currentValidInputs;
+    model.currentValidInputs = getDrawableInputs(model.renderable);
 
     if (!model.currentValidInputs.length) {
-      vtkErrorMacro('No input!');
+      releaseScalarTextures(model, 0);
+      // Images that wait for their scalars are not an error
+      if (!getImages(model.renderable).length) {
+        vtkErrorMacro('No input!');
+      }
       return;
     }
 
-    model.labelOutlineProperties = labelOutlineProperties;
+    model.labelOutlineProperties = findLabelOutlineProperties(
+      actor,
+      model.currentValidInputs
+    );
 
     // Determine number of components and multi-texture mode
     const numberOfValidInputs = model.currentValidInputs.length;
@@ -1152,10 +1147,7 @@ function vtkWebGPUImageResliceMapper(publicAPI, model) {
       updateInputTextureView(publicAPI, model, actor, imageData, inputIndex, 0);
     }
 
-    for (let i = textureCount; i < model.scalarTextures.length; i++) {
-      model.scalarTextures[i] = null;
-      releaseScalarTexture(model, i);
-    }
+    releaseScalarTextures(model, textureCount);
 
     model.imageState = publicAPI.computeImageState();
     publicAPI.updateLUTImage();
@@ -1409,18 +1401,18 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   const superComputeImageState = publicAPI.computeImageState;
   publicAPI.computeImageState = () => {
+    // The first valid input can be on any port
+    const actorProperty = getInputProperty(
+      model.WebGPUImageSlice.getRenderable(),
+      model.currentValidInputs?.[0]?.inputIndex
+    );
     if (
       model.multiTexturePerVolumeEnabled &&
       model.currentValidInputs?.length
     ) {
-      const actor = model.WebGPUImageSlice.getRenderable();
-      const firstProperty = getInputProperty(
-        actor,
-        model.currentValidInputs[0].inputIndex
-      );
       const independentComponents = true;
       return {
-        actorProperty: firstProperty,
+        actorProperty,
         numberOfComponents: model.numberOfComponents,
         independentComponents,
         numberOfIComponents: model.numberOfComponents,
@@ -1431,7 +1423,7 @@ export function extend(publicAPI, model, initialValues = {}) {
         ),
       };
     }
-    const imageState = superComputeImageState();
+    const imageState = superComputeImageState(actorProperty);
     imageState.useLabelOutline = model.labelOutlineProperties.length > 0;
     return imageState;
   };
