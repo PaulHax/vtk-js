@@ -329,8 +329,9 @@ export interface vtkOpenGLImageMapper extends vtkViewNode {
    * @param cellBO The OpenGL helper carrying the shader program.
    * @param {vtkRenderer} ren The renderer.
    * @param {vtkImageSlice} actor The image slice being rendered.
+   * @returns {boolean} false when the shader build failed and nothing may be drawn.
    */
-  updateShaders(cellBO: any, ren: vtkRenderer, actor: vtkImageSlice): void;
+  updateShaders(cellBO: any, ren: vtkRenderer, actor: vtkImageSlice): boolean;
 
   /**
    * Render the slice depth only, so that a later pass can mix geometry with
