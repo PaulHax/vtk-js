@@ -31,6 +31,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const gc = testUtils.createGarbageCollector();
     const scene = createFailingScene(gc);
     await expectSameImageAfterRenderThrows(scene, scene.filter.setFailing);
+    gc.releaseResources();
   }
 );
 
@@ -52,6 +53,9 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
     filter.setFailing(false);
     expect(await renderToImage(view, nextFrame)).toBe(await expected);
+
+    interactor.cancelAnimation('test', true);
+    gc.releaseResources();
   }
 );
 
@@ -82,5 +86,6 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
     filter.setFailing(false);
     expect(await renderToImage(view)).toBe(await expected);
+    gc.releaseResources();
   }
 );

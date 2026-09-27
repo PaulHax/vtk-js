@@ -259,4 +259,5 @@ export async function expectColorsAfterDepthPassThrows(createProp) {
     }
     scene.filter.setFailing(failing);
   });
+  gc.releaseResources();
 }
