@@ -78,6 +78,19 @@ function vtkAbstractWidget(publicAPI, model) {
   publicAPI.getViewWidgets = () => model._factory.getViewWidgets();
 
   // --------------------------------------------------------------------------
+
+  const superDelete = publicAPI.delete;
+  publicAPI.delete = () => {
+    try {
+      // a widget deleted while focused or dragged would keep its view animating
+      model._interactor?.cancelAnimation(publicAPI, true);
+    } finally {
+      // ending the animation runs application callbacks, which may throw
+      superDelete();
+    }
+  };
+
+  // --------------------------------------------------------------------------
   // Initialization calls
   // --------------------------------------------------------------------------
 
