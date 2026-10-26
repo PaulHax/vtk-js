@@ -34,7 +34,7 @@
     "**/example_/*.js",
     "Utilities/**/*.js",
     "vite.config.js",
-    "vitest.config.js",
+    "vitest.config.mjs",
     ".eslintrc.js"
   ]
 }
