@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
 import vtkWebGPURenderWindow from 'vtk.js/Sources/Rendering/WebGPU/RenderWindow';
@@ -18,6 +19,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       // Some browsers expose navigator.gpu but do not provide an adapter to
       // headless tests. This remains a WebGPU integration test when one is
       // available without turning those environments into failures.
+      allowLogs('error', /Failed to acquire a WebGPU adapter/);
       if (!(await configuration.initialize())) {
         return;
       }
@@ -31,6 +33,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(configuration.isInitialized()).toBe(true);
       expect(secondWindow.getDevice().getHandle()).toBe(nativeDevice);
 
+      allowLogs('warn', /WebGPU device lost/);
       const deviceLost = new Promise((resolve) => {
         secondWindow.onDeviceLost(resolve);
       });

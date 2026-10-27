@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest';
 
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
@@ -35,6 +36,7 @@ it('Test vtkTexture.useCubeMap with and without the cubeMap flag', () => {
   for (let i = 0; i < 6; i++) {
     sixFaces.setInputData(makeFace(i * 40), i);
   }
+  allowLogs('warn', /6 inputs and is used as a cube map/);
   expect(vtkTexture.useCubeMap(sixFaces), 'six faces without the flag').toBe(
     true
   );
@@ -43,6 +45,7 @@ it('Test vtkTexture.useCubeMap with and without the cubeMap flag', () => {
   for (let i = 0; i < 5; i++) {
     fiveFaces.setInputData(makeFace(i * 40), i);
   }
+  allowLogs('error', /only 5 of the 6 faces have image data/);
   expect(vtkTexture.useCubeMap(fiveFaces), 'flag with a missing face').toBe(
     false
   );
@@ -106,6 +109,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       srcTexture.setInputData(makeFace(i * 40, 2, 4), i);
     }
 
+    allowLogs('error', /Cube map faces must be square/);
     device.getHandle().pushErrorScope('validation');
     const texture = textureManager.getTextureForVTKTexture(
       srcTexture,

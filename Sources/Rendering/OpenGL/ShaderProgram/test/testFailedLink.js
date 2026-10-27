@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
+
 import vtkShaderProgram from 'vtk.js/Sources/Rendering/OpenGL/ShaderProgram';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
@@ -33,7 +35,8 @@ it('deletes the program when its link fails so a retry starts clean', () => {
   program.getVertexShader().setSource('void main() {}');
   program.getFragmentShader().setSource('void main() {}');
 
-  vi.spyOn(console, 'error').mockImplementation(() => {});
+  allowLogs('error', /Error linking shader/);
+  allowLogs('error', /Links failed/);
   gl.getProgramParameter.mockReturnValueOnce(false);
   expect(program.compileShader()).toBe(0);
   const failedHandle = gl.deleteProgram.mock.calls[0]?.[0];
@@ -45,7 +48,6 @@ it('deletes the program when its link fails so a retry starts clean', () => {
   expect(program.compileShader()).toBe(1);
   expect(program.getHandle()).not.toBe(failedHandle);
   expect(gl.detachShader).not.toHaveBeenCalled();
-  vi.restoreAllMocks();
 });
 
 // Tracks the programs and shaders created on gl. The returned function stops
@@ -78,6 +80,7 @@ describe.skipIf(__VTK_TEST_NO_WEBGL__)('failed shader link', () => {
 
     const stopTrackingRetry = trackLiveObjects(gl);
     vi.spyOn(gl, 'getProgramParameter').mockReturnValueOnce(false);
+    allowLogs('error', /^(Error linking shader|Links failed)/, 2);
     const failed = view.captureNextImage();
     renderWindow.render();
     const recovered = view.captureNextImage();

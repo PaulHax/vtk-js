@@ -1,4 +1,5 @@
 import { afterEach, it, expect, vi } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
@@ -166,6 +167,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   () => {
     const { renderer, renderRow } = createScene();
     const mapper = gc.registerResource(vtkImageMapper.newInstance());
+    allowLogs('warn', /cannot filter the texture format/);
     // Half float would clamp both columns to 65504
     mapper.setInputData(createImageData(Float32Array, 1e5, 2e5));
     renderer.addActor(createImageSlice(mapper, { window: 1e5, level: 1.5e5 }));

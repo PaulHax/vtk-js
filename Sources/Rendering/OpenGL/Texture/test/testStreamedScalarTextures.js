@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, onTestFinished } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
 
@@ -153,6 +154,7 @@ describe.each([
           );
       } else {
         mapper.setInputData(null);
+        allowLogs('error', /No input!/);
         renderWindow.render();
         mapper.setInputData(image);
       }

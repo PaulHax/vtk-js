@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
   createConeActor,
@@ -112,6 +113,8 @@ function createSkybox(gc) {
 function renderWithFailedBuild({ view, renderWindow }, failingCall) {
   const gl = view.getContext();
   vi.spyOn(gl, failingCall).mockReturnValueOnce(null);
+  // the error, the source of the shader, its empty log and the mapper that needs it
+  allowLogs('error', /^(Error compiling|Could not create|0: |$)/, 4);
   const failed = view.captureNextImage();
   renderWindow.render();
 

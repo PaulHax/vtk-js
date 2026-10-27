@@ -1,4 +1,5 @@
 import { it, expect, vi, afterEach, onTestFinished } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
 
@@ -68,6 +69,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     mapper.setInputData(null, 1);
     expect(await render()).toEqual(oneInput);
     mapper.setInputData(null, 0);
+    allowLogs('error', /No input!/);
     renderWindow.render();
     expect(tracker.count()).toBe(oneInput.objects - 1);
 
@@ -106,6 +108,8 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const texture = view
       .getGraphicsResourceForObject(image.getPointData().getScalars())
       .oglObject.getHandle();
+    // one mapper without input in the first render, both in the second
+    allowLogs('error', /No input!/, 3);
     actors[0].getMapper().setInputData(null);
     renderWindow.render();
     expect(gl.isTexture(texture)).toBe(true);

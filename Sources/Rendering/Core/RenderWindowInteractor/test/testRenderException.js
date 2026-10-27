@@ -1,4 +1,5 @@
 import { it, expect, onTestFinished } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
   createFailingScene,
@@ -15,6 +16,7 @@ function nextFrame() {
 // An exception out of an animation frame is uncaught, so it reaches window
 // error listeners, where an application reports it.
 function collectUncaughtErrors() {
+  allowLogs('error', /filter failed/);
   const messages = [];
   const onError = (event) => {
     messages.push(event.error.message);

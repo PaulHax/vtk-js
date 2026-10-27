@@ -45,7 +45,7 @@
                 true
             ]
         ],
-        "copyFieldFlags": [],
+        "copyFieldFlags": {},
         "doCopyAllOff": false,
         "doCopyAllOn": true,
         "vtkClass": "vtkDataSetAttributes"
@@ -102,7 +102,7 @@
                 true
             ]
         ],
-        "copyFieldFlags": [],
+        "copyFieldFlags": {},
         "doCopyAllOff": false,
         "doCopyAllOn": true,
         "vtkClass": "vtkDataSetAttributes"
@@ -459,7 +459,7 @@
                 true
             ]
         ],
-        "copyFieldFlags": [],
+        "copyFieldFlags": {},
         "doCopyAllOff": false,
         "doCopyAllOn": true,
         "vtkClass": "vtkDataSetAttributes"

@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import vtkShaderProgram from 'vtk.js/Sources/Rendering/OpenGL/ShaderProgram';
 import vtkShaderCache from 'vtk.js/Sources/Rendering/OpenGL/ShaderCache';
 const vertex =
@@ -17,6 +18,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each(['fragment compile', 'program link'])(
       failure === 'fragment compile' ? 'invalid shader' : fragment,
       ''
     );
+    allowLogs('error', /^(Error (compiling|linking)|Links failed|0: |$)/, 3);
     expect(cache.readyShaderProgram(program)).toBeNull();
     const shaders = createShader.mock.results.map(({ value }) => value);
     createShader.mockRestore();

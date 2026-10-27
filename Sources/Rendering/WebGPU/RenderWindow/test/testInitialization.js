@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
@@ -10,6 +11,13 @@ import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
 import vtkWebGPURenderWindow from 'vtk.js/Sources/Rendering/WebGPU/RenderWindow';
 import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
+
+// Makes the next initialization fail, as in a browser without an adapter.
+function mockMissingAdapter() {
+  allowLogs('error', /Failed to acquire a WebGPU adapter/);
+  allowLogs('error', /WebGPU initialization failed/);
+  return vi.spyOn(navigator.gpu, 'requestAdapter').mockResolvedValue(null);
+}
 
 function createConeScene(gc, viewValues = {}) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
@@ -101,9 +109,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     const { renderWindow, view } = createConeScene(gc);
     const initializedCount = countInitializedEvents(view);
 
-    const requestAdapter = vi
-      .spyOn(navigator.gpu, 'requestAdapter')
-      .mockResolvedValue(null);
+    const requestAdapter = mockMissingAdapter();
 
     try {
       renderWindow.render();
@@ -130,7 +136,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     const gc = testUtils.createGarbageCollector();
     const { renderer, view } = createConeScene(gc);
 
-    vi.spyOn(navigator.gpu, 'requestAdapter').mockResolvedValue(null);
+    mockMissingAdapter();
 
     try {
       const selector = gc.registerResource(view.createSelector());
@@ -208,6 +214,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     const initializedCount = countInitializedEvents(view);
     try {
       expect(view.getCanvas().getContext('2d')).toBeTruthy();
+      allowLogs('error', /Failed to acquire a WebGPU canvas context/);
       expect(await view.initialize()).toBe(false);
       expect(initializedCount()).toBe(0);
       expect(view.getInitialized()).toBe(false);
@@ -253,9 +260,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     const traverse = vi.fn();
     view.setRenderPasses([{ traverse }]);
 
-    const requestAdapter = vi
-      .spyOn(navigator.gpu, 'requestAdapter')
-      .mockResolvedValue(null);
+    const requestAdapter = mockMissingAdapter();
     view.traverseAllPasses();
     view.traverseAllPasses();
     expect(await view.initialize()).toBe(false);
@@ -278,6 +283,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     });
     view.setRenderPasses([{ traverse }]);
 
+    allowLogs('error', /WebGPU render failed: render failure/);
     view.traverseAllPasses();
     const later = vi.fn();
     view.onInitialized(later);
@@ -292,6 +298,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       // eslint-disable-next-line no-throw-literal
       throw undefined;
     });
+    allowLogs('error', /WebGPU initialization failed/);
     expect(await view.initialize()).toBe(false);
     subscription.unsubscribe();
     expect(await view.initialize()).toBe(true);
@@ -310,6 +317,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     expect(await view.initialize()).toBe(true);
     const lostDevice = view.getDevice().getHandle();
 
+    allowLogs('warn', /WebGPU device lost/);
     view
       .getDevice()
       .invokeDeviceLost({ info: { reason: 'unknown', message: 'simulated' } });

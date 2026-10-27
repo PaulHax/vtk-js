@@ -1,4 +1,5 @@
 import { it, expect } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
@@ -42,6 +43,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     renderer.resetCamera();
 
     const configuration = apiView.getWebGPUConfiguration();
+    allowLogs('error', /Failed to acquire a WebGPU adapter/);
     if (!(await configuration.initialize())) {
       return;
     }

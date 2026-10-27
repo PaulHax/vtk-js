@@ -30,7 +30,9 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       const renderer = gc.registerResource(vtkRenderer.newInstance());
       renderWindow.addRenderer(renderer);
 
-      const texture = gc.registerResource(vtkTexture.newInstance());
+      const texture = gc.registerResource(
+        vtkTexture.newInstance({ cubeMap: true })
+      );
       for (let i = 0; i < 6; i++) {
         const scalarName = loadedTextures[i]
           .getPointData()

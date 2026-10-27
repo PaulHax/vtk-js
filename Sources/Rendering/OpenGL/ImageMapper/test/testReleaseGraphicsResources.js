@@ -1,5 +1,6 @@
 import { it, expect, vi } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
   createTrackedRenderView,
@@ -176,6 +177,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const actor = gc.registerResource(vtkImageSlice.newInstance());
     actor.setMapper(gc.registerResource(vtkImageMapper.newInstance()));
     renderer.addActor(actor);
+    allowLogs('error', /No input!/);
     renderWindow.render();
 
     renderer.removeActor(actor);
@@ -316,6 +318,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const slice = gc.registerResource(vtkImageSlice.newInstance());
     slice.setMapper(gc.registerResource(vtkImageMapper.newInstance()));
     renderer.addActor(slice);
+    allowLogs('error', /No input!/);
     renderWindow.render();
 
     renderer.removeActor(slice);

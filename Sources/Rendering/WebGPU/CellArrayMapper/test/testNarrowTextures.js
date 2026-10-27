@@ -9,6 +9,7 @@ import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 32;
@@ -243,6 +244,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       // a 2D image by every measure and not only as the mapper binds it.
       const adapter = await navigator.gpu.requestAdapter();
       const width = adapter.limits.maxTextureDimension2D + 1;
+      allowLogs('error', /is larger than the 2d limits of the device/);
       const colors = await renderTexturedPlane(
         gc,
         makeTexture(gc, width, 2, new Array(2 * width).fill(RED)),

@@ -1,5 +1,6 @@
 import { it, expect, onTestFinished } from 'vitest';
 
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -303,6 +304,7 @@ DEVICE_LOSS_SCENES.forEach((name) => {
       const deviceLost = new Promise((resolve) => {
         scene.view.onDeviceLost(resolve);
       });
+      allowLogs('warn', /WebGPU device lost/);
       first.device.destroy();
       expect((await deviceLost).reason).toBe('destroyed');
 
@@ -321,6 +323,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     const scene = createScene(gc, scenes[name]);
     const first = await renderFirstFrame(scene, name);
 
+    allowLogs('warn', /WebGPU device lost/);
     // A test can only lose a device with destroy(), and the view does not
     // recover from a loss with that reason until the next render.
     const second = await renderOnAcquiredDevice(scene, () =>
