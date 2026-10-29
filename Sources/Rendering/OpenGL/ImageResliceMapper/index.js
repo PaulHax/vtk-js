@@ -788,8 +788,13 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         if (program.isUniformUsed(uniformName)) {
           const imageData = model.currentValidInputs[i].imageData;
           const dim = imageData.getDimensions();
+          const extent = imageData.getExtent();
           mat4.copy(model.tmpMat4, imageData.getIndexToWorld());
-          mat4.translate(model.tmpMat4, model.tmpMat4, [-0.5, -0.5, -0.5]);
+          mat4.translate(model.tmpMat4, model.tmpMat4, [
+            extent[0] - 0.5,
+            extent[2] - 0.5,
+            extent[4] - 0.5,
+          ]);
           mat4.scale(model.tmpMat4, model.tmpMat4, dim);
           mat4.invert(model.tmpMat4, model.tmpMat4);
           if (inverseShiftScaleMatrix) {
