@@ -759,9 +759,11 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         }
       }
       if (program.isUniformUsed('slabThickness')) {
+        // The march stops where it leaves the image; an infinite thickness
+        // would turn the shader's step count into NaN.
         program.setUniformf(
           'slabThickness',
-          model.renderable.getSlabThickness()
+          Math.min(model.renderable.getSlabThickness(), 1e30)
         );
       }
       if (program.isUniformUsed('spacing')) {
@@ -1239,130 +1241,10 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     `);
   }
 
-  function getSlabCompositeDecLines() {
+  function getSlabBoxStepsDecLines() {
     return [
-      'vec4 compositeValue(vec4 currVal, vec4 valToComp, int trapezoid)',
-      '{',
-      '  vec4 retVal = vec4(1.0);',
-      '  if (slabType == 0) // min',
-      '  {',
-      '    retVal = min(currVal, valToComp);',
-      '  }',
-      '  else if (slabType == 1) // max',
-      '  {',
-      '    retVal = max(currVal, valToComp);',
-      '  }',
-      '  else if (slabType == 3) // sum',
-      '  {',
-      '    retVal = currVal + (trapezoid > 0 ? 0.5 * valToComp : valToComp); ',
-      '  }',
-      '  else // mean',
-      '  {',
-      '    retVal = currVal + (trapezoid > 0 ? 0.5 * valToComp : valToComp); ',
-      '  }',
-      '  return retVal;',
-      '}',
-    ];
-  }
-
-  function getSlabSampleLoopLines() {
-    return [
-      '// Get the first and last samples',
-      'int numSlices = 1;',
-      'float scaling = min(min(spacing.x, spacing.y), spacing.z) * 0.5;',
-      'vec3 slabNormal = normalize(normalWCVSOutput);',
-      'vec3 normalxspacing = scaling * slabNormal;',
-      'float distTraveled = length(normalxspacing);',
-      'int trapezoid = 0;',
-      '// Each march direction leaves the volume for good once it exits the',
-      '// unit cube (the sample positions are monotonic along a line and the',
-      '// cube is convex), so the loop can stop as soon as both directions',
-      '// have exited. Slab thicknesses larger than the volume then only cost',
-      '// the in-volume portion of the march.',
-      'bool negExited = false;',
-      'bool posExited = false;',
-      'while (distTraveled < slabThickness * 0.5)',
-      '{',
-      '  distTraveled += length(normalxspacing);',
-      '  float fnumSlices = float(numSlices);',
-      '  bool atSlabBoundary = false;',
-      '  if (distTraveled > slabThickness * 0.5)',
-      '  {',
-      '    // Before stepping outside the slab, sample at the boundaries',
-      '    normalxspacing = slabNormal * slabThickness * 0.5 / fnumSlices;',
-      '    trapezoid = slabTrapezoid;',
-      '    atSlabBoundary = true;',
-      '  }',
-      '  vec3 worldPosNeg = vertexWCVSOutput.xyz - fnumSlices * normalxspacing * vboScaling;',
-      '  vec3 fragTCoordNeg = (WCTCMatrix0 * vec4(worldPosNeg, 1.0)).xyz;',
-      '  if (!any(greaterThan(fragTCoordNeg, vec3(1.0))) && !any(lessThan(fragTCoordNeg, vec3(0.0))))',
-      '  {',
-      '    vec4 newVal = rawSampleTexture(worldPosNeg);',
-      '    tvalue = compositeValue(tvalue, newVal, trapezoid);',
-      '    numSlices += 1;',
-      '  }',
-      '  else if (!atSlabBoundary)',
-      '  {',
-      '    negExited = true;',
-      '  }',
-      '  vec3 worldPosPos = vertexWCVSOutput.xyz + fnumSlices * normalxspacing * vboScaling;',
-      '  vec3 fragTCoordPos = (WCTCMatrix0 * vec4(worldPosPos, 1.0)).xyz;',
-      '  if (!any(greaterThan(fragTCoordPos, vec3(1.0))) && !any(lessThan(fragTCoordPos, vec3(0.0))))',
-      '  {',
-      '    vec4 newVal = rawSampleTexture(worldPosPos);',
-      '    tvalue = compositeValue(tvalue, newVal, trapezoid);',
-      '    numSlices += 1;',
-      '  }',
-      '  else if (!atSlabBoundary)',
-      '  {',
-      '    posExited = true;',
-      '  }',
-      '  if (negExited && posExited) { break; }',
-      '}',
-      '// Finally, if slab type is *mean*, divide the sum by the numSlices',
-      'if (slabType == 2)',
-      '{',
-      '  tvalue = tvalue / float(numSlices);',
-      '}',
-    ];
-  }
-
-  function getSlabLabelMaskDecLines() {
-    return [
-      '// Returns a bitmask of the labels (1..31) present along the slab',
-      '// centered at startTC. Marches in texture space and exits as soon as',
-      '// the ray leaves the unit cube, so only the in-volume portion of the',
-      '// slab is sampled regardless of how large the slab thickness is.',
-      'int labelSlabMask(vec3 startTC, vec3 stepTC, float halfSlab, float stepLen)',
-      '{',
-      '  int mask = 0;',
-      '  vec3 tc = startTC;',
-      '  float dist = 0.0;',
-      '  for (int i = 0; i < 4096; ++i)',
-      '  {',
-      '    if (dist > halfSlab) { break; }',
-      '    if (any(greaterThan(tc, vec3(1.0))) || any(lessThan(tc, vec3(0.0)))) { break; }',
-      '    int label = int(round(texture(volumeTexture[0], tc).r * labelScale0 + labelOffset0));',
-      '    if (label > 0 && label < 32) { mask |= (1 << label); }',
-      '    tc += stepTC;',
-      '    dist += stepLen;',
-      '  }',
-      '  tc = startTC - stepTC;',
-      '  dist = stepLen;',
-      '  for (int i = 0; i < 4096; ++i)',
-      '  {',
-      '    if (dist > halfSlab) { break; }',
-      '    if (any(greaterThan(tc, vec3(1.0))) || any(lessThan(tc, vec3(0.0)))) { break; }',
-      '    int label = int(round(texture(volumeTexture[0], tc).r * labelScale0 + labelOffset0));',
-      '    if (label > 0 && label < 32) { mask |= (1 << label); }',
-      '    tc -= stepTC;',
-      '    dist += stepLen;',
-      '  }',
-      '  return mask;',
-      '}',
-      '',
       '// Number of stepTC-sized steps from p that stay inside the unit cube',
-      'float labelSlabBoxSteps(vec3 p, vec3 stepTC)',
+      'float slabBoxSteps(vec3 p, vec3 stepTC)',
       '{',
       '  vec3 limit = vec3(65536.0);',
       '  if (stepTC.x > 1e-8) { limit.x = (1.0 - p.x) / stepTC.x; }',
@@ -1373,23 +1255,155 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       '  else if (stepTC.z < -1e-8) { limit.z = -p.z / stepTC.z; }',
       '  return min(limit.x, min(limit.y, limit.z));',
       '}',
-      '',
-      '// First label of labelMask found when marching the slab from its',
-      '// viewer-side end toward the back, so overlapping labels resolve in',
-      '// depth order; returns 0 when none of the mask labels is found',
-      'int labelSlabFrontLabel(vec3 startTC, vec3 towardCameraTC, float halfSlab, float stepLen, int labelMask)',
+    ];
+  }
+
+  function getSlabCompositeDecLines() {
+    return [
+      'vec4 compositeValue(vec4 currVal, vec4 valToComp)',
       '{',
-      '  float slabSteps = halfSlab / stepLen;',
-      '  float nFront = min(slabSteps, labelSlabBoxSteps(startTC, towardCameraTC));',
-      '  float nBack = min(slabSteps, labelSlabBoxSteps(startTC, -towardCameraTC));',
-      '  vec3 tc = startTC + towardCameraTC * nFront;',
-      '  int totalSteps = int(nFront + nBack) + 1;',
+      '  vec4 retVal = vec4(1.0);',
+      '  if (slabType == 0) // min',
+      '  {',
+      '    retVal = min(currVal, valToComp);',
+      '  }',
+      '  else if (slabType == 1) // max',
+      '  {',
+      '    retVal = max(currVal, valToComp);',
+      '  }',
+      '  else // sum or mean',
+      '  {',
+      '    retVal = currVal + valToComp;',
+      '  }',
+      '  return retVal;',
+      '}',
+    ];
+  }
+
+  function getSlabSetupLines() {
+    return [
+      'float halfThickness = slabThickness * 0.5;',
+      'float targetSpacing = min(min(abs(spacing.x), abs(spacing.y)), abs(spacing.z)) * 0.5;',
+      'vec3 slabNormal = normalize(normalWCVSOutput);',
+    ];
+  }
+
+  function getSlabSampleLoopLines() {
+    // Texture coordinates change linearly along the slab, so each input needs
+    // its matrix only once per fragment and not for every sample.
+    const inputs = model.multiTexturePerVolumeEnabled
+      ? model.scalarTextures.map((_, i) => i)
+      : [0];
+    const sampleAt = (steps) => {
+      const samples = inputs.map(
+        (i) =>
+          `texture(volumeTexture[${i}], slabTC${i} + ${steps} * slabStep${i})`
+      );
+      return model.multiTexturePerVolumeEnabled
+        ? `vec4(${[0, 1, 2, 3].map((i) => (samples[i] ? `${samples[i]}.r` : '0.0')).join(', ')})`
+        : samples[0];
+    };
+    return [
+      '// Space the samples uniformly between the slice plane and the slab',
+      '// faces, with as many as fit at the target spacing. Four float32',
+      '// epsilons keep inputs that round differently from losing the last pair.',
+      'float intervals = halfThickness / targetSpacing;',
+      'float numSteps = max(1.0, floor(intervals + intervals * 4.76837158203125e-7));',
+      'vec3 slabStep = halfThickness / numSteps * slabNormal * vboScaling;',
+      ...inputs.flatMap((i) => [
+        `vec3 slabTC${i} = (WCTCMatrix${i} * vec4(fragWorldPos, 1.0)).xyz;`,
+        `vec3 slabStep${i} = (WCTCMatrix${i} * vec4(slabStep, 0.0)).xyz;`,
+      ]),
+      '// The slice plane sample is already in tvalue.',
+      'vec4 planeSample = tvalue;',
+      'vec4 endpoints = vec4(0.0);',
+      'float numSamples = 1.0;',
+      'for (float side = -1.0; side <= 1.0; side += 2.0)',
+      '{',
+      '  float lastStep = min(numSteps, floor(slabBoxSteps(slabTC0, side * slabStep0)));',
+      '  vec4 endpoint = planeSample;',
+      '  for (float i = 1.0; i <= lastStep; i += 1.0)',
+      '  {',
+      `    endpoint = ${sampleAt('side * i')};`,
+      '    tvalue = compositeValue(tvalue, endpoint);',
+      '  }',
+      '  numSamples += lastStep;',
+      '  endpoints += endpoint;',
+      '}',
+      '// Weight the first and last samples inside the volume, clipped or not.',
+      'if (slabTrapezoid > 0 && numSamples > 1.0 && slabType >= 2)',
+      '{',
+      '  tvalue -= 0.5 * endpoints;',
+      '  numSamples -= 1.0;',
+      '}',
+      '// SUM keeps the units of a plain sum of samples, MEAN normalizes it.',
+      'if (slabType == 2)',
+      '{',
+      '  tvalue = tvalue / numSamples;',
+      '}',
+    ];
+  }
+
+  function getSlabLabelMaskDecLines() {
+    return [
+      '// Highest texture value at the sample positions of labelSlabMask. Most',
+      '// fragments show no label, and this is the cheapest way to find out.',
+      'float labelSlabMax(vec3 startTC, vec3 stepTC, float faceSteps)',
+      '{',
+      '  float maxValue = texture(volumeTexture[0], startTC).r;',
+      '  for (int side = 0; side < 2; ++side)',
+      '  {',
+      '    float end = min(faceSteps, floor(slabBoxSteps(startTC, stepTC))) + 1.0;',
+      '    for (float i = 1.0; i < end; i += 1.0)',
+      '    {',
+      '      vec3 tc = startTC + min(i, faceSteps) * stepTC;',
+      '      maxValue = max(maxValue, texture(volumeTexture[0], tc).r);',
+      '    }',
+      '    stepTC = -stepTC;',
+      '  }',
+      '  return maxValue;',
+      '}',
+      '',
+      '// Returns the wanted labels (a bitmask of labels 1..31) that are present',
+      '// in the slab centered at startTC. Samples lie a whole number of stepTC',
+      '// from the slice plane, so they stay put while the slab thickness',
+      '// changes, plus one on each slab face, faceSteps away, so a label shows',
+      '// as soon as the slab reaches it. The march ends at the faces of the',
+      '// volume, or once it found every wanted label.',
+      'int labelSlabMask(vec3 startTC, vec3 stepTC, float faceSteps, int wanted)',
+      '{',
+      '  int mask = 0;',
+      '  if (any(greaterThan(abs(startTC - 0.5), vec3(0.5)))) { return mask; }',
+      '  for (int side = 0; side < 2; ++side)',
+      '  {',
+      '    float end = min(faceSteps, floor(slabBoxSteps(startTC, stepTC))) + 1.0;',
+      '    for (float i = float(side); i < end && mask != wanted; i += 1.0)',
+      '    {',
+      '      vec3 tc = startTC + min(i, faceSteps) * stepTC;',
+      '      int label = int(round(texture(volumeTexture[0], tc).r * labelScale0 + labelOffset0));',
+      '      if (label > 0 && label < 32) { mask |= (1 << label) & wanted; }',
+      '    }',
+      '    stepTC = -stepTC;',
+      '  }',
+      '  return mask;',
+      '}',
+      '',
+      '// First label of labelMask found when visiting the labelSlabMask sample',
+      '// positions from the viewer-side end of the slab toward the back, so',
+      '// overlapping labels resolve in depth order; returns 0 when none of the',
+      '// mask labels is found',
+      'int labelSlabFrontLabel(vec3 startTC, vec3 towardCameraTC, float faceSteps, int labelMask)',
+      '{',
+      '  // Each end is the slab face, or the last whole step inside the volume',
+      '  float nFront = min(faceSteps, floor(slabBoxSteps(startTC, towardCameraTC)));',
+      '  float nBack = min(faceSteps, floor(slabBoxSteps(startTC, -towardCameraTC)));',
       '  for (int i = 0; i < 8192; ++i)',
       '  {',
-      '    if (i >= totalSteps) { break; }',
+      '    float steps = clamp(ceil(nFront) - float(i), -nBack, nFront);',
+      '    vec3 tc = startTC + steps * towardCameraTC;',
       '    int label = int(round(texture(volumeTexture[0], tc).r * labelScale0 + labelOffset0));',
       '    if (label > 0 && label < 32 && (labelMask & (1 << label)) != 0) { return label; }',
-      '    tc -= towardCameraTC;',
+      '    if (steps <= -nBack) { break; }',
       '  }',
       '  return 0;',
       '}',
@@ -1401,8 +1415,8 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
   // projected footprint ends. The single-slice border detection cannot be
   // used here since comparing the slab-composited center value against
   // single-slice neighbors classifies the entire projected footprint as
-  // border. Expects the locals declared by getSlabSampleLoopLines()
-  // (scaling, slabNormal) and the helpers from getSlabLabelMaskDecLines().
+  // border. Expects the locals declared by getSlabSetupLines() and the
+  // helpers from getSlabLabelMaskDecLines().
   //
   // The block assigns gl_FragData[0] exactly once and never returns early:
   // render passes append code after the mapper's fragment block (e.g. the
@@ -1414,68 +1428,67 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     return splitStringOnEnter(`
       // Slab-projected label outline for single component
       vec4 slabOutlineResult = vec4(0.0, 0.0, 0.0, 0.0);
-      // For MAX slabs, a composited value of 0 means no label anywhere
-      // along the slab, so the expensive mask marches can be skipped.
-      if (slabType != 1 || tvalue.r * labelScale0 + labelOffset0 >= 0.5) {
-        vec3 outlineStepTC = (WCTCMatrix0 * vec4(scaling * slabNormal * vboScaling, 0.0)).xyz;
-        float halfSlab = slabThickness * 0.5;
-        int centerMask = labelSlabMask(fragTexCoord, outlineStepTC, halfSlab, scaling);
+      vec3 outlineStepTC = (WCTCMatrix0 * vec4(targetSpacing * slabNormal * vboScaling, 0.0)).xyz;
+      float faceSteps = halfThickness / targetSpacing;
+      int centerMask = 0;
+      if (labelSlabMax(fragTexCoord, outlineStepTC, faceSteps) * labelScale0 + labelOffset0 >= 0.5) {
+        centerMask = labelSlabMask(fragTexCoord, outlineStepTC, faceSteps, ~0);
+      }
 
-        if (centerMask != 0) {
-          // A label is on its projected edge when present here but missing in
-          // some neighbor probed at that label's own outline thickness. Labels
-          // sharing a thickness reuse the same neighbor masks, so the common
-          // case still costs four neighbor marches.
-          float labelmapRow = 0.5 / numLabelmaps;
-          int edgeLabels = 0;
-          int prevThickness = -1;
-          int neighborMask = 0;
-          for (int s = 1; s < 32; ++s) {
-            if ((centerMask & (1 << s)) == 0) { continue; }
-            float thicknessCoordinate = (float(s) - 0.5) / labelOutlineTextureWidth;
-            int segmentThickness = max(1, int(texture2D(labelOutlineThicknessTexture, vec2(thicknessCoordinate, labelmapRow)).r * 255.0));
-            if (segmentThickness != prevThickness) {
-              vec3 outlineOffset1 = outlineTangent1_0 * texelSize0 * float(segmentThickness);
-              vec3 outlineOffset2 = outlineTangent2_0 * texelSize0 * float(segmentThickness);
-              neighborMask =
-                labelSlabMask(fragTexCoord + outlineOffset1, outlineStepTC, halfSlab, scaling) &
-                labelSlabMask(fragTexCoord - outlineOffset1, outlineStepTC, halfSlab, scaling) &
-                labelSlabMask(fragTexCoord + outlineOffset2, outlineStepTC, halfSlab, scaling) &
-                labelSlabMask(fragTexCoord - outlineOffset2, outlineStepTC, halfSlab, scaling);
-              prevThickness = segmentThickness;
-            }
-            if ((neighborMask & (1 << s)) == 0) { edgeLabels |= (1 << s); }
+      if (centerMask != 0) {
+        // A label is on its projected edge when present here but missing in
+        // some neighbor probed at that label's own outline thickness. Labels
+        // sharing a thickness reuse the same neighbor mask. Each probe looks
+        // only for the labels that the probes before it found, so most of
+        // them end after a few samples.
+        float labelmapRow = 0.5 / numLabelmaps;
+        int edgeLabels = 0;
+        int prevThickness = -1;
+        int neighborMask = 0;
+        for (int s = 1; s < 32; ++s) {
+          if ((centerMask & (1 << s)) == 0) { continue; }
+          float thicknessCoordinate = (float(s) - 0.5) / labelOutlineTextureWidth;
+          int segmentThickness = max(1, int(texture2D(labelOutlineThicknessTexture, vec2(thicknessCoordinate, labelmapRow)).r * 255.0));
+          if (segmentThickness != prevThickness) {
+            vec3 outlineOffset1 = outlineTangent1_0 * texelSize0 * float(segmentThickness);
+            vec3 outlineOffset2 = outlineTangent2_0 * texelSize0 * float(segmentThickness);
+            neighborMask = labelSlabMask(fragTexCoord + outlineOffset1, outlineStepTC, faceSteps, centerMask);
+            neighborMask = labelSlabMask(fragTexCoord - outlineOffset1, outlineStepTC, faceSteps, neighborMask);
+            neighborMask = labelSlabMask(fragTexCoord + outlineOffset2, outlineStepTC, faceSteps, neighborMask);
+            neighborMask = labelSlabMask(fragTexCoord - outlineOffset2, outlineStepTC, faceSteps, neighborMask);
+            prevThickness = segmentThickness;
           }
+          if ((neighborMask & (1 << s)) == 0) { edgeLabels |= (1 << s); }
+        }
 
-          // When several edge labels compete for this fragment, the one nearest
-          // the viewer along the slab wins. The camera looks down -z in view
-          // coordinates, so the slab normal points toward the viewer when its
-          // view-space z component is positive.
-          float slabNormalTowardCamera = (MCVCMatrix * vec4(slabNormal, 0.0)).z;
-          vec3 towardCameraTC = slabNormalTowardCamera > 0.0 ? outlineStepTC : -outlineStepTC;
+        // When several edge labels compete for this fragment, the one nearest
+        // the viewer along the slab wins. The camera looks down -z in view
+        // coordinates, so the slab normal points toward the viewer when its
+        // view-space z component is positive.
+        float slabNormalTowardCamera = (MCVCMatrix * vec4(slabNormal, 0.0)).z;
+        vec3 towardCameraTC = slabNormalTowardCamera > 0.0 ? outlineStepTC : -outlineStepTC;
 
-          if (edgeLabels != 0) {
-            int edgeLabel = labelSlabFrontLabel(fragTexCoord, towardCameraTC, halfSlab, scaling, edgeLabels);
-            if (edgeLabel == 0) {
-              // numeric fallback: smallest edge label
-              for (int s = 1; s < 32; ++s) {
-                if ((edgeLabels & (1 << s)) != 0) { edgeLabel = s; break; }
-              }
+        if (edgeLabels != 0) {
+          int edgeLabel = labelSlabFrontLabel(fragTexCoord, towardCameraTC, faceSteps, edgeLabels);
+          if (edgeLabel == 0) {
+            // numeric fallback: smallest edge label
+            for (int s = 1; s < 32; ++s) {
+              if ((edgeLabels & (1 << s)) != 0) { edgeLabel = s; break; }
             }
-            float labelValue = (float(edgeLabel) - labelOffset0) / labelScale0;
-            vec3 edgeColor = texture2D(colorTexture1, vec2(labelValue * cscale0 + cshift0, 0.5)).rgb;
-            float opacityCoordinate = (float(edgeLabel) - 0.5) / labelOutlineTextureWidth;
-            float edgeOpacity = texture2D(labelOutlineOpacityTexture, vec2(opacityCoordinate, labelmapRow)).r;
-            slabOutlineResult = vec4(edgeColor, edgeOpacity);
-          } else {
-            // Interior of the projected labels: regular fill through the
-            // transfer functions using the label nearest the viewer
-            int fillLabel = labelSlabFrontLabel(fragTexCoord, towardCameraTC, halfSlab, scaling, centerMask);
-            float fillValue = fillLabel != 0 ? (float(fillLabel) - labelOffset0) / labelScale0 : tvalue.r;
-            vec3 fillColor = texture2D(colorTexture1, vec2(fillValue * cscale0 + cshift0, 0.5)).rgb;
-            float fillOpacity = texture2D(pwfTexture1, vec2(fillValue * pwfscale0 + pwfshift0, 0.5)).r;
-            slabOutlineResult = vec4(fillColor, fillOpacity * opacity);
           }
+          float labelValue = (float(edgeLabel) - labelOffset0) / labelScale0;
+          vec3 edgeColor = texture2D(colorTexture1, vec2(labelValue * cscale0 + cshift0, 0.5)).rgb;
+          float opacityCoordinate = (float(edgeLabel) - 0.5) / labelOutlineTextureWidth;
+          float edgeOpacity = texture2D(labelOutlineOpacityTexture, vec2(opacityCoordinate, labelmapRow)).r;
+          slabOutlineResult = vec4(edgeColor, edgeOpacity);
+        } else {
+          // Interior of the projected labels: regular fill through the
+          // transfer functions using the label nearest the viewer
+          int fillLabel = labelSlabFrontLabel(fragTexCoord, towardCameraTC, faceSteps, centerMask);
+          float fillValue = fillLabel != 0 ? (float(fillLabel) - labelOffset0) / labelScale0 : tvalue.r;
+          vec3 fillColor = texture2D(colorTexture1, vec2(fillValue * cscale0 + cshift0, 0.5)).rgb;
+          float fillOpacity = texture2D(pwfTexture1, vec2(fillValue * pwfscale0 + pwfshift0, 0.5)).r;
+          slabOutlineResult = vec4(fillColor, fillOpacity * opacity);
         }
       }
       gl_FragData[0] = slabOutlineResult;
@@ -1643,7 +1656,10 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         'uniform int slabTrapezoid;',
         'uniform vec3 vboScaling;',
       ]);
-      tcoordFSDec = tcoordFSDec.concat(getSlabCompositeDecLines());
+      tcoordFSDec = tcoordFSDec.concat(
+        getSlabBoxStepsDecLines(),
+        getSlabCompositeDecLines()
+      );
       if (useLabelOutline && !iComps && tNumComp === 1) {
         // view matrix used to resolve which slab end faces the camera
         tcoordFSDec = tcoordFSDec.concat(['uniform mat4 MCVCMatrix;']);
@@ -1667,8 +1683,14 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       '}',
       'vec4 tvalue = rawSampleTexture(fragWorldPos);',
     ];
+    // A slab of outlined labels projects the labels, not their values
+    const useSlabLabelOutline =
+      slabThickness > 0.0 && useLabelOutline && !iComps && tNumComp === 1;
     if (slabThickness > 0.0) {
-      tcoordFSImpl = tcoordFSImpl.concat(getSlabSampleLoopLines());
+      tcoordFSImpl = tcoordFSImpl.concat(getSlabSetupLines());
+      if (!useSlabLabelOutline) {
+        tcoordFSImpl = tcoordFSImpl.concat(getSlabSampleLoopLines());
+      }
     }
     if (iComps) {
       const rgba = ['r', 'g', 'b', 'a'];
@@ -1715,7 +1737,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       // dependent components
       switch (tNumComp) {
         case 1:
-          if (useLabelOutline && slabThickness > 0.0) {
+          if (useSlabLabelOutline) {
             tcoordFSImpl = tcoordFSImpl.concat(getSlabLabelOutlineImplLines());
           } else if (useLabelOutline) {
             tcoordFSImpl = tcoordFSImpl.concat([
