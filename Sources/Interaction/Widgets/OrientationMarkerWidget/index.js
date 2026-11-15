@@ -19,13 +19,13 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
 
   const previousCameraInput = [];
   const selfRenderer = vtkRenderer.newInstance();
-  const resizeObserver = new ResizeObserver((entries) => {
-    publicAPI.updateViewport();
-  });
   let onCameraChangedSub = null;
   let onCameraModifiedSub = null;
   let onAnimationSub = null;
   let onEndAnimationSub = null;
+  let onWindowResizeSub = null;
+  let onParentModifiedSub = null;
+  let parentViewport = null;
   let selfSubscription = null;
 
   function onCameraModified() {
@@ -73,9 +73,24 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
     }
   };
 
+  // Leaves rendering to whoever resized the view or its parent renderer.
+  function fitViewport() {
+    selfRenderer.setViewport(...publicAPI.computeViewport());
+  }
+
+  // Lights and background also modify the parent, even in the middle of a
+  // render, so only react to a new viewport.
+  function onParentModified(parent) {
+    const viewport = parent.getViewport();
+    if (viewport.some((value, i) => value !== parentViewport[i])) {
+      parentViewport = viewport;
+      fitViewport();
+    }
+  }
+
   publicAPI.updateViewport = () => {
     if (model.enabled) {
-      selfRenderer.setViewport(...publicAPI.computeViewport());
+      fitViewport();
       model._interactor.render();
     }
   };
@@ -169,7 +184,12 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
         publicAPI.updateMarkerOrientation
       );
 
-      resizeObserver.observe(model._interactor.getView().getCanvas());
+      // Ahead of the other listeners, since one of them may render the view.
+      onWindowResizeSub = model._interactor
+        .getView()
+        .onWindowResizeEvent(fitViewport, 1);
+      parentViewport = ren.getViewport();
+      onParentModifiedSub = ren.onModified(onParentModified);
 
       publicAPI.updateViewport();
       publicAPI.updateMarkerOrientation();
@@ -181,7 +201,10 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
       }
       model.enabled = false;
 
-      resizeObserver.disconnect();
+      onWindowResizeSub.unsubscribe();
+      onWindowResizeSub = null;
+      onParentModifiedSub.unsubscribe();
+      onParentModifiedSub = null;
       onCameraChangedSub.unsubscribe();
       onCameraChangedSub = null;
       onCameraModifiedSub.unsubscribe();
@@ -258,7 +281,14 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
       onEndAnimationSub.unsubscribe();
       onEndAnimationSub = null;
     }
-    resizeObserver.disconnect();
+    if (onWindowResizeSub) {
+      onWindowResizeSub.unsubscribe();
+      onWindowResizeSub = null;
+    }
+    if (onParentModifiedSub) {
+      onParentModifiedSub.unsubscribe();
+      onParentModifiedSub = null;
+    }
   };
 
   // --------------------------------------------------------------------------
