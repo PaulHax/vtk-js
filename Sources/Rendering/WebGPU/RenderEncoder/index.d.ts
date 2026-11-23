@@ -85,7 +85,8 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
    */
   registerDrawCallback(
     pipeline: vtkWebGPUPipeline,
-    cb: WebGPUDrawCallback
+    cb: WebGPUDrawCallback,
+    afterOpaque?: boolean
   ): void;
 
   /**
