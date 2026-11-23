@@ -109,13 +109,9 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       camera.setFocalPoint(0, 0, 0);
       camera.setClippingRange(0.1, 10);
 
-      async function pixel() {
+      async function pixel(x = CENTER) {
         device.pushErrorScope('validation');
-        const rgba = rgbaAt(
-          await capture({ view, renderWindow }),
-          CENTER,
-          CENTER
-        );
+        const rgba = rgbaAt(await capture({ view, renderWindow }), x, CENTER);
         expect(await device.popErrorScope()).toBeNull();
         return rgba.slice(0, 3);
       }
@@ -131,6 +127,18 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         expectPixel(await pixel(), [128, 127, 0]);
         renderer.removeActor(occluder);
       }
+
+      // A later opaque-only viewport must preserve the first viewport's
+      // resolved color while loading and resolving the shared MSAA attachment.
+      const right = register(
+        vtkRenderer.newInstance({ background: [0, 1, 0] })
+      );
+      right.setViewport(0.5, 0, 1, 1);
+      renderer.setViewport(0, 0, 0.5, 1);
+      renderWindow.addRenderer(right);
+      view.setMultiSample(4);
+      expectPixel(await pixel(16), [128, 0, 64]);
+      expectPixel(await pixel(48), [0, 255, 0]);
     } finally {
       gc.releaseResources();
     }

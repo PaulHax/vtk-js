@@ -90,7 +90,6 @@ function vtkForwardPass(publicAPI, model) {
           // An in-place translucent pass needs the opaque color samples as
           // well as the resolved texture. Other passes can discard them.
           const usesColorAttachment =
-            model.translucentActorCount > 0 &&
             !!model.translucentPass?.setColorAttachmentTextureView;
           model.opaquePass.setPreserveMultisampledColor?.(usesColorAttachment);
           // always do opaque pass to get a valid color and zbuffer, even if empty
