@@ -8,8 +8,13 @@ import vtkWebGPURenderer from '../Renderer';
 import vtkWebGPURenderWindow from '../RenderWindow';
 import vtkWebGPUOpaquePass from '../OpaquePass';
 import vtkWebGPUOrderIndependentTranslucentPass from '../OrderIndependentTranslucentPass';
+import vtkWebGPUSourceOverTranslucentPass from '../SourceOverTranslucentPass';
 import vtkWebGPUVolume from '../Volume';
 import { vtkWebGPUVolumePass } from '../VolumePass';
+
+type WebGPUTranslucentPass =
+  | vtkWebGPUOrderIndependentTranslucentPass
+  | vtkWebGPUSourceOverTranslucentPass;
 
 export interface IWebGPUForwardPassInitialValues extends IRenderPassInitialValues {
   opaqueActorCount?: number;
@@ -17,7 +22,7 @@ export interface IWebGPUForwardPassInitialValues extends IRenderPassInitialValue
   volumes?: Nullable<vtkWebGPUVolume[]>;
   opaqueRenderEncoder?: Nullable<vtkWebGPURenderEncoder>;
   opaquePass?: vtkWebGPUOpaquePass;
-  translucentPass?: Nullable<vtkWebGPUOrderIndependentTranslucentPass>;
+  translucentPass?: Nullable<WebGPUTranslucentPass>;
   volumePass?: Nullable<vtkWebGPUVolumePass>;
 }
 
@@ -86,14 +91,12 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
    * Get the translucent pass, or `null` while no renderer has held any
    * translucent actor.
    */
-  getTranslucentPass(): Nullable<vtkWebGPUOrderIndependentTranslucentPass>;
+  getTranslucentPass(): Nullable<WebGPUTranslucentPass>;
 
   /**
    * Set the translucent pass.
    */
-  setTranslucentPass(
-    translucentPass: vtkWebGPUOrderIndependentTranslucentPass
-  ): boolean;
+  setTranslucentPass(translucentPass: WebGPUTranslucentPass): boolean;
 
   /**
    * Get the volume pass, or `null` while no renderer has held any volume.
