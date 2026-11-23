@@ -159,8 +159,9 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   publicAPI.registerDrawCallback = (pipeline, cb, afterOpaque = false) => {
     // Emissive draws test opaque depth without writing depth themselves.
     const group = afterOpaque ? model.lateDrawCallbacks : model.drawCallbacks;
-    // if there is a matching pipeline just add the cb
-    for (let i = 0; i < group.length; i++) {
+    // Source-over blending must preserve callback order across pipelines.
+    const start = model.preserveDrawOrder ? Math.max(0, group.length - 1) : 0;
+    for (let i = start; i < group.length; i++) {
       if (group[i].pipeline === pipeline) {
         group[i].callbacks.push(cb);
         return;
@@ -186,6 +187,7 @@ const DEFAULT_VALUES = {
   pipelineHash: null,
   pipelineSettings: null,
   replaceShaderCodeFunction: null,
+  preserveDrawOrder: false,
   depthTextureView: null,
   label: null,
 };

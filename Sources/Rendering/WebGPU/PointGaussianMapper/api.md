@@ -10,7 +10,7 @@ low-pass covariance filter, and the actor transform and opacity. With
 With splatting enabled, `pointOrder` selects and sequences Uint32 point ids
 without repacking the tuple buffer. Non-emissive splats participate in
 WebGPU's weighted order-independent translucency and use the opaque depth
-buffer. The instance order does not select a source-over composition policy.
+buffer. For caller-ordered source-over blending, install the [source-over pass](../SourceOverTranslucentPass/api.md).
 Emissive opaque-pass splats accumulate additively after ordinary opaque draws
 and do not write depth.
 
