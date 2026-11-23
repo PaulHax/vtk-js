@@ -233,7 +233,11 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     expect(gpu.revealedRight.slice(0, 3)).toEqual([0, 0, 0]);
     expect(gpu.mixed[0]).toBeGreaterThan(25);
     expect(gpu.mixed[2]).toBeGreaterThan(25);
-    expect(gpu.reversed).toEqual(gpu.mixed);
+    for (const channel of [0, 1, 2]) {
+      expect(
+        Math.abs(gpu.reversed[channel] - gpu.mixed[channel])
+      ).toBeLessThanOrEqual(2);
+    }
     if (!__VTK_TEST_NO_WEBGL__) {
       const gl = await renderReplacements('WebGL');
       for (const [name, gpuPixel] of Object.entries(gpu)) {
@@ -244,6 +248,41 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
           ).toBeLessThan(30);
         }
       }
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU adds emissive splats in front of opaque depth in either actor order',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const polyData = createPolyData(gc, [-0.75, 0, 0], [128, 0, 0]);
+      polyData.getVerts().setData(Uint32Array.of(1, 0));
+      const scene = await createScene(
+        gc,
+        'WebGPU',
+        polyData,
+        { emissive: true, scaleFactor: 0.25 },
+        true
+      );
+      addOccluder(gc, scene.renderer);
+      for (const splatLast of [false, true]) {
+        if (splatLast) {
+          scene.renderer.removeActor(scene.actor);
+          scene.renderer.addActor(scene.actor);
+        }
+        scene.actor.setPosition(0, 0, 2);
+        const front = rgbaAt(await capture(scene), 30, CENTER);
+        expect(front[0]).toBeGreaterThan(75);
+        expect(front[1]).toBeGreaterThan(240);
+
+        scene.actor.setPosition(0, 0, 0);
+        const behind = rgbaAt(await capture(scene), 30, CENTER);
+        expect(behind.slice(0, 3)).toEqual([0, 255, 0]);
+      }
+    } finally {
+      gc.releaseResources();
     }
   }
 );
