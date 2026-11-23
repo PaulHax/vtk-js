@@ -282,3 +282,41 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU fixed-size points ignore splat order and refresh after a dataset modification',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const polyData = createPolyData(
+        gc,
+        [-0.75, 0, 0, 0.75, 0, 0],
+        [255, 0, 0, 0, 0, 255]
+      );
+      const pointOrder = gc.registerResource(
+        vtkDataArray.newInstance({ values: Uint32Array.of(0) })
+      );
+      const scene = await createScene(
+        gc,
+        'WebGPU',
+        polyData,
+        { emissive: false, scaleFactor: 0, pointOrder },
+        true
+      );
+      scene.actor.getProperty().setPointSize(9);
+
+      const before = await capture(scene);
+      expect(rgbaAt(before, 30, CENTER)[0]).toBeGreaterThan(180);
+      expect(rgbaAt(before, 66, CENTER)[2]).toBeGreaterThan(180);
+      expect(rgbaAt(before, CENTER, CENTER)[2]).toBe(0);
+
+      polyData.getPoints().getData()[3] = 0;
+      polyData.modified();
+      const after = await capture(scene);
+      expect(rgbaAt(after, 66, CENTER)[2]).toBe(0);
+      expect(rgbaAt(after, CENTER, CENTER)[2]).toBeGreaterThan(180);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
