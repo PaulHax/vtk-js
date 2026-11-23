@@ -1,0 +1,249 @@
+import { expect, it } from 'vitest';
+
+import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import {
+  capture,
+  countLitPixels,
+  createPolyData,
+  rgbaAt,
+} from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+
+const SIZE = 96;
+const CENTER = SIZE / 2;
+
+async function initializeWebGPU(view) {
+  expect(
+    navigator.gpu,
+    'the WebGPU browser job must expose WebGPU'
+  ).toBeDefined();
+  await new Promise((resolve) => {
+    const ready = view.onInitialized(() => {
+      ready.unsubscribe();
+      resolve();
+    });
+    view.initialize();
+  });
+}
+
+async function createScene(gc, api, polyData, options, parallel) {
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  renderWindow.addRenderer(renderer);
+  const view = gc.registerResource(renderWindow.newAPISpecificView(api));
+  view.setContainer(testUtils.createRenderContainer(gc, SIZE));
+  renderWindow.addView(view);
+  view.setSize(SIZE, SIZE);
+  if (api === 'WebGPU') {
+    await initializeWebGPU(view);
+  }
+
+  const mapper = gc.registerResource(
+    vtkPointGaussianMapper.newInstance(options)
+  );
+  mapper.setInputData(polyData);
+  mapper.setColorModeToDirectScalars();
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  renderer.addActor(actor);
+
+  const camera = renderer.getActiveCamera();
+  camera.setPosition(0, 0, 8);
+  camera.setFocalPoint(0, 0, 0);
+  camera.setClippingRange(1, 20);
+  camera.setParallelProjection(parallel);
+  camera.setParallelScale(2);
+  return { renderWindow, renderer, view, mapper, actor };
+}
+
+function pointArray(gc, polyData, name, components, values) {
+  const array = gc.registerResource(
+    vtkDataArray.newInstance({
+      name,
+      numberOfComponents: components,
+      values: Float32Array.from(values),
+    })
+  );
+  polyData.getPointData().addArray(array);
+  return array;
+}
+
+async function anisotropicFootprint(api, parallel) {
+  const gc = testUtils.createGarbageCollector();
+  try {
+    const polyData = createPolyData(gc, [0, 0, 0], [255, 0, 0]);
+    polyData.getVerts().setData(Uint32Array.of(1, 0));
+    pointArray(gc, polyData, 'scale', 3, [0.55, 0.12, 0.16]);
+    pointArray(gc, polyData, 'rotation', 4, [
+      Math.cos(Math.PI / 8),
+      0,
+      0,
+      Math.sin(Math.PI / 8),
+    ]);
+    const scene = await createScene(
+      gc,
+      api,
+      polyData,
+      {
+        emissive: false,
+        anisotropic: true,
+        scaleArray: 'scale',
+        rotationArray: 'rotation',
+      },
+      parallel
+    );
+    const image = await capture(scene);
+    return {
+      area: countLitPixels(image),
+      center: rgbaAt(image, CENTER, CENTER)[0],
+      major: rgbaAt(image, CENTER + 7, CENTER + 7)[0],
+      minor: rgbaAt(image, CENTER + 7, CENTER - 7)[0],
+    };
+  } finally {
+    gc.releaseResources();
+  }
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([false, true])(
+  'WebGPU projects a rotated Gaussian footprint (parallel: %s)',
+  async (parallel) => {
+    const gpu = await anisotropicFootprint('WebGPU', parallel);
+    expect(gpu.center).toBeGreaterThan(100);
+    expect(gpu.area).toBeGreaterThan(50);
+    expect(gpu.area).toBeLessThan(900);
+    expect(gpu.major).toBeGreaterThan(gpu.minor + 35);
+    if (!__VTK_TEST_NO_WEBGL__) {
+      const gl = await anisotropicFootprint('WebGL', parallel);
+      expect(Math.abs(gpu.area - gl.area)).toBeLessThan(0.2 * gl.area);
+      for (const pixel of ['center', 'major', 'minor']) {
+        expect(Math.abs(gpu[pixel] - gl[pixel])).toBeLessThan(30);
+      }
+    }
+  }
+);
+
+function addOccluder(gc, renderer) {
+  const plane = gc.registerResource(
+    vtkPlaneSource.newInstance({
+      origin: [-1.4, -0.5, 1],
+      point1: [-0.2, -0.5, 1],
+      point2: [-1.4, 0.5, 1],
+    })
+  );
+  const mapper = gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputConnection(plane.getOutputPort());
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  actor.getProperty().setColor(0, 1, 0);
+  actor.getProperty().setLighting(false);
+  renderer.addActor(actor);
+  return actor;
+}
+
+async function renderReplacements(api) {
+  const gc = testUtils.createGarbageCollector();
+  try {
+    const polyData = createPolyData(
+      gc,
+      [-0.75, 0, 0, 0.75, 0, 0],
+      [255, 0, 0, 16, 0, 0, 255, 16]
+    );
+    const opacity = pointArray(gc, polyData, 'density', 1, [0.65, 0.65]);
+    const order = gc.registerResource(
+      vtkDataArray.newInstance({ values: Uint32Array.of(0, 1) })
+    );
+    const scene = await createScene(
+      gc,
+      api,
+      polyData,
+      {
+        emissive: false,
+        scaleFactor: 0.25,
+        opacityArray: 'density',
+        pointOrder: order,
+      },
+      true
+    );
+    const left = (image) => rgbaAt(image, 30, CENTER);
+    const right = (image) => rgbaAt(image, 66, CENTER);
+    const full = await capture(scene);
+    order.setData(Uint32Array.of(1));
+    opacity.setData(Float32Array.of(0.65, 0.25));
+    const subset = await capture(scene);
+
+    // The same scene can be drawn after releasing its API resources. Only the
+    // reinserted subset should be visible, and opaque depth still occludes it.
+    scene.renderer.removeActor(scene.actor);
+    const empty = await capture(scene);
+    if (api === 'WebGPU') {
+      scene.view.releaseGraphicsResources();
+      await initializeWebGPU(scene.view);
+    }
+    const occluder = addOccluder(gc, scene.renderer);
+    order.setData(Uint32Array.of(0));
+    scene.renderer.addActor(scene.actor);
+    const occluded = await capture(scene);
+    occluder.setPosition(0, 0, -2);
+    const revealed = await capture(scene);
+
+    // Weighted OIT combines overlapping splats independent of point order.
+    polyData.getPoints().setData(Float32Array.of(0.75, 0, 0, 0.75, 0, 0), 3);
+    order.setData(Uint32Array.of(0, 1));
+    const mixed = await capture(scene);
+    order.setData(Uint32Array.of(1, 0));
+    const reversed = await capture(scene);
+    return {
+      fullLeft: left(full),
+      fullRight: right(full),
+      subsetLeft: left(subset),
+      subsetRight: right(subset),
+      emptyLeft: left(empty),
+      emptyRight: right(empty),
+      occludedLeft: left(occluded),
+      revealedLeft: left(revealed),
+      revealedRight: right(revealed),
+      mixed: right(mixed),
+      reversed: right(reversed),
+    };
+  } finally {
+    gc.releaseResources();
+  }
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU replaces ordered subsets, applies opacity and tests opaque depth',
+  async () => {
+    const gpu = await renderReplacements('WebGPU');
+    expect(gpu.fullLeft[0]).toBeGreaterThan(100);
+    expect(gpu.fullRight[2]).toBeGreaterThan(100);
+    expect(gpu.subsetLeft.slice(0, 3)).toEqual([0, 0, 0]);
+    expect(gpu.subsetRight[2]).toBeGreaterThan(25);
+    expect(gpu.subsetRight[2]).toBeLessThan(gpu.fullRight[2] - 30);
+    expect(gpu.emptyLeft.slice(0, 3)).toEqual([0, 0, 0]);
+    expect(gpu.emptyRight.slice(0, 3)).toEqual([0, 0, 0]);
+    expect(gpu.occludedLeft[0]).toBeLessThan(5);
+    expect(gpu.occludedLeft[1]).toBeGreaterThan(160);
+    expect(gpu.revealedLeft[0]).toBeGreaterThan(100);
+    expect(gpu.revealedRight.slice(0, 3)).toEqual([0, 0, 0]);
+    expect(gpu.mixed[0]).toBeGreaterThan(25);
+    expect(gpu.mixed[2]).toBeGreaterThan(25);
+    expect(gpu.reversed).toEqual(gpu.mixed);
+    if (!__VTK_TEST_NO_WEBGL__) {
+      const gl = await renderReplacements('WebGL');
+      for (const [name, gpuPixel] of Object.entries(gpu)) {
+        for (const channel of [0, 1, 2]) {
+          expect(
+            Math.abs(gpuPixel[channel] - gl[name][channel]),
+            name
+          ).toBeLessThan(30);
+        }
+      }
+    }
+  }
+);
