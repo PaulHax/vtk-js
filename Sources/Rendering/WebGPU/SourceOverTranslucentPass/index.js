@@ -57,6 +57,11 @@ function vtkWebGPUSourceOverTranslucentPass(publicAPI, model) {
     }
     encoder.setDepthTextureView(depth);
     encoder.attachTextureViews();
+    if (samples > 1) {
+      // A later renderer may load the same attachment for another viewport
+      // or layer. Keep the samples as well as the resolved result.
+      encoder.getDescription().colorAttachments[0].storeOp = 'store';
+    }
 
     // This pass draws onto opaque color, so exposing it as a sampled
     // texture to a translucent material would create a feedback loop.
