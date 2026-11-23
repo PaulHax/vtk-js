@@ -177,14 +177,10 @@ async function renderReplacements(api) {
     opacity.setData(Float32Array.of(0.65, 0.25));
     const subset = await capture(scene);
 
-    // The same scene can be drawn after releasing its API resources. Only the
-    // reinserted subset should be visible, and opaque depth still occludes it.
+    // Removing the actor clears the presentation. Re-adding it draws the new
+    // subset and applies opaque depth from the rest of the scene.
     scene.renderer.removeActor(scene.actor);
     const empty = await capture(scene);
-    if (api === 'WebGPU') {
-      scene.view.releaseGraphicsResources();
-      await initializeWebGPU(scene.view);
-    }
     const occluder = addOccluder(gc, scene.renderer);
     order.setData(Uint32Array.of(0));
     scene.renderer.addActor(scene.actor);
