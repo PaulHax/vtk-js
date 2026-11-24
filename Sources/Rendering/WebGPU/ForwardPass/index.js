@@ -144,6 +144,10 @@ function vtkForwardPass(publicAPI, model) {
     if (!model._finalBlitEncoder) {
       publicAPI.createFinalBlitEncoder(viewNode);
     }
+    const colorView = model.opaquePass.getColorTextureView();
+    if (model._fullScreenQuad.getTextureViews()[0] !== colorView) {
+      model._fullScreenQuad.setTextureViews([colorView]);
+    }
     model._finalBlitOutputTextureView.createFromTextureHandle(
       viewNode.getCurrentTexture(),
       { depth: 1, format: viewNode.getPresentationFormat() }
@@ -197,9 +201,6 @@ function vtkForwardPass(publicAPI, model) {
     model._fullScreenQuad = vtkWebGPUFullScreenQuad.newInstance();
     model._fullScreenQuad.setDevice(viewNode.getDevice());
     model._fullScreenQuad.setPipelineHash('fpfsq');
-    model._fullScreenQuad.setTextureViews([
-      model.opaquePass.getColorTextureView(),
-    ]);
     model._fullScreenQuad.setAdditionalBindables([model._fsqSampler]);
     model._fullScreenQuad.setFragmentShaderTemplate(finalBlitFragTemplate);
     model._fullScreenQuad

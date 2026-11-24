@@ -105,3 +105,43 @@ it.skipIf(!__VTK_TEST_WEBGPU__)('Test WebGPU MSAA rendering', async () => {
     gc.releaseResources();
   }
 });
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'presents the current frame after changing the MSAA sample count',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+      const renderer = gc.registerResource(vtkRenderer.newInstance());
+      const view = gc.registerResource(
+        renderWindow.newAPISpecificView('WebGPU')
+      );
+      renderWindow.addRenderer(renderer);
+      renderWindow.addView(view);
+      view.setContainer(testUtils.createRenderContainer(gc, 8));
+      view.setSize(8, 8);
+      await new Promise((resolve) => {
+        const initialized = view.onInitialized(() => {
+          initialized.unsubscribe();
+          resolve();
+        });
+        view.initialize();
+      });
+
+      const context = document.createElement('canvas').getContext('2d');
+      const renderColor = (color, samples) => {
+        renderer.setBackground(...color);
+        view.setMultiSample(samples);
+        renderWindow.render();
+        context.drawImage(view.getCanvas(), 0, 0);
+        return Array.from(context.getImageData(4, 4, 1, 1).data);
+      };
+
+      expect(renderColor([0, 0, 1], 1)).toEqual([0, 0, 255, 255]);
+      expect(renderColor([0, 1, 0], 4)).toEqual([0, 255, 0, 255]);
+      expect(renderColor([1, 0, 0], 1)).toEqual([255, 0, 0, 255]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
