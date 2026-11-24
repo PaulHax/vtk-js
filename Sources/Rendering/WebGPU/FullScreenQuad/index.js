@@ -27,6 +27,8 @@ function vtkWebGPUFullScreenQuad(publicAPI, model) {
     publicAPI.replaceShaderPosition
   );
 
+  publicAPI.getPipelineSettings = () => model.extraPipelineSettings;
+
   publicAPI.updateBuffers = () => {
     const buff = model.device.getBufferManager().getFullScreenQuadBuffer();
     model.vertexInput.addBuffer(buff, ['vertexBC']);
@@ -38,7 +40,7 @@ function vtkWebGPUFullScreenQuad(publicAPI, model) {
 // Object factory
 // ----------------------------------------------------------------------------
 
-const DEFAULT_VALUES = {};
+const DEFAULT_VALUES = { extraPipelineSettings: null };
 
 // ----------------------------------------------------------------------------
 

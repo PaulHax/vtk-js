@@ -42,6 +42,9 @@ function vtkWebGPUOrderIndependentTranslucentPass(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPUOrderIndependentTranslucentPass');
 
+  // Weighted OIT can normally compose directly into the resolved texture.
+  publicAPI.requiresColorAttachment = () => false;
+
   // This pass implements a forward rendering pipeline for translucent geometry.
   // It uses order-independent transparency (OIT) with weighted blended
   // compositing, reading the opaque depth buffer for depth testing.
@@ -72,7 +75,6 @@ function vtkWebGPUOrderIndependentTranslucentPass(publicAPI, model) {
 
     if (!model.translucentRenderEncoder) {
       publicAPI.createRenderEncoder(sampleCount);
-      publicAPI.createFinalEncoder();
       model._currentSampleCount = sampleCount;
       model.translucentColorTexture = vtkWebGPUTexture.newInstance({
         label: 'translucentPassColor',
@@ -189,11 +191,27 @@ function vtkWebGPUOrderIndependentTranslucentPass(publicAPI, model) {
   };
 
   publicAPI.finalPass = (viewNode, renNode) => {
-    model.translucentFinalEncoder.setColorTextureView(
-      0,
-      model.colorTextureView
-    );
+    const attachment =
+      model.colorAttachmentTextureView ?? model.colorTextureView;
+    const samples = attachment.getTexture().getSampleCount();
+    if (
+      model.translucentFinalEncoder?.getPipelineHash() !== `oitpf${samples}`
+    ) {
+      publicAPI.createFinalEncoder(samples);
+    }
+    model.translucentFinalEncoder.setColorTextureView(0, attachment);
+    if (samples > 1) {
+      model.translucentFinalEncoder.setResolveTextureView(
+        0,
+        model.colorTextureView
+      );
+    }
     model.translucentFinalEncoder.attachTextureViews();
+    if (samples > 1) {
+      // A later renderer can preserve and resolve this composed color again.
+      model.translucentFinalEncoder.getDescription().colorAttachments[0].storeOp =
+        'store';
+    }
 
     model.translucentFinalEncoder.begin(viewNode.getCommandEncoder());
     renNode.scissorAndViewport(model.translucentFinalEncoder);
@@ -290,7 +308,7 @@ function vtkWebGPUOrderIndependentTranslucentPass(publicAPI, model) {
     });
   };
 
-  publicAPI.createFinalEncoder = () => {
+  publicAPI.createFinalEncoder = (samples = 1) => {
     model.translucentFinalEncoder = vtkWebGPURenderEncoder.newInstance({
       label: 'translucentFinal',
     });
@@ -315,9 +333,10 @@ function vtkWebGPUOrderIndependentTranslucentPass(publicAPI, model) {
       ).result;
       fDesc.setCode(code);
     });
-    model.translucentFinalEncoder.setPipelineHash('oitpf');
+    model.translucentFinalEncoder.setPipelineHash(`oitpf${samples}`);
     model.translucentFinalEncoder.setPipelineSettings({
       primitive: { cullMode: 'none' },
+      multisample: { count: samples },
       fragment: {
         targets: [
           {
@@ -350,6 +369,7 @@ function vtkWebGPUOrderIndependentTranslucentPass(publicAPI, model) {
 
 const DEFAULT_VALUES = {
   colorTextureView: null,
+  colorAttachmentTextureView: null,
   depthTextureView: null,
   fullScreenQuad: null,
   translucentResolveColorTexture: null,
@@ -364,7 +384,11 @@ export function extend(publicAPI, model, initialValues = {}) {
   // Build VTK API
   vtkRenderPass.extend(publicAPI, model, initialValues);
 
-  macro.setGet(publicAPI, model, ['colorTextureView', 'depthTextureView']);
+  macro.setGet(publicAPI, model, [
+    'colorTextureView',
+    'colorAttachmentTextureView',
+    'depthTextureView',
+  ]);
 
   // Read-only access to the MSAA resolve targets and the compositing quad so
   // that the resolved-view wiring can be inspected (and tested).

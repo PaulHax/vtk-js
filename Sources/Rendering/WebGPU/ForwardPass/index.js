@@ -66,14 +66,21 @@ function vtkForwardPass(publicAPI, model) {
       model.opaquePass = vtkWebGPUOpaquePass.newInstance();
     }
 
-    const numlayers = viewNode.getRenderable().getNumberOfLayers();
+    const renderWindow = viewNode.getRenderable();
+    const numlayers = renderWindow.getNumberOfLayers();
+    const sceneRenderers = renderWindow.getRenderers();
+    const preserveLayerColor =
+      viewNode.getMultiSample?.() > 1 &&
+      sceneRenderers.some(
+        (renderer) => renderer.getDraw() && renderer.getTransparent()
+      );
 
     // iterate over renderers
     const renderers = viewNode.getChildren();
     for (let i = 0; i < numlayers; i++) {
       for (let index = 0; index < renderers.length; index++) {
         const renNode = renderers[index];
-        const ren = viewNode.getRenderable().getRenderers()[index];
+        const ren = sceneRenderers[index];
 
         if (ren.getDraw() && ren.getLayer() === i) {
           // check for both opaque and volume actors
@@ -87,11 +94,15 @@ function vtkForwardPass(publicAPI, model) {
           publicAPI.setCurrentOperation('cameraPass');
           renNode.traverse(publicAPI);
 
-          // An in-place translucent pass needs the opaque color samples as
-          // well as the resolved texture. Other passes can discard them.
-          const usesColorAttachment =
-            !!model.translucentPass?.setColorAttachmentTextureView;
-          model.opaquePass.setPreserveMultisampledColor?.(usesColorAttachment);
+          // Keep composed samples for renderers that preserve earlier color,
+          // and always keep them for translucency that requires them.
+          const preserveMultisampledColor =
+            preserveLayerColor ||
+            (model.translucentPass?.requiresColorAttachment?.() ??
+              !!model.translucentPass?.setColorAttachmentTextureView);
+          model.opaquePass.setPreserveMultisampledColor?.(
+            preserveMultisampledColor
+          );
           // always do opaque pass to get a valid color and zbuffer, even if empty
           model.opaquePass.traverse(renNode, viewNode);
 
@@ -107,11 +118,11 @@ function vtkForwardPass(publicAPI, model) {
             model.translucentPass.setDepthTextureView(
               model.opaquePass.getDepthTextureView()
             );
-            if (usesColorAttachment) {
-              model.translucentPass.setColorAttachmentTextureView(
-                model.opaquePass.getColorAttachmentTextureView()
-              );
-            }
+            model.translucentPass.setColorAttachmentTextureView?.(
+              preserveMultisampledColor
+                ? model.opaquePass.getColorAttachmentTextureView()
+                : null
+            );
             model.translucentPass.traverse(renNode, viewNode);
           }
 
@@ -177,18 +188,9 @@ function vtkForwardPass(publicAPI, model) {
     model._finalBlitEncoder.setPipelineSettings({
       primitive: { cullMode: 'none' },
       fragment: {
-        targets: [
-          {
-            format: viewNode.getPresentationFormat(),
-            blend: {
-              color: {
-                srcFactor: 'src-alpha',
-                dstFactor: 'one-minus-src-alpha',
-              },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-            },
-          },
-        ],
+        // Each viewport already includes its background and any lower layers
+        // in the shared attachment. Copy its premultiplied color as-is.
+        targets: [{ format: viewNode.getPresentationFormat() }],
       },
     });
     model._fsqSampler = vtkWebGPUSampler.newInstance({

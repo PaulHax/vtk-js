@@ -183,7 +183,23 @@ function vtkWebGPUBackground(publicAPI, model) {
       return;
     }
 
-    model.quad = vtkWebGPUFullScreenQuad.newInstance();
+    // Clearing a viewport replaces its previous color, including when its
+    // background is transparent. Store premultiplied color for later draws.
+    model.quad = vtkWebGPUFullScreenQuad.newInstance({
+      extraPipelineSettings: {
+        fragment: {
+          targets: [
+            {
+              format: 'rgba16float',
+              blend: {
+                color: { srcFactor: 'src-alpha', dstFactor: 'zero' },
+                alpha: { srcFactor: 'one', dstFactor: 'zero' },
+              },
+            },
+          ],
+        },
+      },
+    });
     model.quad.setDevice(device);
 
     model.UBO = vtkWebGPUUniformBuffer.newInstance({ label: 'mapperUBO' });
@@ -244,17 +260,18 @@ function vtkWebGPUBackground(publicAPI, model) {
   publicAPI.updateUBO = (device, rendererNode, renderer) => {
     const background = renderer.getBackgroundByReference?.() ?? [0, 0, 0];
     const background2 = renderer.getBackground2ByReference?.() ?? [0, 0, 0];
+    const alpha = background[3] ?? 1;
     model.UBO.setArray('BackgroundColor', [
       background[0],
       background[1],
       background[2],
-      1.0,
+      alpha,
     ]);
     model.UBO.setArray('BackgroundColor2', [
       background2[0],
       background2[1],
       background2[2],
-      1.0,
+      alpha,
     ]);
 
     const keyMats = model.webgpuCamera.getKeyMatrices(rendererNode);

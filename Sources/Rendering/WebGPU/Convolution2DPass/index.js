@@ -202,12 +202,10 @@ function vtkWebGPUConvolution2DPass(publicAPI, model) {
         targets: [
           {
             format: viewNode.getPresentationFormat(),
-            // the swap chain is configured as premultiplied while the color
-            // texture holds unpremultiplied values, so scale by the source
-            // alpha on the way out
+            // The input to the final blit is already premultiplied.
             blend: {
               color: {
-                srcFactor: 'src-alpha',
+                srcFactor: 'one',
                 dstFactor: 'one-minus-src-alpha',
               },
               alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },

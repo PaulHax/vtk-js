@@ -13,6 +13,9 @@ import {
   createPolyData,
   rgbaAt,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
+import vtkConvolution2DPass from 'vtk.js/Sources/Rendering/WebGPU/Convolution2DPass';
+import vtkForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
+import vtkSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 96;
@@ -315,6 +318,145 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       const after = await capture(scene);
       expect(rgbaAt(after, 66, CENTER)[2]).toBe(0);
       expect(rgbaAt(after, CENTER, CENTER)[2]).toBeGreaterThan(180);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+const TRANSPARENT_SIZE = 66;
+const TRANSPARENT_CENTER = 32;
+const HALF_RED = [255, 0, 0, 128];
+const CLEAR = [0, 0, 0, 0];
+
+async function readImages({ renderWindow, view }) {
+  const capture = view.captureNextImage();
+  renderWindow.render();
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = TRANSPARENT_SIZE;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(view.getCanvas(), 0, 0);
+  return {
+    displayed: ctx.getImageData(0, 0, TRANSPARENT_SIZE, TRANSPARENT_SIZE),
+    captured: await testUtils.getImageDataFromURI(await capture),
+  };
+}
+
+function expectPixel(images, x, y, rgba) {
+  for (const [source, image] of Object.entries(images)) {
+    const pixel = rgbaAt(image, x, y);
+    pixel.forEach((channel, i) => {
+      expect(
+        Math.abs(channel - rgba[i]),
+        `${source} pixel (${x}, ${y}) was [${pixel}], expected [${rgba}]`
+      ).toBeLessThanOrEqual(2);
+    });
+  }
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each(['weighted', 'ordered'])(
+  'preserves transparent Gaussian color on the canvas and in capture (%s)',
+  async (blend) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const polyData = createPolyData(gc, [0, 0, 0]);
+      pointArray(gc, polyData, 'rgba', 4, [1, 0, 0, 0.5]);
+      const scene = await createScene(
+        gc,
+        'WebGPU',
+        polyData,
+        { directColorArray: 'rgba', emissive: false, scaleFactor: 0.3 },
+        true
+      );
+      const { renderer, renderWindow, view } = scene;
+      view.setSize(TRANSPARENT_SIZE, TRANSPARENT_SIZE);
+      if (blend === 'ordered') {
+        const translucentPass = gc.registerResource(
+          vtkSourceOverTranslucentPass.newInstance()
+        );
+        view.setRenderPasses([
+          gc.registerResource(vtkForwardPass.newInstance({ translucentPass })),
+        ]);
+      }
+      renderer.getActiveCamera().setParallelScale(1);
+      renderer.setBackground(0, 0, 0, 0);
+      let images = await readImages(scene);
+      expectPixel(images, TRANSPARENT_CENTER, TRANSPARENT_CENTER, HALF_RED);
+      expectPixel(images, 1, 1, CLEAR);
+
+      renderer.setBackground(0, 0, 1, 1);
+      images = await readImages(scene);
+      expectPixel(
+        images,
+        TRANSPARENT_CENTER,
+        TRANSPARENT_CENTER,
+        [128, 0, 127, 255]
+      );
+      expectPixel(images, 1, 1, [0, 0, 255, 255]);
+
+      // Transparent color must replace the previous opaque background, and
+      // the second viewport must not obscure or lose the first on resolve.
+      renderer.setBackground(0, 0, 0, 0);
+      renderer.setViewport(0, 0, 0.5, 1);
+      const right = gc.registerResource(vtkRenderer.newInstance());
+      right.setViewport(0.5, 0, 1, 1);
+      right.setBackground(0, 1, 0, 0.5);
+      renderWindow.addRenderer(right);
+      view.setMultiSample(4);
+      images = await readImages(scene);
+      expectPixel(images, 16, TRANSPARENT_CENTER, HALF_RED);
+      expectPixel(images, 1, 1, CLEAR);
+      expectPixel(images, TRANSPARENT_SIZE - 2, 1, [0, 255, 0, 128]);
+
+      renderer.removeActor(scene.actor);
+      const detached = await readImages(scene);
+      expectPixel(detached, 16, TRANSPARENT_CENTER, CLEAR);
+      expectPixel(detached, TRANSPARENT_SIZE - 2, 1, [0, 255, 0, 128]);
+
+      // An overlapping layer already includes lower-layer color. The final
+      // blit must not composite that background a second time.
+      renderer.setViewport(0, 0, 1, 1);
+      renderer.addActor(scene.actor);
+      right.setViewport(0, 0, 1, 1);
+      right.setLayer(1);
+      renderWindow.setNumberOfLayers(2);
+      // With MSAA the empty overlay must preserve the lower translucent
+      // composite, not resolve the lower opaque samples over it.
+      images = await readImages(scene);
+      expectPixel(images, TRANSPARENT_CENTER, TRANSPARENT_CENTER, HALF_RED);
+      expectPixel(images, 1, 1, CLEAR);
+
+      right.setActiveCamera(renderer.getActiveCamera());
+      renderer.removeActor(scene.actor);
+      renderer.setBackground(0, 1, 0, 0.5);
+      right.addActor(scene.actor);
+      view.setMultiSample(1);
+      images = await readImages(scene);
+      expectPixel(
+        images,
+        TRANSPARENT_CENTER,
+        TRANSPARENT_CENTER,
+        [170, 85, 0, 191]
+      );
+      expectPixel(images, 1, 1, [0, 255, 0, 128]);
+
+      right.removeActor(scene.actor);
+      renderWindow.removeRenderer(right);
+      renderWindow.setNumberOfLayers(1);
+      renderer.setBackground(0, 0, 0, 0);
+      renderer.addActor(scene.actor);
+      view.setRenderPasses([
+        gc.registerResource(
+          vtkConvolution2DPass.newInstance({
+            kernelDimension: 1,
+            kernel: [1],
+            delegates: view.getRenderPasses(),
+          })
+        ),
+      ]);
+      images = await readImages(scene);
+      expectPixel(images, TRANSPARENT_CENTER, TRANSPARENT_CENTER, HALF_RED);
+      expectPixel(images, 1, 1, CLEAR);
     } finally {
       gc.releaseResources();
     }

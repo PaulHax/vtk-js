@@ -374,21 +374,15 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
   };
 
-  async function getCanvasDataURL(format = model.imageFormat) {
-    // Copy current canvas to not modify the original
+  function captureCanvas(format = model.imageFormat) {
+    // Snapshot the presented frame before the swap chain advances. Canvas
+    // handles premultiplied color and includes every rendered viewport.
     const temporaryCanvas = document.createElement('canvas');
     const temporaryContext = temporaryCanvas.getContext('2d');
     temporaryCanvas.width = model.canvas.width;
     temporaryCanvas.height = model.canvas.height;
 
-    const result = await publicAPI.getPixelsAsync();
-    const imageData = new ImageData(
-      result.colorValues,
-      result.width,
-      result.height
-    );
-    // temporaryCanvas.putImageData(imageData, 0, 0);
-    temporaryContext.putImageData(imageData, 0, 0);
+    temporaryContext.drawImage(model.canvas, 0, 0);
 
     // Get current client rect to place canvas
     const mainBoundingClientRect = model.canvas.getBoundingClientRect();
@@ -420,9 +414,9 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       });
     });
 
-    const screenshot = temporaryCanvas.toDataURL(format);
-    temporaryCanvas.remove();
-    publicAPI.invokeImageReady(screenshot);
+    queueMicrotask(() => {
+      publicAPI.invokeImageReady(temporaryCanvas.toDataURL(format));
+    });
   }
 
   publicAPI.captureNextImage = (
@@ -554,9 +548,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         model.device.submitCommandEncoder(model.commandEncoder);
         model.commandEncoder = null;
         if (model.notifyStartCaptureImage) {
-          model.device.onSubmittedWorkDone().then(() => {
-            getCanvasDataURL();
-          });
+          captureCanvas();
         }
       }
     }
