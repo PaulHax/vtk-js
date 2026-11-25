@@ -11,7 +11,7 @@
   "topics": [
     {
       "ref": "upstream-point-gaussian-mapper",
-      "revision": "5e1a8a8033a8f5fa8a1d61274a25a442639980e4"
+      "revision": "de09c4b9d3b343b1e8ae669a74bd719db6bc33f8"
     },
     {
       "ref": "vtk-streaming-geometry-uploads",
