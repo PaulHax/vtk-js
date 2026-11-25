@@ -37,6 +37,12 @@ export interface vtkWebGPUOpaquePass extends vtkWebGPUOpaquePassBase {
    */
   getColorTextureView(): vtkWebGPUTextureView;
 
+  /** Keep MSAA color samples available to an in-place translucent pass. */
+  setPreserveMultisampledColor(preserve: boolean): boolean;
+
+  /** Get the actual color attachment, whether resolved or multisampled. */
+  getColorAttachmentTextureView(): vtkWebGPUTextureView;
+
   /**
    * Get the view of the depth texture this pass renders into.
    */
