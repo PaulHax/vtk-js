@@ -211,9 +211,20 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     try {
       return run();
     } finally {
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elementBuffer);
-      gl.bindVertexArray(vertexArray);
-      gl.bindBuffer(gl.ARRAY_BUFFER, arrayBuffer);
+      // ELEMENT_ARRAY_BUFFER belongs to its VAO. Cleanup can delete any
+      // saved binding that was owned by the actor being released.
+      gl.bindVertexArray(null);
+      gl.bindBuffer(
+        gl.ELEMENT_ARRAY_BUFFER,
+        elementBuffer && gl.isBuffer(elementBuffer) ? elementBuffer : null
+      );
+      gl.bindVertexArray(
+        vertexArray && gl.isVertexArray(vertexArray) ? vertexArray : null
+      );
+      gl.bindBuffer(
+        gl.ARRAY_BUFFER,
+        arrayBuffer && gl.isBuffer(arrayBuffer) ? arrayBuffer : null
+      );
     }
   };
 
