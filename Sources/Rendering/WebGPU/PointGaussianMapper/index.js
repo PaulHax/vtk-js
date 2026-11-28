@@ -113,6 +113,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     );
   });
 
+  // Points or splats uploaded for the current input and order.
+  publicAPI.getNumberOfDrawnPoints = () => drawCount;
+
   publicAPI.computePipelineHash = () => {
     model.pipelineHash = additive
       ? 'point-gaussian-additive'
@@ -238,11 +241,12 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       }
       return;
     }
-    if (!drawCount) return;
+    const count = publicAPI.getNumberOfDrawnPoints();
+    if (!count) return;
 
     additive = opaque && mapper.getEmissive();
     const encoder = model.WebGPURenderer.getRenderEncoder();
-    publicAPI.setNumberOfInstances(drawCount);
+    publicAPI.setNumberOfInstances(count);
     publicAPI.prepareToDraw(encoder);
     encoder.registerDrawCallback(model.pipeline, publicAPI.draw, additive);
   }

@@ -46,7 +46,10 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   let ndc = center.xy / center.w;
   var quadOffset: vec2f;
   if (splatUBO.ScaleFactor == 0.0) {
-    quadOffset = corner * splatUBO.PointSize / max(rendererUBO.viewportSize, vec2f(1.0));
+    // The point diameter in pixels.
+    var pointSize = splatUBO.PointSize;
+    //VTK::PointSize::Impl
+    quadOffset = corner * pointSize / max(rendererUBO.viewportSize, vec2f(1.0));
   } else {
     // Derivative of the perspective divide, including off-axis and explicit
     // projections. Clamp only the derivative well outside the viewport.
@@ -98,6 +101,7 @@ export const fragmentShader = `
 //VTK::IOStructs::Output
 {
   var output: fragmentOutput;
+  //VTK::PointShape::Impl
   var computedColor = input.color;
   computedColor.a = computedColor.a * exp(-0.5 * dot(input.offset, input.offset));
   if (computedColor.a <= 0.0) { discard; }
