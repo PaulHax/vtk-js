@@ -1,0 +1,354 @@
+import { expect, it, vi } from 'vitest';
+
+import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
+import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import {
+  capture,
+  rgbaAt,
+} from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
+import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
+import vtkWebGPUGaussianPageStorage, {
+  packGaussianTuples,
+  TUPLE_BYTES,
+} from 'vtk.js/Sources/Rendering/WebGPU/GaussianPageStorage';
+import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+
+const SIZE = 96;
+const CENTER = SIZE / 2;
+// A parallel scale of 2 shows 24 px per unit.
+const PX = 24;
+const PAGE_TUPLES = 4;
+const RED = [1, 0, 0, 1];
+const BLUE = [0, 0, 1, 1];
+const GREEN = [0, 1, 0, 1];
+
+// One isotropic splat per entry: page-local position, opacity and colour.
+const splats = (entries) =>
+  packGaussianTuples({
+    count: entries.length,
+    positions: entries.flatMap(([position]) => position),
+    opacities: entries.map(([, opacity]) => opacity),
+    scales: entries.flatMap(() => [0.12, 0.12, 0.12]),
+    colors: entries.flatMap(([, , color]) => color),
+  });
+
+// Tile A sits left of the center and tile B right of it. Each has an opaque
+// splat at its origin and a translucent one at (0, 0.75), where they overlap.
+const TILE_A = splats([
+  [[0, 0, 0], 1, RED],
+  [[0.75, 0.75, 0], 0.6, RED],
+]);
+const TILE_B = splats([
+  [[0, 0, 0], 1, BLUE],
+  [[-0.75, 0.75, 0], 0.6, BLUE],
+]);
+
+const LEFT = [CENTER - 0.75 * PX, CENTER];
+const RIGHT = [CENTER + 0.75 * PX, CENTER];
+const OVERLAP = [CENTER, CENTER + 0.75 * PX];
+
+// An initialized WebGPU view with its own configuration, so its own device,
+// compositing translucency in submitted order.
+async function createView(gc, renderWindow) {
+  const view = gc.registerResource(renderWindow.newAPISpecificView('WebGPU'));
+  view.setContainer(testUtils.createRenderContainer(gc, SIZE));
+  renderWindow.addView(view);
+  view.setSize(SIZE, SIZE);
+  expect(navigator.gpu, 'the WebGPU job must expose WebGPU').toBeDefined();
+  await new Promise((resolve) => {
+    const ready = view.onInitialized(() => {
+      ready.unsubscribe();
+      resolve();
+    });
+    view.initialize();
+  });
+  view.setRenderPasses([
+    gc.registerResource(
+      vtkWebGPUForwardPass.newInstance({
+        translucentPass: gc.registerResource(
+          vtkWebGPUSourceOverTranslucentPass.newInstance()
+        ),
+      })
+    ),
+  ]);
+  return view;
+}
+
+async function createScene(gc) {
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(
+    vtkRenderer.newInstance({ background: [0, 0, 0] })
+  );
+  renderWindow.addRenderer(renderer);
+  const view = await createView(gc, renderWindow);
+
+  const storage = gc.registerResource(
+    vtkWebGPUGaussianPageStorage.newInstance({
+      pageTupleCount: PAGE_TUPLES,
+      pageCount: 4,
+    })
+  );
+  storage.attachDevice(view.getDevice());
+  const a = storage.allocatePage();
+  const b = storage.allocatePage();
+  storage.setPageOrigin(a, [-0.75, 0, 0]);
+  storage.setPageOrigin(b, [0.75, 0, 0]);
+  storage.writeTuples(a, 0, TILE_A);
+  storage.writeTuples(b, 0, TILE_B);
+
+  const mapper = gc.registerResource(
+    vtkPointGaussianMapper.newInstance({ emissive: false, scaleFactor: 1 })
+  );
+  mapper.setPreparedPointPages({
+    storage,
+    ranges: Uint32Array.of(a, 0, 2, b, 0, 2),
+  });
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  renderer.addActor(actor);
+
+  const camera = renderer.getActiveCamera();
+  camera.setParallelProjection(true);
+  camera.setParallelScale(2);
+  camera.setFocalPoint(0, 0, 0);
+  camera.setPosition(0, 0, 8);
+  camera.setClippingRange(1, 20);
+  return { renderWindow, renderer, view, storage, mapper, camera, a, b };
+}
+
+const bytesOf = (data, offset = 0, size = undefined) =>
+  ArrayBuffer.isView(data)
+    ? (size ?? data.length - offset) * data.BYTES_PER_ELEMENT
+    : (size ?? data.byteLength - offset);
+
+// Bytes written to and buffers created on the device while run() executes,
+// keyed by buffer label.
+async function recordUploads(view, run) {
+  const device = view.getDevice().getHandle();
+  const write = vi.spyOn(device.queue, 'writeBuffer');
+  const create = vi.spyOn(device, 'createBuffer');
+  try {
+    const result = await run();
+    const written = {};
+    for (const [buffer, , data, offset, size] of write.mock.calls) {
+      written[buffer.label] =
+        (written[buffer.label] ?? 0) + bytesOf(data, offset, size);
+    }
+    const created = create.mock.calls.map(([descriptor]) => descriptor.label);
+    return { result, written, created };
+  } finally {
+    write.mockRestore();
+    create.mockRestore();
+  }
+}
+
+const near = (a, b, tolerance = 2) =>
+  a.every((value, i) => Math.abs(value - b[i]) <= tolerance);
+
+// Pixels that differ by more than the tolerance in any channel.
+function changedPixels(before, after, tolerance = 2) {
+  const changed = [];
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      if (!near(rgbaAt(before, x, y), rgbaAt(after, x, y), tolerance)) {
+        changed.push([x, y]);
+      }
+    }
+  }
+  return changed;
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU draws two tiles from shared pages and rewrites only a subrange',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const before = await capture(scene);
+      expect(rgbaAt(before, ...LEFT)[0]).toBeGreaterThan(200);
+      expect(rgbaAt(before, ...RIGHT)[2]).toBeGreaterThan(200);
+      expect(rgbaAt(before, CENTER, CENTER).slice(0, 3)).toEqual([0, 0, 0]);
+
+      const { written: writeBytes } = await recordUploads(scene.view, () =>
+        scene.storage.writeTuples(scene.b, 0, splats([[[0, 0, 0], 1, GREEN]]))
+      );
+      expect(writeBytes).toEqual({ gaussianPages: TUPLE_BYTES });
+
+      const {
+        result: after,
+        written,
+        created,
+      } = await recordUploads(scene.view, () => capture(scene));
+      expect(written.gaussianPages ?? 0).toBe(0);
+      expect(created).not.toContain('gaussianPages');
+      expect(rgbaAt(after, ...RIGHT)[1]).toBeGreaterThan(200);
+      expect(rgbaAt(after, ...RIGHT)[2]).toBeLessThan(30);
+      const changed = changedPixels(before, after);
+      expect(changed.length).toBeGreaterThan(20);
+      for (const [x, y] of changed) {
+        expect(Math.hypot(x - RIGHT[0], y - RIGHT[1])).toBeLessThan(12);
+      }
+
+      // Ranges choose what is drawn without touching the pages.
+      scene.mapper.setPreparedPointPages({
+        storage: scene.storage,
+        ranges: Uint32Array.of(scene.a, 0, 1),
+      });
+      const leftOnly = await capture(scene);
+      expect(rgbaAt(leftOnly, ...LEFT)[0]).toBeGreaterThan(200);
+      expect(rgbaAt(leftOnly, ...RIGHT).slice(0, 3)).toEqual([0, 0, 0]);
+      expect(rgbaAt(leftOnly, ...OVERLAP).slice(0, 3)).toEqual([0, 0, 0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU page order changes the blend without rewriting tuples',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const slot = (page, tuple) => page * PAGE_TUPLES + tuple;
+      const order = gc.registerResource(
+        vtkDataArray.newInstance({
+          values: Uint32Array.of(slot(scene.a, 1), slot(scene.b, 1)),
+        })
+      );
+      scene.mapper.setPreparedPointPages({ storage: scene.storage, order });
+      const blueLast = rgbaAt(await capture(scene), ...OVERLAP);
+      expect(blueLast[2]).toBeGreaterThan(blueLast[0] + 40);
+
+      order.setData(Uint32Array.of(slot(scene.b, 1), slot(scene.a, 1)));
+      const { result, written, created } = await recordUploads(scene.view, () =>
+        capture(scene)
+      );
+      const redLast = rgbaAt(result, ...OVERLAP);
+      expect(redLast[0]).toBeGreaterThan(redLast[2] + 40);
+      expect(written.splatOrder).toBe(2 * Uint32Array.BYTES_PER_ELEMENT);
+      expect(written.gaussianPages ?? 0).toBe(0);
+      expect(created).not.toContain('gaussianPages');
+      // Only the ordered subset is drawn.
+      expect(rgbaAt(result, ...LEFT).slice(0, 3)).toEqual([0, 0, 0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU camera moves and far origins never repack page tuples',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const reference = await capture(scene);
+
+      // A small pan moves the image only.
+      scene.camera.setFocalPoint(0.25, 0, 0);
+      scene.camera.setPosition(0.25, 0, 8);
+      const pan = await recordUploads(scene.view, () => capture(scene));
+      expect(pan.written.gaussianPages ?? 0).toBe(0);
+      expect(pan.written.pageOffsets ?? 0).toBe(0);
+      expect(rgbaAt(pan.result, LEFT[0] - 6, LEFT[1])[0]).toBeGreaterThan(200);
+
+      // Far from the origin the stabilized center moves with the camera, and
+      // only the page translations are uploaded. Float32 positions there
+      // would be quantized to half a unit.
+      const far = 5e6;
+      scene.storage.setPageOrigin(scene.a, [far - 0.75, 0, 0]);
+      scene.storage.setPageOrigin(scene.b, [far + 0.75, 0, 0]);
+      scene.camera.setFocalPoint(far, 0, 0);
+      scene.camera.setPosition(far, 0, 8);
+      const moved = await recordUploads(scene.view, () => capture(scene));
+      expect(moved.written.gaussianPages ?? 0).toBe(0);
+      expect(moved.created).not.toContain('gaussianPages');
+      expect(moved.written.pageOffsets).toBe(4 * 4 * 4);
+      expect(changedPixels(reference, moved.result)).toEqual([]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU page storage starts a new generation and recovers after a rewrite',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const reference = await capture(scene);
+      const generation = scene.storage.getGeneration();
+
+      scene.storage.releaseGraphicsResources();
+      const lost = await capture(scene);
+      expect(scene.storage.getGeneration()).toBe(generation + 1);
+      expect(rgbaAt(lost, ...LEFT).slice(0, 3)).toEqual([0, 0, 0]);
+      expect(rgbaAt(lost, ...RIGHT).slice(0, 3)).toEqual([0, 0, 0]);
+
+      scene.storage.writeTuples(scene.a, 0, TILE_A);
+      scene.storage.writeTuples(scene.b, 0, TILE_B);
+      expect(changedPixels(reference, await capture(scene))).toEqual([]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU pages and meshes recover on a recreated view with a new device',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      // An opaque mesh along the bottom edge, rebuilt from its CPU data.
+      const plane = gc.registerResource(
+        vtkPlaneSource.newInstance({
+          origin: [-2, -2, -1],
+          point1: [2, -2, -1],
+          point2: [-2, -1.5, -1],
+        })
+      );
+      const planeMapper = gc.registerResource(vtkMapper.newInstance());
+      planeMapper.setInputConnection(plane.getOutputPort());
+      const ground = gc.registerResource(vtkActor.newInstance());
+      ground.setMapper(planeMapper);
+      ground.getProperty().setColor(0, 1, 0);
+      ground.getProperty().setLighting(false);
+      scene.renderer.addActor(ground);
+
+      const reference = await capture(scene);
+      expect(rgbaAt(reference, CENTER, 3).slice(0, 3)).toEqual([0, 255, 0]);
+      const oldDevice = scene.view.getDevice();
+      const generation = scene.storage.getGeneration();
+
+      scene.renderWindow.removeView(scene.view);
+      scene.view.releaseGraphicsResources();
+      const view = await createView(gc, scene.renderWindow);
+      const replaced = { renderWindow: scene.renderWindow, view };
+      expect(view.getDevice()).not.toBe(oldDevice);
+
+      // The mapper attaches the storage to the new device, which starts a
+      // generation of zeroed pages until the caller rewrites them.
+      const rebuilt = await capture(replaced);
+      expect(scene.storage.getGeneration()).toBe(generation + 1);
+      expect(scene.storage.getDevice()).toBe(view.getDevice());
+      expect(rgbaAt(rebuilt, CENTER, 3).slice(0, 3)).toEqual([0, 255, 0]);
+      expect(rgbaAt(rebuilt, ...LEFT).slice(0, 3)).toEqual([0, 0, 0]);
+
+      scene.storage.writeTuples(scene.a, 0, TILE_A);
+      scene.storage.writeTuples(scene.b, 0, TILE_B);
+      expect(changedPixels(reference, await capture(replaced))).toEqual([]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

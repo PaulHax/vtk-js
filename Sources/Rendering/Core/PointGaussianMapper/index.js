@@ -1,4 +1,5 @@
 import macro from 'vtk.js/Sources/macros';
+import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import {
   buildTable,
@@ -113,6 +114,25 @@ function vtkPointGaussianMapper(publicAPI, model) {
       }
     }
     return null;
+  };
+
+  let preparedPages = null;
+  publicAPI.getPreparedPointPages = () => preparedPages;
+  publicAPI.setPreparedPointPages = (pages) => {
+    if (preparedPages !== pages) {
+      preparedPages = pages;
+      publicAPI.modified();
+    }
+  };
+
+  publicAPI.computeBounds = () => {
+    if (!preparedPages) {
+      superClass.computeBounds();
+    } else if (preparedPages.bounds) {
+      vtkBoundingBox.setBounds(model.bounds, preparedPages.bounds);
+    } else {
+      vtkBoundingBox.reset(model.bounds);
+    }
   };
 
   // Each point or splat carries a single colour, so there is nothing to
