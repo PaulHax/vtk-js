@@ -1,6 +1,7 @@
 import { mat4 } from 'gl-matrix';
 
 import macro from 'vtk.js/Sources/macros';
+import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
 import vtkProp from 'vtk.js/Sources/Rendering/Core/Prop';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 
@@ -116,26 +117,37 @@ function vtkWebGPUActor(publicAPI, model) {
     return model.bufferShift;
   };
 
+  // Buffers store model coordinates relative to the center of the mapper's
+  // bounds. The shift depends only on the geometry, so moving the camera or
+  // the actor never repacks vertices; the matrices carry those changes.
+  function updateBufferShift() {
+    const bounds = model.renderable.getMapper()?.getBounds?.();
+    const valid = bounds && vtkBoundingBox.isValid(bounds);
+    let changed = false;
+    for (let axis = 0; axis < 3; axis++) {
+      const shift = valid
+        ? -(bounds[axis * 2] / 2 + bounds[axis * 2 + 1] / 2)
+        : 0;
+      if (model.bufferShift[axis] !== shift) {
+        model.bufferShift[axis] = shift;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   publicAPI.getKeyMatrices = (wgpuRen) => {
-    // has the actor or stabilization center changed?
+    const shiftChanged = updateBufferShift();
+    // has the actor, the geometry or the stabilization center changed?
     if (
+      shiftChanged ||
       Math.max(model.renderable.getMTime(), wgpuRen.getStabilizedTime()) >
-      model.keyMatricesTime.getMTime()
+        model.keyMatricesTime.getMTime()
     ) {
       model.renderable.computeMatrix();
 
       const mcwc = model.renderable.getMatrix();
-
-      // compute the net shift, only apply stabilized coords with world coordinates
-      model.bufferShift[0] = mcwc[3];
-      model.bufferShift[1] = mcwc[7];
-      model.bufferShift[2] = mcwc[11];
       const center = wgpuRen.getStabilizedCenterByReference();
-      if (model.renderable.getCoordinateSystem() === CoordinateSystem.WORLD) {
-        model.bufferShift[0] -= center[0];
-        model.bufferShift[1] -= center[1];
-        model.bufferShift[2] -= center[2];
-      }
 
       mat4.transpose(model.keyMatrices.bcwc, mcwc);
 
@@ -165,15 +177,14 @@ function vtkWebGPUActor(publicAPI, model) {
         -model.bufferShift[2],
       ]);
 
-      // to get to stabilized we also need the center
+      // Stabilized coordinates subtract the center in world space, after the
+      // actor transform. In double precision the remaining translation is
+      // small near the camera, so it survives the float32 uniform.
+      mat4.copy(model.keyMatrices.bcsc, model.keyMatrices.bcwc);
       if (model.renderable.getCoordinateSystem() === CoordinateSystem.WORLD) {
-        mat4.translate(model.keyMatrices.bcsc, model.keyMatrices.bcwc, [
-          -center[0],
-          -center[1],
-          -center[2],
-        ]);
-      } else {
-        mat4.copy(model.keyMatrices.bcsc, model.keyMatrices.bcwc);
+        model.keyMatrices.bcsc[12] -= center[0];
+        model.keyMatrices.bcsc[13] -= center[1];
+        model.keyMatrices.bcsc[14] -= center[2];
       }
 
       model.keyMatricesTime.modified();
