@@ -24,8 +24,9 @@ function replaceShaderAlpha(publicAPI, model, hash, pipeline, vertexInput) {
       '  if (computedColor.a == 0.0) { discard; }',
     ];
   } else {
-    // OPAQUE: ignore texture alpha, force fully opaque
-    alphaCode = ['  computedColor.a = 1.0;'];
+    // OPAQUE: ignore texture alpha. The property opacity, already in
+    // computedColor, still makes the prop translucent.
+    alphaCode = [];
   }
 
   code = vtkWebGPUShaderCache.substitute(

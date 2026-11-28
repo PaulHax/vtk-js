@@ -619,7 +619,9 @@ async function createPropertyFromGLTFMaterial(
   } else if (material.alphaMode === ALPHA_MODE.BLEND) {
     property.setAlphaMode(2); // BLEND
   } else {
+    // glTF ignores the base colour alpha of opaque materials.
     property.setAlphaMode(0); // OPAQUE (default)
+    property.setOpacity(1);
   }
 
   // Material extensions
