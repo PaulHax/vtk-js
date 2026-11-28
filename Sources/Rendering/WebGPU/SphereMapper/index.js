@@ -187,7 +187,8 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
 
     const vertexInput = model.vertexInput;
 
-    let hash = `spm${points.getMTime()}float32x3`;
+    const shift = model.WebGPUActor.getBufferShift(model.WebGPURenderer);
+    let hash = `spm${points.getMTime()}S${shift.join()}float32x3`;
     if (!model.device.getBufferManager().hasBuffer(hash)) {
       const buffRequest = {
         hash,
@@ -201,15 +202,18 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
       let vboIdx = 0;
       for (let id = 0; id < numPoints; ++id) {
         pointIdx = id * 3;
-        tmpVBO[vboIdx++] = pointArray[pointIdx];
-        tmpVBO[vboIdx++] = pointArray[pointIdx + 1];
-        tmpVBO[vboIdx++] = pointArray[pointIdx + 2];
-        tmpVBO[vboIdx++] = pointArray[pointIdx];
-        tmpVBO[vboIdx++] = pointArray[pointIdx + 1];
-        tmpVBO[vboIdx++] = pointArray[pointIdx + 2];
-        tmpVBO[vboIdx++] = pointArray[pointIdx];
-        tmpVBO[vboIdx++] = pointArray[pointIdx + 1];
-        tmpVBO[vboIdx++] = pointArray[pointIdx + 2];
+        const x = pointArray[pointIdx] + shift[0];
+        const y = pointArray[pointIdx + 1] + shift[1];
+        const z = pointArray[pointIdx + 2] + shift[2];
+        tmpVBO[vboIdx++] = x;
+        tmpVBO[vboIdx++] = y;
+        tmpVBO[vboIdx++] = z;
+        tmpVBO[vboIdx++] = x;
+        tmpVBO[vboIdx++] = y;
+        tmpVBO[vboIdx++] = z;
+        tmpVBO[vboIdx++] = x;
+        tmpVBO[vboIdx++] = y;
+        tmpVBO[vboIdx++] = z;
       }
       buffRequest.nativeArray = tmpVBO;
       model.device.getBufferManager().getBuffer(buffRequest);

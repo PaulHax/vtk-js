@@ -288,7 +288,8 @@ function vtkWebGPUStickMapper(publicAPI, model) {
 
     const vertexInput = model.vertexInput;
 
-    let hash = `stm${points.getMTime()}float32x3`;
+    const shift = model.WebGPUActor.getBufferShift(model.WebGPURenderer);
+    let hash = `stm${points.getMTime()}S${shift.join()}float32x3`;
     if (!device.getBufferManager().hasBuffer(hash)) {
       const buffRequest = {
         hash,
@@ -302,9 +303,9 @@ function vtkWebGPUStickMapper(publicAPI, model) {
       let vboIdx = 0;
       for (let id = 0; id < numPoints; ++id) {
         pointIdx = id * 3;
-        tmpVBO[vboIdx++] = pointArray[pointIdx];
-        tmpVBO[vboIdx++] = pointArray[pointIdx + 1];
-        tmpVBO[vboIdx++] = pointArray[pointIdx + 2];
+        tmpVBO[vboIdx++] = pointArray[pointIdx] + shift[0];
+        tmpVBO[vboIdx++] = pointArray[pointIdx + 1] + shift[1];
+        tmpVBO[vboIdx++] = pointArray[pointIdx + 2] + shift[2];
       }
       buffRequest.nativeArray = tmpVBO;
       device.getBufferManager().getBuffer(buffRequest);

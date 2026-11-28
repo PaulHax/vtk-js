@@ -1,6 +1,8 @@
 import { mat4 } from 'gl-matrix';
 
 import macro from 'vtk.js/Sources/macros';
+import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
+import { getSkinningData } from 'vtk.js/Sources/Common/Core/AnimationMixer';
 import vtkProp from 'vtk.js/Sources/Rendering/Core/Prop';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 
@@ -17,18 +19,34 @@ function vtkWebGPUActor(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPUActor');
 
+  let shiftChanged = false;
+
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
-      const { renderer, renderWindow } = getWebGPUContext(publicAPI);
-      model.WebGPURenderer = renderer;
-      model.WebGPURenderWindow = renderWindow;
+      // View nodes keep their parent for life.
+      if (model.contextParent !== model._parent) {
+        const { renderer, renderWindow } = getWebGPUContext(publicAPI);
+        model.WebGPURenderer = renderer;
+        model.WebGPURenderWindow = renderWindow;
+        model.contextParent = model._parent;
+      }
       if (model.propID === undefined) {
         model.propID = model.WebGPURenderWindow.getUniquePropID();
       }
-      publicAPI.prepareNodes();
-      publicAPI.addMissingNode(model.renderable.getMapper());
-      publicAPI.removeUnusedNodes();
+      // The only child is the node of the mapper.
+      const mapper = model.renderable.getMapper();
+      if (
+        model.children.length !== 1 ||
+        model.children[0].getRenderable() !== mapper
+      ) {
+        publicAPI.prepareNodes();
+        publicAPI.addMissingNode(mapper);
+        publicAPI.removeUnusedNodes();
+      }
+    } else if (model.renderable.getNestedVisibility()) {
+      // After the mapper node built, so its input is up to date.
+      updateBufferShift();
     }
   };
 
@@ -111,31 +129,48 @@ function vtkWebGPUActor(publicAPI, model) {
     }
   };
 
-  publicAPI.getBufferShift = (wgpuRen) => {
-    publicAPI.getKeyMatrices(wgpuRen);
-    return model.bufferShift;
-  };
+  // The shift changes only in the build pass, never in getKeyMatrices.
+  publicAPI.getBufferShift = () => model.bufferShift;
+
+  // Buffers store model coordinates relative to the center of the points that
+  // the mapper node packs, for glyphs those of the source. The shift depends
+  // only on these points, so moving the camera, the actor or the glyphs never
+  // repacks vertices; the matrices carry those changes.
+  function updateBufferShift() {
+    // Joint matrices act on model coordinates, so a skinned mesh has no shift.
+    const points = getSkinningData(model.renderable)
+      ? null
+      : model.children[0]?.getCurrentInput?.()?.getPoints();
+    // Modified times are unique, so this one also tells the points apart.
+    const pointsTime = points?.getMTime() ?? 0;
+    if (model.shiftTime === pointsTime) {
+      return;
+    }
+    model.shiftTime = pointsTime;
+    const center = points
+      ? vtkBoundingBox.getCenter(points.getBounds())
+      : [0, 0, 0];
+    for (let axis = 0; axis < 3; axis++) {
+      // One point at infinity must not take the others along.
+      const shift = Number.isFinite(center[axis]) ? -center[axis] : 0;
+      if (model.bufferShift[axis] !== shift) {
+        model.bufferShift[axis] = shift;
+        shiftChanged = true;
+      }
+    }
+  }
 
   publicAPI.getKeyMatrices = (wgpuRen) => {
-    // has the actor or stabilization center changed?
+    // has the actor, the geometry or the stabilization center changed?
     if (
+      shiftChanged ||
       Math.max(model.renderable.getMTime(), wgpuRen.getStabilizedTime()) >
-      model.keyMatricesTime.getMTime()
+        model.keyMatricesTime.getMTime()
     ) {
+      shiftChanged = false;
       model.renderable.computeMatrix();
 
       const mcwc = model.renderable.getMatrix();
-
-      // compute the net shift, only apply stabilized coords with world coordinates
-      model.bufferShift[0] = mcwc[3];
-      model.bufferShift[1] = mcwc[7];
-      model.bufferShift[2] = mcwc[11];
-      const center = wgpuRen.getStabilizedCenterByReference();
-      if (model.renderable.getCoordinateSystem() === CoordinateSystem.WORLD) {
-        model.bufferShift[0] -= center[0];
-        model.bufferShift[1] -= center[1];
-        model.bufferShift[2] -= center[2];
-      }
 
       mat4.transpose(model.keyMatrices.bcwc, mcwc);
 
@@ -165,15 +200,15 @@ function vtkWebGPUActor(publicAPI, model) {
         -model.bufferShift[2],
       ]);
 
-      // to get to stabilized we also need the center
+      // Stabilized coordinates subtract the center in world space, after the
+      // actor transform. In double precision the remaining translation is
+      // small near the camera, so it survives the float32 uniform.
+      mat4.copy(model.keyMatrices.bcsc, model.keyMatrices.bcwc);
       if (model.renderable.getCoordinateSystem() === CoordinateSystem.WORLD) {
-        mat4.translate(model.keyMatrices.bcsc, model.keyMatrices.bcwc, [
-          -center[0],
-          -center[1],
-          -center[2],
-        ]);
-      } else {
-        mat4.copy(model.keyMatrices.bcsc, model.keyMatrices.bcwc);
+        const center = wgpuRen.getStabilizedCenterByReference();
+        model.keyMatrices.bcsc[12] -= center[0];
+        model.keyMatrices.bcsc[13] -= center[1];
+        model.keyMatrices.bcsc[14] -= center[2];
       }
 
       model.keyMatricesTime.modified();
@@ -213,6 +248,10 @@ export function extend(publicAPI, model, initialValues = {}) {
   macro.get(publicAPI, model, ['propID', 'keyMatricesTime']);
 
   model.bufferShift = [0, 0, 0, 0];
+  // the modified time of the points that the buffer shift was made for
+  model.shiftTime = 0;
+  // the parent node the WebGPU renderer and render window were found from
+  model.contextParent = null;
 
   // Object methods
   vtkWebGPUActor(publicAPI, model);

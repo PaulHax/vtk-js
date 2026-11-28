@@ -5,9 +5,10 @@ import { IViewNodeInitialValues, vtkViewNode } from '../../SceneGraph/ViewNode';
 import { vtkWebGPURenderer } from '../Renderer';
 
 /**
- * The cached matrices recomputed whenever the renderable or the stabilized
- * center of the renderer changes. `bcwc` maps buffer coordinates to world
- * coordinates and `bcsc` maps them to stabilized coordinates.
+ * The cached matrices recomputed whenever the renderable, the buffer shift or
+ * the stabilized center of the renderer changes. `bcwc` maps buffer
+ * coordinates to world coordinates and `bcsc` maps them to stabilized
+ * coordinates.
  */
 export interface IWebGPUActorKeyMatrices {
   normalMatrix: Float64Array;
@@ -56,15 +57,17 @@ export interface vtkWebGPUActor extends vtkViewNode {
   queryPass(prepass: boolean, renderPass: vtkRenderPass): void;
 
   /**
-   * The translation applied to the vertex buffers of this actor to keep them
-   * near the origin. Recomputes the key matrices if needed.
+   * The model-space translation added to this actor's vertex buffers: minus
+   * the center of the points in them, or zero for a skinned mesh. It changes
+   * only with these points, so camera and actor moves update the key matrices
+   * without repacking vertices.
    * @param {vtkWebGPURenderer} wgpuRen
    */
   getBufferShift(wgpuRen: vtkWebGPURenderer): Vector4;
 
   /**
    * Recompute the buffer to world/stabilized and normal matrices if the
-   * renderable or the stabilized center moved.
+   * renderable, the buffer shift or the stabilized center changed.
    * @param {vtkWebGPURenderer} wgpuRen
    */
   getKeyMatrices(wgpuRen: vtkWebGPURenderer): IWebGPUActorKeyMatrices;

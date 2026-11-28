@@ -127,8 +127,11 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     const backfaceProperty = actor.getBackfaceProperty?.() ?? ppty;
     const selector = model.WebGPURenderer?.getSelector?.();
     const utime = model.UBO.getSendTime();
+    // Recentering changes the matrices without touching the actor.
+    const keyMats = model.WebGPUActor.getKeyMatrices(model.WebGPURenderer);
     if (
       !selector &&
+      model.WebGPUActor.getKeyMatricesTime().getMTime() <= utime &&
       publicAPI.getMTime() <= utime &&
       actor.getMTime() <= utime &&
       ppty.getMTime() <= utime &&
@@ -140,7 +143,6 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     }
 
     // Matrix Updates
-    const keyMats = model.WebGPUActor.getKeyMatrices(model.WebGPURenderer);
     model.UBO.setArray('BCWCMatrix', keyMats.bcwc);
     model.UBO.setArray('BCSCMatrix', keyMats.bcsc);
     model.UBO.setArray('MCWCNormals', keyMats.normalMatrix);

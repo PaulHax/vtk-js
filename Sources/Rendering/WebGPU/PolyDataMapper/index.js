@@ -40,6 +40,7 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       vtkErrorMacro('No input!');
       return;
     }
+    model.currentInput = poly;
 
     const prims = [
       poly.getVerts(),
@@ -128,6 +129,7 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
 
 const DEFAULT_VALUES = {
   primitives: null,
+  currentInput: null,
 };
 
 // ----------------------------------------------------------------------------
@@ -139,6 +141,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   vtkViewNode.extend(publicAPI, model, initialValues);
 
   model.primitives = [];
+
+  macro.get(publicAPI, model, ['currentInput']);
 
   // Object methods
   vtkWebGPUPolyDataMapper(publicAPI, model);
