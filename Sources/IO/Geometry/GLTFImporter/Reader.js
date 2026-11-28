@@ -361,6 +361,45 @@ async function createPolyDataFromGLTFMesh(primitive) {
   return polyData;
 }
 
+// The colours with alpha that the RGB colours of opaque materials were made
+// from. A blended or masked material variant needs them back.
+const rgbaColors = new WeakMap();
+
+/**
+ * Takes the alpha off the vertex colours for an opaque material, or puts it
+ * back for another one.
+ * @param {vtkActor} actor - The VTK actor
+ * @param {boolean} isOpaque - Whether the material of the actor is opaque
+ */
+function updateVertexColors(actor, isOpaque) {
+  const pointData = actor.getMapper().getInputData()?.getPointData();
+  const colors = pointData?.getScalars();
+  if (!isOpaque) {
+    const rgba = rgbaColors.get(colors);
+    if (rgba) {
+      pointData.setScalars(rgba);
+    }
+    return;
+  }
+  if (colors?.getNumberOfComponents() !== 4) {
+    return;
+  }
+  const rgba = colors.getData();
+  const values = new rgba.constructor((rgba.length / 4) * 3);
+  for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
+    values[j] = rgba[i];
+    values[j + 1] = rgba[i + 1];
+    values[j + 2] = rgba[i + 2];
+  }
+  const rgb = vtkDataArray.newInstance({
+    name: colors.getName(),
+    values,
+    numberOfComponents: 3,
+  });
+  rgbaColors.set(rgb, colors);
+  pointData.setScalars(rgb);
+}
+
 /**
  * Creates a VTK property from a GLTF material
  * @param {object} model - The vtk model object
@@ -701,6 +740,14 @@ async function createPropertyFromGLTFMaterial(
     await Promise.all(extensionPromises);
   }
 
+  // glTF ignores every alpha of opaque materials: that of the base colour,
+  // which an extension can set too, and that of the vertex colours.
+  const isOpaque = property.getAlphaMode() === 0;
+  if (isOpaque) {
+    property.setOpacity(1);
+  }
+  updateVertexColors(actor, isOpaque);
+
   // Reset translucency (may be re-enabled below for BLEND/transmission)
   actor.setForceTranslucent(false);
 
@@ -811,6 +858,9 @@ async function createActorFromGTLFPrimitive(
         model.materialProperties.get(key).push(actor.getProperty());
       }
     }
+  } else {
+    // The default material is opaque.
+    updateVertexColors(actor, true);
   }
 
   if (primitive.extensions != null) {
