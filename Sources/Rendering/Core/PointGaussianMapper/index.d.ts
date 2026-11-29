@@ -179,9 +179,10 @@ export type vtkPointGaussianMapper = vtkMapper & {
   /**
    * Set the name of the point data array that sets each point's opacity, in
    * place of the alpha of its colour. Values are mapped through the optional
-   * scalar opacity function, then multiplied by the property opacity. An
-   * array with values below one makes the prop translucent, unless it is
-   * emissive. Default is null.
+   * scalar opacity function. With WebGPU power opacity, mapped values feed
+   * the kernel and property opacity scales its resulting alpha. Otherwise
+   * property opacity scales the mapped values. An array with values below
+   * one makes the prop translucent unless it is emissive. Default is null.
    * @param {Nullable<String>} opacityArray
    */
   setOpacityArray(opacityArray: Nullable<string>): boolean;

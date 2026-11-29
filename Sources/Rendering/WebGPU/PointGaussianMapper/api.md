@@ -24,8 +24,10 @@ OpenGL-prepared texture access, point-id picking or clipping-plane support.
 
 For finite-support reconstruction data, enable `usePowerOpacity`. Each splat's
 input opacity comes from its opacity array, direct Float32 RGBA alpha, or
-prepared tuple opacity. The kernel clamps it to [0, 1000]. For opacity at
-most one, alpha is opacity times the Gaussian falloff within a radius of three
+prepared tuple opacity. Prepared pages use the position tuple's opacity
+component. When packing pages, omitted opacities default to one and the RGBA
+alpha channel is unused. The kernel clamps input opacity to [0, 1000]. For
+opacity at most one, alpha is opacity times the Gaussian falloff within a radius of three
 standard deviations. Above one, alpha is `1 - (1 - gaussian) ** opacity` within
 `3 + 0.7 * (sqrt(1 + e * log(opacity)) - 1)` standard deviations. The actor
 opacity multiplies the resulting alpha, and the kernel defines the quad's

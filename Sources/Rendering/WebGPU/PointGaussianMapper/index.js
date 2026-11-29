@@ -178,7 +178,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
   const usesPowerOpacity = () =>
     model.renderable.getScaleFactor() !== 0 &&
-    model.renderable.getUsePowerOpacity();
+    model.renderable.getUsePowerOpacity() === true;
 
   model.shaderReplacements.set('replaceShaderSplat', (hash, pipeline) => {
     const vertex = pipeline.getShaderDescription('vertex');
