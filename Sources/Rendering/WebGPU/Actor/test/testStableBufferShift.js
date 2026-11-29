@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
+import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Molecule';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
@@ -8,6 +9,8 @@ import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkSphereMapper from 'vtk.js/Sources/Rendering/Core/SphereMapper';
+import vtkStickMapper from 'vtk.js/Sources/Rendering/Core/StickMapper';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
@@ -81,7 +84,7 @@ function addActor(gc, renderer, polyData) {
   return actor;
 }
 
-async function createScene(gc) {
+async function createView(gc) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
   const renderer = gc.registerResource(
     vtkRenderer.newInstance({ background: [0, 0, 0] })
@@ -99,6 +102,11 @@ async function createScene(gc) {
     });
     view.initialize();
   });
+  return { renderWindow, renderer, view };
+}
+
+async function createScene(gc) {
+  const { renderWindow, renderer, view } = await createView(gc);
 
   // One-centimetre landmarks a metre apart whose left half is masked out by
   // a texture whose left column is transparent and right column opaque red.
@@ -229,6 +237,61 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         expect(rgbaAt(image, edge - 2, CENTER), `at ${k}`).toSatisfy(isRed);
         expect(rgbaAt(image, edge + 1, CENTER), `at ${k}`).toSatisfy(isBlue);
       }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU sphere and stick mappers draw on their off-origin points',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      const addPoint = (mapper, [x, y], color) => {
+        const polyData = gc.registerResource(vtkPolyData.newInstance());
+        polyData.getPoints().setData(Float64Array.of(x, y, 0), 3);
+        polyData.getPointData().addArray(
+          vtkDataArray.newInstance({
+            name: 'orientation',
+            numberOfComponents: 3,
+            values: Float32Array.of(1, 0, 0),
+          })
+        );
+        polyData.getPointData().addArray(
+          vtkDataArray.newInstance({
+            name: 'scales',
+            numberOfComponents: 2,
+            values: Float32Array.of(1, 0.25),
+          })
+        );
+        mapper.setInputData(polyData);
+        mapper.setScalarVisibility(false);
+        const actor = gc.registerResource(vtkActor.newInstance());
+        actor.setMapper(gc.registerResource(mapper));
+        actor.getProperty().setColor(...color);
+        actor.getProperty().setAmbient(1);
+        actor.getProperty().setDiffuse(0);
+        scene.renderer.addActor(actor);
+      };
+      addPoint(vtkSphereMapper.newInstance({ radius: 0.5 }), [3, 0], [1, 0, 0]);
+      const stick = vtkStickMapper.newInstance();
+      stick.setOrientationArray('orientation');
+      stick.setScaleArray('scales');
+      addPoint(stick, [3, 1.5], [0, 0, 1]);
+
+      // A parallel scale of 2 shows 16 px per unit around (3, 0.75).
+      const camera = scene.renderer.getActiveCamera();
+      camera.setParallelProjection(true);
+      camera.setParallelScale(2);
+      camera.setFocalPoint(3, 0.75, 0);
+      camera.setPosition(3, 0.75, 10);
+      camera.setClippingRange(1, 20);
+      const image = await capture(scene);
+      expect(rgbaAt(image, CENTER, CENTER - 12)).toSatisfy(isRed);
+      expect(rgbaAt(image, CENTER, CENTER + 12)).toSatisfy(isBlue);
+      expect(rgbaAt(image, CENTER, CENTER).slice(0, 3)).toEqual([0, 0, 0]);
     } finally {
       gc.releaseResources();
     }
