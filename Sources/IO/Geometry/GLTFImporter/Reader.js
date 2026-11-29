@@ -781,6 +781,28 @@ async function createActorFromGTLFPrimitive(
   const polydata = await createPolyDataFromGLTFMesh(primitive);
   mapper.setInputData(polydata);
 
+  // glTF ignores every alpha of opaque materials, COLOR_0's included.
+  const colors = polydata.getPointData().getScalars();
+  if (
+    colors?.getNumberOfComponents() === 4 &&
+    (primitive.material?.alphaMode ?? ALPHA_MODE.OPAQUE) === ALPHA_MODE.OPAQUE
+  ) {
+    const rgba = colors.getData();
+    const rgb = new rgba.constructor((rgba.length / 4) * 3);
+    for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
+      rgb[j] = rgba[i];
+      rgb[j + 1] = rgba[i + 1];
+      rgb[j + 2] = rgba[i + 2];
+    }
+    polydata.getPointData().setScalars(
+      vtkDataArray.newInstance({
+        name: colors.getName(),
+        values: rgb,
+        numberOfComponents: 3,
+      })
+    );
+  }
+
   // Store morph target data for animation
   if (primitive.targets && primitive.targets.length > 0 && model.morphTargets) {
     const basePositions = polydata.getPoints().getData().slice();

@@ -24,8 +24,8 @@ function replaceShaderAlpha(publicAPI, model, hash, pipeline, vertexInput) {
       '  if (computedColor.a == 0.0) { discard; }',
     ];
   } else {
-    // OPAQUE: ignore texture alpha. The property opacity, already in
-    // computedColor, still makes the prop translucent.
+    // OPAQUE: ignore texture alpha. The property opacity and colour alpha,
+    // already in computedColor, still make the prop translucent, as in OpenGL.
     alphaCode = [];
   }
 
