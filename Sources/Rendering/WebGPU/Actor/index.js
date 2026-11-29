@@ -17,6 +17,8 @@ function vtkWebGPUActor(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPUActor');
 
+  let shiftChanged = false;
+
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -29,6 +31,7 @@ function vtkWebGPUActor(publicAPI, model) {
       publicAPI.prepareNodes();
       publicAPI.addMissingNode(model.renderable.getMapper());
       publicAPI.removeUnusedNodes();
+      updateBufferShift();
     }
   };
 
@@ -116,26 +119,31 @@ function vtkWebGPUActor(publicAPI, model) {
     return model.bufferShift;
   };
 
+  // Buffers store model coordinates relative to the center of the mapper's
+  // bounds, updated once per frame. The shift depends only on the geometry,
+  // so moving the camera or the actor never repacks vertices; the matrices
+  // carry those changes.
+  function updateBufferShift() {
+    const center = model.renderable.getMapper()?.getCenter?.() ?? [0, 0, 0];
+    for (let axis = 0; axis < 3; axis++) {
+      if (model.bufferShift[axis] !== -center[axis]) {
+        model.bufferShift[axis] = -center[axis];
+        shiftChanged = true;
+      }
+    }
+  }
+
   publicAPI.getKeyMatrices = (wgpuRen) => {
-    // has the actor or stabilization center changed?
+    // has the actor, the geometry or the stabilization center changed?
     if (
+      shiftChanged ||
       Math.max(model.renderable.getMTime(), wgpuRen.getStabilizedTime()) >
-      model.keyMatricesTime.getMTime()
+        model.keyMatricesTime.getMTime()
     ) {
+      shiftChanged = false;
       model.renderable.computeMatrix();
 
       const mcwc = model.renderable.getMatrix();
-
-      // compute the net shift, only apply stabilized coords with world coordinates
-      model.bufferShift[0] = mcwc[3];
-      model.bufferShift[1] = mcwc[7];
-      model.bufferShift[2] = mcwc[11];
-      const center = wgpuRen.getStabilizedCenterByReference();
-      if (model.renderable.getCoordinateSystem() === CoordinateSystem.WORLD) {
-        model.bufferShift[0] -= center[0];
-        model.bufferShift[1] -= center[1];
-        model.bufferShift[2] -= center[2];
-      }
 
       mat4.transpose(model.keyMatrices.bcwc, mcwc);
 
@@ -165,15 +173,15 @@ function vtkWebGPUActor(publicAPI, model) {
         -model.bufferShift[2],
       ]);
 
-      // to get to stabilized we also need the center
+      // Stabilized coordinates subtract the center in world space, after the
+      // actor transform. In double precision the remaining translation is
+      // small near the camera, so it survives the float32 uniform.
+      mat4.copy(model.keyMatrices.bcsc, model.keyMatrices.bcwc);
       if (model.renderable.getCoordinateSystem() === CoordinateSystem.WORLD) {
-        mat4.translate(model.keyMatrices.bcsc, model.keyMatrices.bcwc, [
-          -center[0],
-          -center[1],
-          -center[2],
-        ]);
-      } else {
-        mat4.copy(model.keyMatrices.bcsc, model.keyMatrices.bcwc);
+        const center = wgpuRen.getStabilizedCenterByReference();
+        model.keyMatrices.bcsc[12] -= center[0];
+        model.keyMatrices.bcsc[13] -= center[1];
+        model.keyMatrices.bcsc[14] -= center[2];
       }
 
       model.keyMatricesTime.modified();

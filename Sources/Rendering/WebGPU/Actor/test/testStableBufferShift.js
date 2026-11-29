@@ -1,0 +1,299 @@
+import { expect, it, vi } from 'vitest';
+
+import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
+import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Molecule';
+import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkSphereMapper from 'vtk.js/Sources/Rendering/Core/SphereMapper';
+import vtkStickMapper from 'vtk.js/Sources/Rendering/Core/StickMapper';
+import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+
+async function capture({ renderWindow, view }) {
+  const image = view.captureNextImage();
+  renderWindow.render();
+  return testUtils.getImageDataFromURI(await image);
+}
+
+// RGBA at display coordinates, which count rows from the bottom.
+function rgbaAt({ data, width, height }, x, y) {
+  const index = ((height - 1 - y) * width + x) * 4;
+  return Array.from(data.subarray(index, index + 4));
+}
+
+const SIZE = 64;
+const CENTER = SIZE / 2;
+// 2000 km east of the origin, where float32 steps are 0.125 m.
+const ORIGIN_X = 2e6;
+const LANDMARKS = 5;
+// From 1 cm above with a 90 degree view angle the view is 2 cm across.
+const ALTITUDE = 0.01;
+const PX_PER_M = SIZE / (2 * ALTITUDE);
+
+// Quads of the given half-size centered on (x, y, z), double precision.
+function quads(centers, half, z, tcoords) {
+  const points = [];
+  const cells = [];
+  const uv = [];
+  centers.forEach(([x, y], i) => {
+    points.push(
+      x - half,
+      y - half,
+      z,
+      x + half,
+      y - half,
+      z,
+      x + half,
+      y + half,
+      z,
+      x - half,
+      y + half,
+      z
+    );
+    uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+    cells.push(4, i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3);
+  });
+  const polyData = vtkPolyData.newInstance();
+  polyData.getPoints().setData(Float64Array.from(points), 3);
+  polyData.getPolys().setData(Uint32Array.from(cells));
+  if (tcoords) {
+    polyData.getPointData().setTCoords(
+      vtkDataArray.newInstance({
+        name: 'tcoords',
+        numberOfComponents: 2,
+        values: Float32Array.from(uv),
+      })
+    );
+  }
+  return polyData;
+}
+
+function addActor(gc, renderer, polyData) {
+  gc.registerResource(polyData);
+  const mapper = gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputData(polyData);
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  actor.getProperty().setLighting(false);
+  renderer.addActor(actor);
+  return actor;
+}
+
+async function createView(gc) {
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(
+    vtkRenderer.newInstance({ background: [0, 0, 0] })
+  );
+  renderWindow.addRenderer(renderer);
+  const view = gc.registerResource(renderWindow.newAPISpecificView('WebGPU'));
+  view.setContainer(testUtils.createRenderContainer(gc, SIZE));
+  renderWindow.addView(view);
+  view.setSize(SIZE, SIZE);
+  expect(navigator.gpu, 'the WebGPU job must expose WebGPU').toBeDefined();
+  await new Promise((resolve) => {
+    const ready = view.onInitialized(() => {
+      ready.unsubscribe();
+      resolve();
+    });
+    view.initialize();
+  });
+  return { renderWindow, renderer, view };
+}
+
+async function createScene(gc) {
+  const { renderWindow, renderer, view } = await createView(gc);
+
+  // One-centimetre landmarks a metre apart whose left half is masked out by
+  // a texture whose left column is transparent and right column opaque red.
+  const centers = Array.from({ length: LANDMARKS }, (_, k) => [
+    ORIGIN_X + k,
+    0,
+  ]);
+  const landmarks = addActor(gc, renderer, quads(centers, 0.005, 0, true));
+  const image = gc.registerResource(vtkImageData.newInstance());
+  image.setDimensions(2, 2, 1);
+  image.getPointData().setScalars(
+    vtkDataArray.newInstance({
+      numberOfComponents: 4,
+      values: Uint8Array.of(
+        ...[0, 0, 0, 0, 255, 0, 0, 255],
+        ...[0, 0, 0, 0, 255, 0, 0, 255]
+      ),
+    })
+  );
+  const texture = gc.registerResource(vtkTexture.newInstance());
+  texture.setInputData(image);
+  texture.setInterpolate(false);
+  const property = landmarks.getProperty();
+  property.setDiffuseTexture(texture);
+  property.setAlphaMode(1);
+  property.setAlphaCutoff(0.5);
+
+  // A blue ground 2 mm below, seen through the masked halves.
+  const ground = addActor(
+    gc,
+    renderer,
+    quads([[ORIGIN_X + 2, 0]], 4, -0.002, false)
+  );
+  ground.getProperty().setColor(0, 0, 1);
+
+  const camera = renderer.getActiveCamera();
+  camera.setViewAngle(90);
+  camera.setViewUp(0, 1, 0);
+  return { renderWindow, renderer, view, camera };
+}
+
+function lookDown(camera, x) {
+  camera.setFocalPoint(x, 0, 0);
+  camera.setPosition(x, 0, ALTITUDE);
+  camera.setClippingRange(0.001, 0.02);
+}
+
+// Vertex buffers created or written while run() executes.
+async function vertexUploads(view, run) {
+  const device = view.getDevice().getHandle();
+  /* eslint-disable no-undef */
+  const isVertex = (usage) => (usage & GPUBufferUsage.VERTEX) !== 0;
+  /* eslint-enable no-undef */
+  const create = vi.spyOn(device, 'createBuffer');
+  const write = vi.spyOn(device.queue, 'writeBuffer');
+  try {
+    const result = await run();
+    return {
+      result,
+      created: create.mock.calls.filter(([d]) => isVertex(d.usage)).length,
+      written: write.mock.calls.filter(([b]) => isVertex(b.usage)).length,
+    };
+  } finally {
+    create.mockRestore();
+    write.mockRestore();
+  }
+}
+
+const isRed = ([r, g, b]) => r > 200 && g < 40 && b < 40;
+const isBlue = ([r, g, b]) => r < 40 && g < 40 && b > 200;
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU recentering at centimetre altitude far from the origin uploads no vertices',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      lookDown(scene.camera, ORIGIN_X);
+      const first = await capture(scene);
+      expect(rgbaAt(first, CENTER + 4, CENTER)).toSatisfy(isRed);
+      expect(rgbaAt(first, CENTER - 4, CENTER)).toSatisfy(isBlue);
+
+      // Each metre step moves the stabilized center. A 2.5 mm offset puts
+      // the mask edge 8 px left of the view center.
+      const offset = 0.0025;
+      const edge = CENTER - offset * PX_PER_M;
+      for (let k = 0; k < LANDMARKS; k++) {
+        lookDown(scene.camera, ORIGIN_X + k + offset);
+        const { result, created, written } = await vertexUploads(
+          scene.view,
+          () => capture(scene)
+        );
+        expect({ created, written }, `step ${k}`).toEqual({
+          created: 0,
+          written: 0,
+        });
+        expect(rgbaAt(result, edge + 1, CENTER), `step ${k}`).toSatisfy(isRed);
+        expect(rgbaAt(result, edge - 2, CENTER), `step ${k}`).toSatisfy(isBlue);
+        // The landmark's right edge is 0.5 cm right of its center.
+        const right = edge + 0.005 * PX_PER_M;
+        expect(rgbaAt(result, right - 2, CENTER), `step ${k}`).toSatisfy(isRed);
+        expect(rgbaAt(result, right + 1, CENTER), `step ${k}`).toSatisfy(
+          isBlue
+        );
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU rotated actors subtract the stabilized center in world space',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      // A half turn about the middle landmark maps the landmarks onto each
+      // other and mirrors their masks: red is now left of each center.
+      const [landmarks] = scene.renderer.getActors();
+      landmarks.setOrigin(ORIGIN_X + 2, 0, 0);
+      landmarks.setOrientation(0, 0, 180);
+      const offset = 0.0025;
+      const edge = CENTER - offset * PX_PER_M;
+      for (const k of [0, 3]) {
+        lookDown(scene.camera, ORIGIN_X + k + offset);
+        const image = await capture(scene);
+        expect(rgbaAt(image, edge - 2, CENTER), `at ${k}`).toSatisfy(isRed);
+        expect(rgbaAt(image, edge + 1, CENTER), `at ${k}`).toSatisfy(isBlue);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU sphere and stick mappers draw on their off-origin points',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      const addPoint = (mapper, [x, y], color) => {
+        const polyData = gc.registerResource(vtkPolyData.newInstance());
+        polyData.getPoints().setData(Float64Array.of(x, y, 0), 3);
+        polyData.getPointData().addArray(
+          vtkDataArray.newInstance({
+            name: 'orientation',
+            numberOfComponents: 3,
+            values: Float32Array.of(1, 0, 0),
+          })
+        );
+        polyData.getPointData().addArray(
+          vtkDataArray.newInstance({
+            name: 'scales',
+            numberOfComponents: 2,
+            values: Float32Array.of(1, 0.25),
+          })
+        );
+        mapper.setInputData(polyData);
+        mapper.setScalarVisibility(false);
+        const actor = gc.registerResource(vtkActor.newInstance());
+        actor.setMapper(gc.registerResource(mapper));
+        actor.getProperty().setColor(...color);
+        actor.getProperty().setAmbient(1);
+        actor.getProperty().setDiffuse(0);
+        scene.renderer.addActor(actor);
+      };
+      addPoint(vtkSphereMapper.newInstance({ radius: 0.5 }), [3, 0], [1, 0, 0]);
+      const stick = vtkStickMapper.newInstance();
+      stick.setOrientationArray('orientation');
+      stick.setScaleArray('scales');
+      addPoint(stick, [3, 1.5], [0, 0, 1]);
+
+      // A parallel scale of 2 shows 16 px per unit around (3, 0.75).
+      const camera = scene.renderer.getActiveCamera();
+      camera.setParallelProjection(true);
+      camera.setParallelScale(2);
+      camera.setFocalPoint(3, 0.75, 0);
+      camera.setPosition(3, 0.75, 10);
+      camera.setClippingRange(1, 20);
+      const image = await capture(scene);
+      expect(rgbaAt(image, CENTER, CENTER - 12)).toSatisfy(isRed);
+      expect(rgbaAt(image, CENTER, CENTER + 12)).toSatisfy(isBlue);
+      expect(rgbaAt(image, CENTER, CENTER).slice(0, 3)).toEqual([0, 0, 0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
