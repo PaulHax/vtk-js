@@ -195,6 +195,10 @@ function vtkPointGaussianMapper(publicAPI, model) {
     if (model.emissive) {
       return true;
     }
+    // Prepared tuples carry their own opacity.
+    if (preparedPages) {
+      return false;
+    }
     if (model.scaleFactor !== 0 && !model.splatShaderCode) {
       return false;
     }

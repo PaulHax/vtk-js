@@ -10,6 +10,7 @@ import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import {
   capture,
+  lookDownZ,
   rgbaAt,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
 import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
@@ -81,13 +82,37 @@ async function createView(gc, renderWindow) {
   return view;
 }
 
-async function createScene(gc) {
+// A black renderer in a new render window and view.
+async function createRenderer(gc) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
   const renderer = gc.registerResource(
     vtkRenderer.newInstance({ background: [0, 0, 0] })
   );
   renderWindow.addRenderer(renderer);
   const view = await createView(gc, renderWindow);
+  return { renderWindow, renderer, view };
+}
+
+// An unlit opaque green plane at z = -1 from x, y = -2 up to y = top.
+function createGround(gc, top) {
+  const plane = gc.registerResource(
+    vtkPlaneSource.newInstance({
+      origin: [-2, -2, -1],
+      point1: [2, -2, -1],
+      point2: [-2, top, -1],
+    })
+  );
+  const mapper = gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputConnection(plane.getOutputPort());
+  const ground = gc.registerResource(vtkActor.newInstance());
+  ground.setMapper(mapper);
+  ground.getProperty().setColor(0, 1, 0);
+  ground.getProperty().setLighting(false);
+  return ground;
+}
+
+async function createScene(gc) {
+  const { renderWindow, renderer, view } = await createRenderer(gc);
 
   const storage = gc.registerResource(
     vtkWebGPUGaussianPageStorage.newInstance({
@@ -114,12 +139,7 @@ async function createScene(gc) {
   actor.setMapper(mapper);
   renderer.addActor(actor);
 
-  const camera = renderer.getActiveCamera();
-  camera.setParallelProjection(true);
-  camera.setParallelScale(2);
-  camera.setFocalPoint(0, 0, 0);
-  camera.setPosition(0, 0, 8);
-  camera.setClippingRange(1, 20);
+  const camera = lookDownZ(renderer, 2);
   return { renderWindow, renderer, view, storage, mapper, camera, a, b };
 }
 
@@ -280,6 +300,46 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU translucent page points blend over opaque geometry',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderWindow, renderer, view } = await createRenderer(gc);
+      const storage = gc.registerResource(
+        vtkWebGPUGaussianPageStorage.newInstance({ pageTupleCount: 1 })
+      );
+      storage.attachDevice(view.getDevice());
+      const page = storage.allocatePage();
+      storage.writeTuples(page, 0, splats([[[0, 0, 0], 0.5, RED]]));
+      // Simple points: scale factor zero draws squares of the point size.
+      const mapper = gc.registerResource(
+        vtkPointGaussianMapper.newInstance({ emissive: false, scaleFactor: 0 })
+      );
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(page, 0, 1),
+      });
+      const points = gc.registerResource(vtkActor.newInstance());
+      points.setMapper(mapper);
+      points.getProperty().setPointSize(16);
+      // The points come first, so only a translucent draw lets the ground
+      // behind them show through.
+      renderer.addActor(points);
+      renderer.addActor(createGround(gc, 2));
+
+      lookDownZ(renderer, 2);
+      const image = await capture({ renderWindow, view });
+      const rgb = rgbaAt(image, CENTER, CENTER).slice(0, 3);
+      expect(near(rgb, [128, 128, 0], 4), `half red over green: ${rgb}`).toBe(
+        true
+      );
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU page storage starts a new generation and recovers after a rewrite',
   async () => {
     const gc = testUtils.createGarbageCollector();
@@ -310,20 +370,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     try {
       const scene = await createScene(gc);
       // An opaque mesh along the bottom edge, rebuilt from its CPU data.
-      const plane = gc.registerResource(
-        vtkPlaneSource.newInstance({
-          origin: [-2, -2, -1],
-          point1: [2, -2, -1],
-          point2: [-2, -1.5, -1],
-        })
-      );
-      const planeMapper = gc.registerResource(vtkMapper.newInstance());
-      planeMapper.setInputConnection(plane.getOutputPort());
-      const ground = gc.registerResource(vtkActor.newInstance());
-      ground.setMapper(planeMapper);
-      ground.getProperty().setColor(0, 1, 0);
-      ground.getProperty().setLighting(false);
-      scene.renderer.addActor(ground);
+      scene.renderer.addActor(createGround(gc, -1.5));
 
       const reference = await capture(scene);
       expect(rgbaAt(reference, CENTER, 3).slice(0, 3)).toEqual([0, 255, 0]);

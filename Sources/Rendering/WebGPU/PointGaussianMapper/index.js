@@ -53,7 +53,8 @@ function releaseStorage(storage) {
 }
 
 // Draw ranges as [firstSlot, count] pairs from flat [page, firstTuple, count]
-// triples, which must stay inside allocated pages.
+// triples, which must stay inside allocated pages. Ranges that continue one
+// another are drawn together.
 function resolveRanges(storage, ranges) {
   if (!(ranges instanceof Uint32Array) || ranges.length % 3) {
     throw new Error(
@@ -61,36 +62,50 @@ function resolveRanges(storage, ranges) {
     );
   }
   const pageTuples = storage.getPageTupleCount();
+  const allocated = storage.getAllocationByReference();
   const resolved = [];
   let total = 0;
   for (let i = 0; i < ranges.length; i += 3) {
-    const [page, first, count] = ranges.subarray(i, i + 3);
-    if (!storage.isPageAllocated(page) || first + count > pageTuples) {
+    const page = ranges[i];
+    const first = ranges[i + 1];
+    const count = ranges[i + 2];
+    if (!allocated[page] || first + count > pageTuples) {
       throw new Error('Prepared page ranges must stay inside allocated pages.');
     }
-    if (count) {
-      resolved.push([page * pageTuples + first, count]);
-      total += count;
+    const slot = page * pageTuples + first;
+    const previous = resolved.at(-1);
+    if (previous && previous[0] + previous[1] === slot) {
+      previous[1] += count;
+    } else if (count) {
+      resolved.push([slot, count]);
     }
+    total += count;
   }
   return { resolved, total };
 }
 
-function validateOrder(storage, order) {
-  const slots = order?.getData();
+function validateOrder(device, storage, order) {
+  const slots = order.getData();
   if (!(slots instanceof Uint32Array) || order.getNumberOfComponents() !== 1) {
     throw new Error('Prepared page order requires one-component Uint32 slots.');
   }
+  const { limits } = device.getHandle();
+  if (
+    slots.byteLength >
+    Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)
+  ) {
+    throw new Error(
+      'Gaussian point order exceeds the WebGPU storage buffer limit.'
+    );
+  }
   const pageTuples = storage.getPageTupleCount();
   const allocated = storage.getAllocationByReference();
-  const slotCount = storage.getSlotCount();
   for (let i = 0; i < slots.length; i++) {
-    const slot = slots[i];
-    if (slot >= slotCount || !allocated[Math.floor(slot / pageTuples)]) {
+    // Slots past the last page read undefined.
+    if (!allocated[Math.floor(slots[i] / pageTuples)]) {
       throw new Error('Prepared page order must reference allocated pages.');
     }
   }
-  return slots;
 }
 
 function vtkWebGPUPointGaussianMapper(publicAPI, model) {
@@ -112,13 +127,20 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let additive = false;
   // Prepared pages bind caller-owned tuple storage; the mapper never writes
   // or destroys it.
-  let pages = null;
+  let pageStorage = null;
+  // What the order was last checked against: allocation changes recheck it
+  // without uploading it again.
+  let checkedOrderKey = null;
+  let rangesKey = null;
   let drawRanges = null;
   let offsetValues = null;
+  let nextOffsets = null;
 
   function detachPages() {
-    if (pages) splatData.setBuffer(null);
-    pages = null;
+    if (pageStorage) splatData.setBuffer(null);
+    pageStorage = null;
+    checkedOrderKey = null;
+    rangesKey = null;
     drawRanges = null;
   }
 
@@ -258,12 +280,17 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         : [0, 0, 0];
     const origins = storage.getPageOriginsByReference();
     const allocated = storage.getAllocationByReference();
-    const next = new Float32Array(storage.getPageCount() * 4);
+    if (nextOffsets?.length !== allocated.length * 4) {
+      nextOffsets = new Float32Array(allocated.length * 4);
+    }
+    nextOffsets.fill(0);
     for (let page = 0; page < allocated.length; page++) {
       if (allocated[page]) {
-        const [x, y, z] = origins.subarray(page * 3, page * 3 + 3);
+        const x = origins[page * 3];
+        const y = origins[page * 3 + 1];
+        const z = origins[page * 3 + 2];
         for (let row = 0; row < 3; row++) {
-          next[page * 4 + row] =
+          nextOffsets[page * 4 + row] =
             actorMatrix[row * 4] * x +
             actorMatrix[row * 4 + 1] * y +
             actorMatrix[row * 4 + 2] * z +
@@ -272,33 +299,36 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         }
       }
     }
-    if (
-      offsetValues?.length !== next.length ||
-      next.some((value, i) => value !== offsetValues[i])
-    ) {
-      setStorageData(model.device, pageOffsets, next);
-      offsetValues = next;
+    if (!sameKey(nextOffsets, offsetValues)) {
+      setStorageData(model.device, pageOffsets, nextOffsets);
+      [offsetValues, nextOffsets] = [nextOffsets, offsetValues];
     }
   }
 
   function updatePages(prepared, actor) {
     const { storage, order = null, ranges = null } = prepared;
-    if (pages && pages.storage !== storage) detachPages();
-    if (!pages) {
+    if (pageStorage !== storage) {
+      detachPages();
       // Leaving the polydata path: its tuple buffer is mapper-owned.
       releaseStorage(splatData);
       dataKey = null;
       orderKey = null;
       placement = null;
+      pageStorage = storage;
     }
     storage.attachDevice(model.device);
     splatData.setBuffer(storage.getBuffer());
 
     if (order) {
-      // Allocation changes modify the storage and revalidate the order.
-      const nextOrderKey = [...objectKey(storage), ...objectKey(order)];
+      // Allocation changes recheck the order; only order changes upload it.
+      const nextCheckKey = [...objectKey(storage), ...objectKey(order)];
+      if (!sameKey(nextCheckKey, checkedOrderKey)) {
+        validateOrder(model.device, storage, order);
+        checkedOrderKey = nextCheckKey;
+      }
+      const nextOrderKey = objectKey(order);
       if (!sameKey(nextOrderKey, orderKey)) {
-        const slots = validateOrder(storage, order);
+        const slots = order.getData();
         setStorageData(
           model.device,
           splatOrder,
@@ -307,23 +337,30 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         orderKey = nextOrderKey;
         drawCount = slots.length;
       }
+      rangesKey = null;
       drawRanges = null;
       useOrder = true;
     } else {
-      const { resolved, total } = resolveRanges(
-        storage,
-        ranges ?? new Uint32Array()
-      );
+      // Ranges are replaced, never edited, so they resolve once per
+      // allocation state.
+      const nextRangesKey = [ranges, ...objectKey(storage)];
+      if (!sameKey(nextRangesKey, rangesKey)) {
+        const { resolved, total } = resolveRanges(
+          storage,
+          ranges ?? new Uint32Array()
+        );
+        rangesKey = nextRangesKey;
+        drawRanges = resolved;
+        drawCount = total;
+      }
       if (!splatOrder.getBuffer()) {
         setStorageData(model.device, splatOrder, IMPLICIT_ORDER);
       }
       orderKey = null;
-      drawRanges = resolved;
-      drawCount = total;
+      checkedOrderKey = null;
       useOrder = false;
     }
     updatePageOffsets(storage, actor);
-    pages = { storage, order, ranges };
   }
 
   publicAPI.updateBuffers = () => {
@@ -332,7 +369,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     const property = actor.getProperty();
     actor.computeMatrix();
     mat4.transpose(matrix, actor.getMatrix());
-    if (pages) {
+    if (pageStorage) {
       // Page offsets carry the translation.
       matrix[12] = 0;
       matrix[13] = 0;
@@ -350,13 +387,16 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     model.UBO.setArray('MCSC', matrix);
     model.UBO.setArray('Color', [...property.getColor(), 1]);
     model.UBO.setArray('Lowpass', [...mapper.getLowpassMatrixByReference(), 0]);
-    model.UBO.setValue('UseColor', Number(pages ? 1 : placement.hasColors));
-    model.UBO.setValue('UseOpacity', Number(pages ? 1 : placement.hasOpacity));
-    model.UBO.setValue('UseOrder', Number(useOrder));
     model.UBO.setValue(
-      'PageTuples',
-      pages ? pages.storage.getPageTupleCount() : 0
+      'UseColor',
+      Number(pageStorage ? 1 : placement.hasColors)
     );
+    model.UBO.setValue(
+      'UseOpacity',
+      Number(pageStorage ? 1 : placement.hasOpacity)
+    );
+    model.UBO.setValue('UseOrder', Number(useOrder));
+    model.UBO.setValue('PageTuples', pageStorage?.getPageTupleCount() ?? 0);
     model.UBO.setValue('Opacity', property.getOpacity());
     model.UBO.setValue('ScaleFactor', mapper.getScaleFactor());
     model.UBO.setValue('BoundScale', mapper.getBoundScale());
@@ -391,7 +431,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       updatePages(prepared, model.WebGPUActor.getRenderable());
       return true;
     }
-    if (pages) detachPages();
+    if (pageStorage) detachPages();
     if (!mapper.getStatic()) mapper.update();
     const poly = mapper.getInputData();
     if (!poly?.getPoints()?.getNumberOfPoints()) {

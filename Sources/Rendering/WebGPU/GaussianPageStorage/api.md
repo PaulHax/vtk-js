@@ -67,4 +67,5 @@ only the order.
 generation with zeroed pages while allocations and origins carry over. A
 mapper attaches its own device before drawing, so after device replacement
 or `releaseGraphicsResources` the generation changes and the caller rewrites
-its resident pages.
+its resident pages. The buffer lives on one device at a time, so mappers in
+views on different devices need separate storages.

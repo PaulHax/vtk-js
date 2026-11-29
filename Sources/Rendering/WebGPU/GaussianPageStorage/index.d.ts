@@ -28,16 +28,16 @@ export type GaussianTupleArrays = {
  */
 export function packGaussianTuples(arrays: GaussianTupleArrays): Float32Array;
 
-export interface IGaussianPageStorageInitialValues {
+export type IGaussianPageStorageInitialValues = {
   /** Tuples per page. Default 65536. */
   pageTupleCount?: number;
   /** Fixed number of pages. Default 1. */
   pageCount?: number;
   /** GPU buffer label. Default 'gaussianPages'. */
   label?: string;
-}
+};
 
-export interface vtkWebGPUGaussianPageStorage extends vtkObject {
+export type vtkWebGPUGaussianPageStorage = vtkObject & {
   getPageTupleCount(): number;
   getPageCount(): number;
   getLabel(): string;
@@ -69,12 +69,18 @@ export interface vtkWebGPUGaussianPageStorage extends vtkObject {
    */
   setPageOrigin(page: number, origin: Vector3): void;
   getPageOrigin(page: number): Vector3;
+  /** Page origins as flat xyz triples, by reference. */
+  getPageOriginsByReference(): Float64Array;
+  /** One byte per page, 1 when the page is allocated, by reference. */
+  getAllocationByReference(): Uint8Array;
 
   /**
    * Create the GPU buffer on this device, unless it already exists there.
    * Each new buffer starts a generation with zeroed pages; allocations and
    * origins carry over. A mapper attaches its own device before drawing, so
-   * callers compare getGeneration() with the generation they wrote at.
+   * callers compare getGeneration() with the generation they wrote at. The
+   * buffer lives on one device at a time: views on different devices need
+   * separate storages.
    */
   attachDevice(device: vtkWebGPUDevice): number;
   getDevice(): vtkWebGPUDevice | null;
@@ -91,7 +97,7 @@ export interface vtkWebGPUGaussianPageStorage extends vtkObject {
 
   /** Destroy the GPU buffer. The next attachDevice starts a new generation. */
   releaseGraphicsResources(): void;
-}
+};
 
 export function extend(
   publicAPI: object,

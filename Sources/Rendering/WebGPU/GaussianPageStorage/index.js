@@ -57,9 +57,6 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
 
   const allocated = new Uint8Array(model.pageCount);
   const origins = new Float64Array(model.pageCount * 3);
-  // Lowest page first, so allocation is deterministic.
-  let free = Array.from({ length: model.pageCount }, (_, page) => page);
-  let allocatedCount = 0;
   let buffer = null;
 
   const pageBytes = model.pageTupleCount * TUPLE_BYTES;
@@ -74,15 +71,16 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
   publicAPI.getPageByteLength = () => pageBytes;
   publicAPI.getByteLength = () => pageBytes * model.pageCount;
   publicAPI.getSlotCount = () => model.pageTupleCount * model.pageCount;
-  publicAPI.getAllocatedPageCount = () => allocatedCount;
+  publicAPI.getAllocatedPageCount = () =>
+    allocated.reduce((count, used) => count + used, 0);
   publicAPI.isPageAllocated = (page) =>
     Number.isInteger(page) && allocated[page] === 1;
 
+  // The lowest free page, so allocation is deterministic.
   publicAPI.allocatePage = () => {
-    const page = free.shift();
-    if (page === undefined) return null;
+    const page = allocated.indexOf(0);
+    if (page < 0) return null;
     allocated[page] = 1;
-    allocatedCount++;
     origins.fill(0, page * 3, page * 3 + 3);
     publicAPI.modified();
     return page;
@@ -92,9 +90,6 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
     requirePage(page);
     if (!allocated[page]) return false;
     allocated[page] = 0;
-    allocatedCount--;
-    free.push(page);
-    free.sort((a, b) => a - b);
     publicAPI.modified();
     return true;
   };
