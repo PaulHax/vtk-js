@@ -1,4 +1,5 @@
 import macro from 'vtk.js/Sources/macros';
+import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import {
   buildTable,
@@ -124,6 +125,25 @@ function vtkPointGaussianMapper(publicAPI, model) {
     return null;
   };
 
+  let preparedPages = null;
+  publicAPI.getPreparedPointPages = () => preparedPages;
+  publicAPI.setPreparedPointPages = (pages) => {
+    if (preparedPages !== pages) {
+      preparedPages = pages;
+      publicAPI.modified();
+    }
+  };
+
+  publicAPI.computeBounds = () => {
+    if (!preparedPages) {
+      superClass.computeBounds();
+    } else if (preparedPages.bounds) {
+      vtkBoundingBox.setBounds(model.bounds, preparedPages.bounds);
+    } else {
+      vtkBoundingBox.reset(model.bounds);
+    }
+  };
+
   // Each point or splat carries a single colour, so there is nothing to
   // interpolate across, and texture colouring would drop the colours.
   publicAPI.canUseTextureMapForColoring = () => false;
@@ -183,6 +203,10 @@ function vtkPointGaussianMapper(publicAPI, model) {
   publicAPI.getIsOpaque = () => {
     if (model.emissive) {
       return true;
+    }
+    // Prepared tuples carry their own opacity.
+    if (preparedPages) {
+      return false;
     }
     if (model.scaleFactor !== 0 && !model.splatShaderCode) {
       return false;

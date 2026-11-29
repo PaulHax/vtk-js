@@ -1,4 +1,6 @@
 import { Nullable, Vector3 } from '../../../types';
+import type { Bounds } from '../../../types';
+import type { vtkWebGPUGaussianPageStorage } from '../../WebGPU/GaussianPageStorage';
 import vtkPiecewiseFunction from '../../../Common/DataModel/PiecewiseFunction';
 import vtkDataArray from '../../../Common/Core/DataArray';
 import vtkMapper, { IMapperInitialValues } from '../Mapper';
@@ -123,6 +125,17 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * Default is null, which uses the ordinary attribute-buffer rendering path.
    */
   setPointOrder(pointOrder: Nullable<vtkDataArray>): boolean;
+
+  /**
+   * Draw splats from caller-owned WebGPU page storage. The caller writes the
+   * tuples, owns allocation and release, and rewrites pages after a storage
+   * generation change. Tuples carry their own colour and opacity, and the
+   * scale factor, bound scale, low-pass filter, actor transform and property
+   * opacity still apply. The input data is ignored while set. OpenGL views
+   * ignore it. Pass null to return to the input data.
+   */
+  setPreparedPointPages(pages: PreparedPointPages | null): void;
+  getPreparedPointPages(): PreparedPointPages | null;
 
   /**
    * Get the name of the point data array that scales the splats.
@@ -370,6 +383,28 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * @param {String[]} customShaderAttributes
    */
   setCustomShaderAttributes(customShaderAttributes: string[]): boolean;
+};
+
+/**
+ * Splats a WebGPU view draws from caller-written page storage instead of the
+ * input data. Give either ranges or order.
+ */
+export type PreparedPointPages = {
+  readonly storage: vtkWebGPUGaussianPageStorage;
+  /**
+   * Flat Uint32 [page, firstTuple, count] triples, drawn in sequence as
+   * instance ranges. Read every render and never uploaded; pass a new object
+   * to change them.
+   */
+  readonly ranges?: Uint32Array;
+  /**
+   * One-component Uint32 storage slots (page * pageTupleCount + tuple) in
+   * draw order. Only a changed order or allocation is uploaded; call
+   * modified() after editing it in place.
+   */
+  readonly order?: vtkDataArray;
+  /** Prop bounds; without them the prop has no bounds. */
+  readonly bounds?: Bounds;
 };
 
 /**

@@ -30,9 +30,15 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   var index = input.instanceId;
   if (splatUBO.UseOrder != 0u) { index = splatOrder[index]; }
   let tuple = splatData[index];
+  // Prepared pages store page-local positions; each page's translation to
+  // the stabilized center is computed in double precision on the CPU.
+  var scPosition = (splatUBO.MCSC * vec4f(tuple.position.xyz, 1.0)).xyz;
+  if (splatUBO.PageTuples != 0u) {
+    scPosition = scPosition + pageOffsets[index / splatUBO.PageTuples].xyz;
+  }
   let modelToView = rendererUBO.SCVCMatrix * splatUBO.MCSC;
   let projection = rendererUBO.VCPCMatrix;
-  let center = projection * modelToView * vec4f(tuple.position.xyz, 1.0);
+  let center = projection * rendererUBO.SCVCMatrix * vec4f(scPosition, 1.0);
   output.color = select(splatUBO.Color, tuple.color, splatUBO.UseColor != 0u);
   output.color.a = select(output.color.a, clamp(tuple.position.w, 0.0, 1.0), splatUBO.UseOpacity != 0u) * splatUBO.Opacity;
   output.offset = vec2f(0.0);
