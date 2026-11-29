@@ -1,8 +1,17 @@
+const powerOpacitySupport = `
+fn powerOpacityRadius(opacity: f32) -> f32 {
+  let shape = sqrt(1.0 + 2.718281828459045 * log(max(1.0, opacity)));
+  return 3.0 + 0.7 * (shape - 1.0);
+}
+`;
+
 export const vertexShader = `
 //VTK::Renderer::Dec
 //VTK::Mapper::Dec
 //VTK::Splat::Dec
 //VTK::IOStructs::Dec
+
+${powerOpacitySupport}
 
 fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   var q = vec4f(1.0, 0.0, 0.0, 0.0);
@@ -93,8 +102,10 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
       let axis = normalize(vec2f(major - cov[1].y, cov[0].y));
       transform = mat2x2f(sqrt(max(major, 0.0)) * axis, sqrt(minor) * vec2f(-axis.y, axis.x));
     }
-    // Six standard deviations enclose the kernel at its maximum opacity.
-    let bound = select(splatUBO.BoundScale, 6.0, usePowerOpacity);
+    var bound = splatUBO.BoundScale;
+    if (usePowerOpacity) {
+      bound = powerOpacityRadius(output.color.a);
+    }
     output.offset = bound * corner;
     quadOffset = transform * output.offset;
   }
@@ -109,6 +120,8 @@ export const fragmentShader = `
 //VTK::RenderEncoder::Dec
 //VTK::IOStructs::Dec
 
+${powerOpacitySupport}
+
 @fragment fn main(
 //VTK::IOStructs::Input
 )
@@ -120,8 +133,7 @@ export const fragmentShader = `
   let radiusSquared = dot(input.offset, input.offset);
   if (usePowerOpacity) {
     let opacity = input.color.a;
-    let shape = sqrt(1.0 + 2.718281828459045 * log(max(1.0, opacity)));
-    let support = 3.0 + 0.7 * (shape - 1.0);
+    let support = powerOpacityRadius(opacity);
     if (radiusSquared > support * support) { discard; }
     let gaussian = exp(-0.5 * radiusSquared);
     var alpha = opacity * gaussian;
