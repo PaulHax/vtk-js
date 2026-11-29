@@ -52,7 +52,12 @@ function vtkWebGPURenderer(publicAPI, model) {
       publicAPI.updateLights();
       publicAPI.prepareNodes();
       publicAPI.addMissingNode(model.camera);
-      publicAPI.addMissingNodes(model.renderable.getViewPropsWithNestedProps());
+      // Translucent passes that composite in submission order follow the
+      // renderer's prop order.
+      publicAPI.addMissingNodes(
+        model.renderable.getViewPropsWithNestedProps(),
+        true
+      );
       publicAPI.removeUnusedNodes();
 
       model.webgpuCamera = publicAPI.getViewNodeFor(

@@ -7,6 +7,8 @@ import 'vtk.js/Sources/Rendering/WebGPU/Actor';
 import 'vtk.js/Sources/Rendering/WebGPU/Actor2D';
 import 'vtk.js/Sources/Rendering/WebGPU/CubeAxesActor';
 import 'vtk.js/Sources/Rendering/WebGPU/CutterMapper';
+import 'vtk.js/Sources/Rendering/WebGPU/PointGaussianMapper';
+import 'vtk.js/Sources/Rendering/WebGPU/PointSpriteMapper';
 import 'vtk.js/Sources/Rendering/WebGPU/PolyDataMapper';
 import 'vtk.js/Sources/Rendering/WebGPU/PolyDataMapper2D';
 import 'vtk.js/Sources/Rendering/WebGPU/Skybox';
