@@ -38,7 +38,7 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   var output: vertexOutput;
   var index = input.instanceId;
   if (splatUBO.UseOrder != 0u) { index = splatOrder[index]; }
-  let tuple = splatData[index];
+  //VTK::Splat::Read
   // Prepared pages store page-local positions; each page's translation to
   // the stabilized center is computed in double precision on the CPU.
   var scPosition = (splatUBO.MCSC * vec4f(tuple.position.xyz, 1.0)).xyz;

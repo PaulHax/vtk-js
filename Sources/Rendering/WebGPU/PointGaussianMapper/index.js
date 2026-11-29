@@ -17,6 +17,8 @@ import {
   describeAttributes,
   instanceOrder,
   packAttributes,
+  packCompactSprites,
+  COMPACT_SPRITE_TUPLE_LENGTH,
   TUPLE_LENGTH,
 } from './attributes';
 import { fragmentShader, vertexShader } from './shaders';
@@ -125,6 +127,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let warnedCustomShader = false;
   let lastError = null;
   let additive = false;
+  let compactSprites = false;
+  let compactInput = false;
   // Prepared pages bind caller-owned tuple storage; the mapper never writes
   // or destroys it.
   let pageStorage = null;
@@ -153,6 +157,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     dataKey = null;
     orderKey = null;
     placement = null;
+    compactSprites = false;
+    compactInput = false;
     offsetValues = null;
     drawCount = 0;
     releaseResources();
@@ -188,9 +194,27 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     vertex.addOutput('vec4<f32>', 'color');
     vertex.addOutput('vec2<f32>', 'offset');
     const declarations = [
-      'struct SplatTuple { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };',
+      compactSprites
+        ? [
+            'struct SplatTuple { position: vec3f, rgba: u32 };',
+            'struct SpriteValues { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };',
+          ].join('\n')
+        : 'struct SplatTuple { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };',
+
       `const usePowerOpacity = ${usesPowerOpacity()};`,
     ];
+    vertex.setCode(
+      vtkWebGPUShaderCache.substitute(
+        vertex.getCode(),
+        '//VTK::Splat::Read',
+        compactSprites
+          ? [
+              'let point = splatData[index];',
+              '  let tuple = SpriteValues(vec4f(point.position, 1.0), vec4f(1.0), vec4f(1.0, 0.0, 0.0, 0.0), unpack4x8unorm(point.rgba));',
+            ]
+          : 'let tuple = splatData[index];'
+      ).result
+    );
     for (const stage of [vertex, pipeline.getShaderDescription('fragment')]) {
       stage.setCode(
         vtkWebGPUShaderCache.substitute(
@@ -210,6 +234,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       ? 'point-gaussian-additive'
       : 'point-gaussian';
     if (usesPowerOpacity()) model.pipelineHash += '-power-opacity';
+    if (compactSprites) model.pipelineHash += '-compact-sprites';
   };
 
   publicAPI.getPipelineSettings = () => {
@@ -231,7 +256,14 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   };
 
   function updateData(mapper, poly, attributes) {
-    const { count } = attributes;
+    const { count, points, opacity, color } = attributes;
+    const compact =
+      mapper.isA('vtkPointSpriteMapper') &&
+      mapper.getScaleFactor() === 0 &&
+      points.getNumberOfComponents() === 3 &&
+      !opacity &&
+      !color.direct;
+    const tupleLength = compact ? COMPACT_SPRITE_TUPLE_LENGTH : TUPLE_LENGTH;
     const verts = poly.getVerts?.();
     const order = mapper.getScaleFactor() === 0 ? null : mapper.getPointOrder();
     const nextOrderKey = [
@@ -244,7 +276,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       model.device.getHandle().limits.maxBufferSize,
       model.device.getHandle().limits.maxStorageBufferBindingSize
     );
-    if (count * TUPLE_LENGTH * Float32Array.BYTES_PER_ELEMENT > limit) {
+    if (count * tupleLength * Float32Array.BYTES_PER_ELEMENT > limit) {
       throw new Error(
         'Gaussian tuples exceed the WebGPU storage buffer limit.'
       );
@@ -266,14 +298,31 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       useOrder = indices !== null;
       drawCount = indices?.length ?? count;
     }
-    if (drawCount && !sameKey(attributes.key, dataKey)) {
-      const { data, ...packedPlacement } = packAttributes(
-        mapper,
-        poly,
-        attributes
-      );
+    if (
+      drawCount &&
+      (compact !== compactInput || !sameKey(attributes.key, dataKey))
+    ) {
+      const packed = compact
+        ? packCompactSprites(mapper, poly, attributes)
+        : null;
+      if (
+        compact &&
+        !packed &&
+        count * TUPLE_LENGTH * Float32Array.BYTES_PER_ELEMENT > limit
+      ) {
+        throw new Error(
+          'Gaussian tuples exceed the WebGPU storage buffer limit.'
+        );
+      }
+      const { data, ...packedPlacement } =
+        packed ?? packAttributes(mapper, poly, attributes);
+      if (compactSprites !== !!packed) {
+        releaseStorage(splatData);
+        compactSprites = !!packed;
+      }
       setStorageData(model.device, splatData, data);
       placement = packedPlacement;
+      compactInput = compact;
       dataKey = attributes.key;
     }
     if (!pageOffsets.getBuffer()) {
@@ -439,6 +488,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   function update(mapper) {
     const prepared = mapper.getPreparedPointPages();
     if (prepared) {
+      compactSprites = false;
+      compactInput = false;
       updatePages(prepared, model.WebGPUActor.getRenderable());
       return true;
     }

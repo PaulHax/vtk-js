@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { mat4 } from 'gl-matrix';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
+import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
@@ -239,6 +240,135 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       const scaled = redPixels(await capture(scene));
       expect(scaled / parallelFar).toBeGreaterThan(3.2);
       expect(scaled / parallelFar).toBeLessThan(4.8);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU sprites preserve colors, placement and vertex-cell order across layouts',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc, [-0.5, 0, 0, 0, 0, 0, 0.5, 0, 0]);
+      const { actor, mapper, polyData } = scene;
+      const pointData = polyData.getPointData();
+      const positionOffset = 100_000_000;
+      polyData
+        .getPoints()
+        .setData(
+          Float64Array.of(
+            positionOffset - 0.5,
+            0,
+            0,
+            positionOffset,
+            0,
+            0,
+            positionOffset + 0.5,
+            0,
+            0
+          ),
+          3
+        );
+      polyData.getVerts().setData(Uint32Array.of(2, 2, 0));
+      const rgba = Uint8Array.of(
+        213,
+        37,
+        61,
+        185,
+        219,
+        255,
+        0,
+        255,
+        71,
+        139,
+        219,
+        231
+      );
+      pointData.setScalars(
+        vtkDataArray.newInstance({
+          numberOfComponents: 4,
+          values: rgba,
+        })
+      );
+      pointData.addArray(
+        vtkDataArray.newInstance({
+          name: 'reference',
+          numberOfComponents: 4,
+          values: Float32Array.from(rgba, (c) => c / 255),
+        })
+      );
+      pointData.addArray(
+        vtkDataArray.newInstance({
+          name: 'fade',
+          values: Float32Array.of(0.0, 1.0, 1.0),
+        })
+      );
+      mapper.setCoordinateShiftAndScaleEnabled(true);
+      actor.setPosition(-positionOffset, 0, 0);
+      actor.getProperty().setPointSize(8);
+      actor.getProperty().setOpacity(0.7);
+      const packed = await capture(scene);
+      expect(rgbaAt(packed, CENTER - 18, CENTER)[0]).toBeGreaterThan(45);
+      expect(rgbaAt(packed, CENTER, CENTER).slice(0, 3)).toEqual([0, 0, 0]);
+      expect(rgbaAt(packed, CENTER + 18, CENTER)[2]).toBeGreaterThan(80);
+
+      mapper.setDirectColorArray('reference');
+      expect((await capture(scene)).data).toEqual(packed.data);
+      mapper.setDirectColorArray(null);
+      mapper.setOpacityArray('fade');
+      const faded = await capture(scene);
+      expect(rgbaAt(faded, CENTER - 18, CENTER).slice(0, 3)).toEqual([0, 0, 0]);
+      expect(rgbaAt(faded, CENTER + 18, CENTER)[2]).toBeGreaterThan(80);
+      mapper.setOpacityArray(null);
+      expect((await capture(scene)).data).toEqual(packed.data);
+
+      mapper.setScaleFactor(0.12);
+      expect(countLitPixels(await capture(scene))).not.toBe(
+        countLitPixels(packed)
+      );
+      mapper.setScaleFactor(0);
+      expect((await capture(scene)).data).toEqual(packed.data);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU sprites preserve mapped scalar colors and uncolored actor color',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc, [-0.5, 0, 0, 0.5, 0, 0]);
+      const { actor, mapper, polyData } = scene;
+      const pointData = polyData.getPointData();
+      pointData.setScalars(
+        vtkDataArray.newInstance({
+          values: Float32Array.of(0.24, 0.78),
+        })
+      );
+      mapper.setColorModeToMapScalars();
+      mapper.setScalarRange(0, 1);
+      actor.getProperty().setPointSize(6);
+      const mapped = await capture(scene);
+      const color = (image, x) => rgbaAt(image, CENTER + x, CENTER).slice(0, 3);
+      expect(color(mapped, -18)).not.toEqual(color(mapped, 18));
+      const lut = mapper.getColorMapColors().getData();
+      pointData.addArray(
+        vtkDataArray.newInstance({
+          name: 'lutReference',
+          numberOfComponents: 4,
+          values: Float32Array.from(lut, (c) => c / 255),
+        })
+      );
+      mapper.setDirectColorArray('lutReference');
+      expect((await capture(scene)).data).toEqual(mapped.data);
+
+      mapper.setScalarVisibility(false);
+      actor.getProperty().setColor(0, 1, 0);
+      expect(color(await capture(scene), -18)).toEqual([0, 255, 0]);
     } finally {
       gc.releaseResources();
     }
