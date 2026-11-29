@@ -55,6 +55,25 @@ export function createScene(gc, mapper, polyData, size) {
   return { renderWindow, renderer, view, mapper, polyData, actor };
 }
 
+// An initialized WebGPU view of the render window, size pixels square.
+export async function createWebGPUView(gc, renderWindow, size) {
+  const view = gc.registerResource(renderWindow.newAPISpecificView('WebGPU'));
+  view.setContainer(testUtils.createRenderContainer(gc, size));
+  renderWindow.addView(view);
+  view.setSize(size, size);
+  if (!navigator.gpu) {
+    throw new Error('The WebGPU job must expose WebGPU.');
+  }
+  await new Promise((resolve) => {
+    const ready = view.onInitialized(() => {
+      ready.unsubscribe();
+      resolve();
+    });
+    view.initialize();
+  });
+  return view;
+}
+
 // Looks at the origin from 10 units along +z, with a parallel projection when
 // given its scale: a view of N pixels then shows N / (2 * scale) pixels per
 // unit.
@@ -83,10 +102,11 @@ export function rgbaAt({ data, width, height }, x, y) {
 
 const isLit = ([r, g, b]) => r + g + b > 60;
 
-export function countLitPixels({ data }) {
+// Pixels whose RGB passes the test, by default any lit pixel.
+export function countLitPixels({ data }, isPixel = isLit) {
   let count = 0;
   for (let i = 0; i < data.length; i += 4) {
-    count += isLit(data.subarray(i, i + 3)) ? 1 : 0;
+    count += isPixel(data.subarray(i, i + 3)) ? 1 : 0;
   }
   return count;
 }

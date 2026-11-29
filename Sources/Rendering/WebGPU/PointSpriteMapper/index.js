@@ -66,7 +66,7 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
   publicAPI.updateBuffers = () => {
     const mapper = model.renderable;
     model.UBO.setValue('PointSizeScale', mapper.getPointSizeScale());
-    model.UBO.setValue('WorldSize', Math.max(mapper.getWorldSize(), 0));
+    model.UBO.setValue('WorldSize', mapper.getWorldSize());
     model.UBO.setValue('Circle', Number(Boolean(mapper.getCircle())));
     superClass.updateBuffers();
   };

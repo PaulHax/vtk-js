@@ -12,6 +12,7 @@ import {
   capture,
   countLitPixels,
   createPolyData,
+  createWebGPUView,
   rgbaAt,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
@@ -19,28 +20,13 @@ import testUtils from 'vtk.js/Sources/Testing/testUtils';
 const SIZE = 96;
 const CENTER = SIZE / 2;
 
-async function initializeWebGPU(view) {
-  expect(navigator.gpu, 'the WebGPU job must expose WebGPU').toBeDefined();
-  await new Promise((resolve) => {
-    const ready = view.onInitialized(() => {
-      ready.unsubscribe();
-      resolve();
-    });
-    view.initialize();
-  });
-}
-
 // Red points drawn by a vtkPointSpriteMapper in a WebGPU view, looking down
 // -z at the origin.
 async function createScene(gc, coordinates, options = {}) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
   const renderer = gc.registerResource(vtkRenderer.newInstance());
   renderWindow.addRenderer(renderer);
-  const view = gc.registerResource(renderWindow.newAPISpecificView('WebGPU'));
-  view.setContainer(testUtils.createRenderContainer(gc, SIZE));
-  renderWindow.addView(view);
-  view.setSize(SIZE, SIZE);
-  await initializeWebGPU(view);
+  const view = await createWebGPUView(gc, renderWindow, SIZE);
 
   const count = coordinates.length / 3;
   const colors = Array.from({ length: count }, () => [255, 0, 0]).flat();
@@ -83,13 +69,7 @@ function addPlane(gc, renderer, z, halfWidth = 0.3) {
 }
 
 const isRed = ([r, g, b]) => r > 180 && g < 40 && b < 40;
-const redPixels = ({ data }) => {
-  let count = 0;
-  for (let i = 0; i < data.length; i += 4) {
-    count += isRed(data.subarray(i, i + 3)) ? 1 : 0;
-  }
-  return count;
-};
+const redPixels = (image) => countLitPixels(image, isRed);
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU sprites draw the first maximumPointCount points',
