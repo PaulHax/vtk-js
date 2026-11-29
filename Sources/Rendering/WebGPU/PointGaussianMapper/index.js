@@ -176,6 +176,10 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     model.device = device;
   };
 
+  const usesPowerOpacity = () =>
+    model.renderable.getScaleFactor() !== 0 &&
+    model.renderable.getUsePowerOpacity();
+
   model.shaderReplacements.set('replaceShaderSplat', (hash, pipeline) => {
     const vertex = pipeline.getShaderDescription('vertex');
     vertex.addBuiltinInput('u32', '@builtin(vertex_index) cornerId');
@@ -183,13 +187,19 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     vertex.addBuiltinOutput('vec4<f32>', '@builtin(position) Position');
     vertex.addOutput('vec4<f32>', 'color');
     vertex.addOutput('vec2<f32>', 'offset');
-    vertex.setCode(
-      vtkWebGPUShaderCache.substitute(
-        vertex.getCode(),
-        '//VTK::Splat::Dec',
-        'struct SplatTuple { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };'
-      ).result
-    );
+    const declarations = [
+      'struct SplatTuple { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };',
+      `const usePowerOpacity = ${usesPowerOpacity()};`,
+    ];
+    for (const stage of [vertex, pipeline.getShaderDescription('fragment')]) {
+      stage.setCode(
+        vtkWebGPUShaderCache.substitute(
+          stage.getCode(),
+          '//VTK::Splat::Dec',
+          declarations
+        ).result
+      );
+    }
   });
 
   // Points or splats uploaded for the current input and order.
@@ -199,6 +209,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     model.pipelineHash = additive
       ? 'point-gaussian-additive'
       : 'point-gaussian';
+    if (usesPowerOpacity()) model.pipelineHash += '-power-opacity';
   };
 
   publicAPI.getPipelineSettings = () => {

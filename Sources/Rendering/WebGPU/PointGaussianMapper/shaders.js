@@ -40,7 +40,11 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   let projection = rendererUBO.VCPCMatrix;
   let center = projection * rendererUBO.SCVCMatrix * vec4f(scPosition, 1.0);
   output.color = select(splatUBO.Color, tuple.color, splatUBO.UseColor != 0u);
-  output.color.a = select(output.color.a, clamp(tuple.position.w, 0.0, 1.0), splatUBO.UseOpacity != 0u) * splatUBO.Opacity;
+  if (usePowerOpacity) {
+    output.color.a = clamp(select(output.color.a, tuple.position.w, splatUBO.UseOpacity != 0u), 0.0, 1000.0);
+  } else {
+    output.color.a = select(output.color.a, clamp(tuple.position.w, 0.0, 1.0), splatUBO.UseOpacity != 0u) * splatUBO.Opacity;
+  }
   output.offset = vec2f(0.0);
 
   if (!(center.w > 0.0) || center.z < 0.0 || center.z > center.w) {
@@ -89,7 +93,9 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
       let axis = normalize(vec2f(major - cov[1].y, cov[0].y));
       transform = mat2x2f(sqrt(max(major, 0.0)) * axis, sqrt(minor) * vec2f(-axis.y, axis.x));
     }
-    output.offset = splatUBO.BoundScale * corner;
+    // Six standard deviations enclose the kernel at its maximum opacity.
+    let bound = select(splatUBO.BoundScale, 6.0, usePowerOpacity);
+    output.offset = bound * corner;
     quadOffset = transform * output.offset;
   }
   output.Position = vec4f(ndc + quadOffset, center.z / center.w, 1.0);
@@ -98,6 +104,8 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
 `;
 
 export const fragmentShader = `
+//VTK::Mapper::Dec
+//VTK::Splat::Dec
 //VTK::RenderEncoder::Dec
 //VTK::IOStructs::Dec
 
@@ -109,7 +117,21 @@ export const fragmentShader = `
   var output: fragmentOutput;
   //VTK::PointShape::Impl
   var computedColor = input.color;
-  computedColor.a = computedColor.a * exp(-0.5 * dot(input.offset, input.offset));
+  let radiusSquared = dot(input.offset, input.offset);
+  if (usePowerOpacity) {
+    let opacity = input.color.a;
+    let shape = sqrt(1.0 + 2.718281828459045 * log(max(1.0, opacity)));
+    let support = 3.0 + 0.7 * (shape - 1.0);
+    if (radiusSquared > support * support) { discard; }
+    let gaussian = exp(-0.5 * radiusSquared);
+    var alpha = opacity * gaussian;
+    if (opacity > 1.0) {
+      alpha = 1.0 - pow(1.0 - gaussian, opacity);
+    }
+    computedColor.a = alpha * splatUBO.Opacity;
+  } else {
+    computedColor.a = computedColor.a * exp(-0.5 * radiusSquared);
+  }
   if (computedColor.a <= 0.0) { discard; }
   //VTK::RenderEncoder::Impl
   return output;

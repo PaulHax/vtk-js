@@ -21,3 +21,13 @@ from caller-written [page storage](../GaussianPageStorage/api.md) instead,
 with subrange writes, page ranges or a slot order, and per-page translations
 that keep camera moves from rewriting tuples. This backend has no custom GLSL,
 OpenGL-prepared texture access, point-id picking or clipping-plane support.
+
+For finite-support reconstruction data, enable `usePowerOpacity`. Each splat's
+input opacity comes from its opacity array, direct Float32 RGBA alpha, or
+prepared tuple opacity. The kernel clamps it to [0, 1000]. For opacity at
+most one, alpha is opacity times the Gaussian falloff within a radius of three
+standard deviations. Above one, alpha is `1 - (1 - gaussian) ** opacity` within
+`3 + 0.7 * (sqrt(1 + e * log(opacity)) - 1)` standard deviations. The actor
+opacity multiplies the resulting alpha, and the kernel defines the quad's
+bounds. The setting defaults to false and leaves point sprites and OpenGL
+behavior unchanged.

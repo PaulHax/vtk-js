@@ -14,6 +14,7 @@ export type IPointGaussianMapperInitialValues = IMapperInitialValues & {
   opacityArrayComponent?: number;
   scalarOpacityFunction?: Nullable<vtkPiecewiseFunction>;
   opacityTableSize?: number;
+  usePowerOpacity?: boolean;
   scaleFactor?: number;
   splatShaderCode?: Nullable<string>;
   emissive?: boolean;
@@ -275,6 +276,19 @@ export type vtkPointGaussianMapper = vtkMapper & {
    */
   setEmissive(emissive: boolean): boolean;
 
+  /** Get whether WebGPU splats use finite-support power opacity. */
+  getUsePowerOpacity(): boolean;
+
+  /**
+   * Enable finite-support power opacity for WebGPU splats. Opacity above one
+   * amplifies the Gaussian falloff, up to a supported opacity of 1000. Actor
+   * opacity scales the resulting alpha. The kernel sets its own bounds.
+   * Applies to input opacity values or direct Float32 alpha, including
+   * prepared tuple opacity. Default is false. Has no effect on point sprites
+   * or OpenGL.
+   */
+  setUsePowerOpacity(usePowerOpacity: boolean): boolean;
+
   /**
    * Get the half extent of each splat's quad, in standard deviations.
    */
@@ -284,7 +298,7 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * Set the half extent of each splat's quad, in standard deviations. The
    * default of 3 contains the visible part of a Gaussian. Custom splat
    * shader code that draws a smaller shape can lower it to shade fewer
-   * fragments. Default is 3.
+   * fragments. Default is 3. The WebGPU power opacity kernel sets its own bounds.
    * @param {Number} boundScale
    */
   setBoundScale(boundScale: number): boolean;
