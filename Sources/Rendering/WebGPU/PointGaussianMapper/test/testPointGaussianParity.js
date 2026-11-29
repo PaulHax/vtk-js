@@ -320,3 +320,97 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([false, true])(
+  'keeps rotated splat footprints crossing viewport edges and corners (parallel: %s)',
+  async (parallel) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const nearDepth = 1.1;
+      const nearScale = parallel ? 1 : nearDepth / 8;
+      const [sx, sy, sz] = [1.5, 0.65, 1];
+      const polyData = createPolyData(
+        gc,
+        [
+          2.13 / sx,
+          0.08 / sy,
+          0,
+          -2.08 / sx,
+          -2.08 / sy,
+          0,
+          0,
+          (2.12 * nearScale) / sy,
+          8 - nearDepth,
+          3.6 / sx,
+          3.6 / sy,
+          0,
+        ],
+        [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]
+      );
+      pointArray(gc, polyData, 'scale', 3, [
+        0.35,
+        0.12,
+        0.15,
+        0.35,
+        0.13,
+        0.15,
+        0.2 * nearScale,
+        0.2 * nearScale,
+        0.015 * nearScale,
+        0.025,
+        0.025,
+        0.025,
+      ]);
+      const rotated = [Math.cos(Math.PI / 8), 0, 0, Math.sin(Math.PI / 8)];
+      pointArray(gc, polyData, 'rotation', 4, [
+        ...rotated,
+        ...rotated,
+        1,
+        0,
+        0,
+        0,
+        ...rotated,
+      ]);
+      pointArray(gc, polyData, 'density', 1, [2, 2, 2, 2]);
+      const scene = await createScene(
+        gc,
+        'WebGPU',
+        polyData,
+        {
+          anisotropic: true,
+          emissive: false,
+          scaleArray: 'scale',
+          opacityArray: 'density',
+          rotationArray: 'rotation',
+        },
+        parallel
+      );
+      scene.actor.setScale(sx, sy, sz);
+      scene.view.setMultiSample(1);
+      if (!parallel) {
+        const camera = scene.renderer.getActiveCamera();
+        camera.setViewAngle((2 * Math.atan(2 / 8) * 180) / Math.PI);
+      }
+
+      for (const usePowerOpacity of [false, true]) {
+        scene.mapper.setUsePowerOpacity(usePowerOpacity);
+        scene.mapper.setLowpassMatrix(0, 0, 0);
+        const clipped = await capture(scene);
+        // A nonzero covariance filter takes the general path. These values
+        // round away at the projected scales in this scene.
+        scene.mapper.setLowpassMatrix(1e-20, 0, 1e-20);
+        const general = await capture(scene);
+        expect(clipped.data).toEqual(general.data);
+
+        expect(rgbaAt(clipped, SIZE - 2, CENTER)[0]).toBeGreaterThan(30);
+        expect(rgbaAt(clipped, 1, 1)[1]).toBeGreaterThan(30);
+        expect(rgbaAt(clipped, CENTER, SIZE - 2)[2]).toBeGreaterThan(30);
+        expect(rgbaAt(clipped, SIZE - 2, SIZE - 2).slice(0, 3)).toEqual([
+          0, 0, 0,
+        ]);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

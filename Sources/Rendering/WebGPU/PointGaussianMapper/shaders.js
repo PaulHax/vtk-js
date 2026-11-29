@@ -81,10 +81,37 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
     let jacobian = mat3x2f(vec2f(dx.x, dy.x), vec2f(dx.y, dy.y), vec2f(dx.z, dy.z));
     let linear = mat3x3f(modelToView[0].xyz, modelToView[1].xyz, modelToView[2].xyz);
     let radius = tuple.scale.xyz * splatUBO.ScaleFactor;
+    let localJacobian = jacobian * linear;
+    let lowpass = splatUBO.Lowpass.xyz;
+    var bound = splatUBO.BoundScale;
+    if (usePowerOpacity) {
+      bound = powerOpacityRadius(output.color.a);
+    }
+
+    let clearance = abs(ndc) - vec2f(1.0001);
+    if (any(clearance > vec2f(0.0)) && all(lowpass == vec3f(0.0))) {
+      // Rotation preserves length. Each projected standard deviation is
+      // bounded by the largest local scale times the corresponding row norm.
+      // A corner is at most sqrt(2) times that far from the center.
+      let localX = vec3f(localJacobian[0].x, localJacobian[1].x, localJacobian[2].x);
+      let localY = vec3f(localJacobian[0].y, localJacobian[1].y, localJacobian[2].y);
+      let normsSquared = vec2f(dot(localX, localX), dot(localY, localY));
+      let maxScale = max(max(abs(radius.x), abs(radius.y)), abs(radius.z));
+      let maxRadius = bound * maxScale;
+      // Allow for floating-point error in the rotated covariance factorization.
+      let slack = 0.001 * (normsSquared.x + normsSquared.y);
+      let extentSquared = (2.0 * maxRadius * maxRadius) * (normsSquared + vec2f(slack));
+      let outsideX = clearance.x > 0.0 && clearance.x * clearance.x > extentSquared.x;
+      let outsideY = clearance.y > 0.0 && clearance.y * clearance.y > extentSquared.y;
+      if (outsideX || outsideY) {
+        output.Position = vec4f(0.0, 0.0, 2.0, 1.0);
+        return output;
+      }
+    }
+
     let rotation = quaternionMatrix(tuple.rotation);
     let basis = mat3x3f(rotation[0] * radius.x, rotation[1] * radius.y, rotation[2] * radius.z);
-    let projected = jacobian * linear * basis;
-    let lowpass = splatUBO.Lowpass.xyz;
+    let projected = localJacobian * basis;
     let cov = projected * transpose(projected) +
       mat2x2f(vec2f(lowpass.x, lowpass.y), vec2f(lowpass.y, lowpass.z));
 
@@ -101,10 +128,6 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
       let minor = max(halfTrace - term, 0.0);
       let axis = normalize(vec2f(major - cov[1].y, cov[0].y));
       transform = mat2x2f(sqrt(max(major, 0.0)) * axis, sqrt(minor) * vec2f(-axis.y, axis.x));
-    }
-    var bound = splatUBO.BoundScale;
-    if (usePowerOpacity) {
-      bound = powerOpacityRadius(output.color.a);
     }
     output.offset = bound * corner;
     quadOffset = transform * output.offset;

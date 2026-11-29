@@ -33,3 +33,9 @@ standard deviations. Above one, alpha is `1 - (1 - gaussian) ** opacity` within
 opacity multiplies the resulting alpha, and the kernel defines the quad's
 bounds. The setting defaults to false and leaves point sprites and OpenGL
 behavior unchanged.
+
+With a zero low-pass filter, the Gaussian vertex shader can reject a quad
+whose projected footprint lies entirely outside the viewport. This adds a
+bound check and can save orientation and covariance work on offscreen
+splats. The same number of instances is submitted, so the check does not
+reduce sorting, uploads, or draw instance counts.
