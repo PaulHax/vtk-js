@@ -38,9 +38,8 @@ function vtkWebGPUShaderDescription(publicAPI, model) {
   publicAPI.replaceShaderCode = (priorStage, vertexInput) => {
     const inputImpl = [];
     let iodec = [];
-    if (vertexInput) {
-      inputImpl.push(vertexInput.getShaderCode());
-    }
+    const attributes = vertexInput?.getShaderCode();
+    if (attributes) inputImpl.push(attributes);
     if (priorStage || model.builtinInputNames.length) {
       const inputStruct = [];
       inputStruct.push(`struct ${model.type}Input\n{`);
@@ -69,7 +68,7 @@ function vtkWebGPUShaderDescription(publicAPI, model) {
       if (inputStruct.length > 1) {
         inputStruct.push('};');
         iodec = inputStruct;
-        inputImpl[inputImpl.length - 1] += ',';
+        if (inputImpl.length) inputImpl[inputImpl.length - 1] += ',';
         inputImpl.push(`input: ${model.type}Input`);
       }
     }
