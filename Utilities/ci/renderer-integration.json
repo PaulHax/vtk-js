@@ -19,7 +19,7 @@
     },
     {
       "ref": "webgpu-gaussian-pages",
-      "revision": "aaa1ac461c7ac24daf858b177726f1fa060f3c40"
+      "revision": "0b8ff099ed087a1fd947859354c7ccb8a0a89653"
     },
     {
       "ref": "webgpu-stable-buffer-shift",
@@ -28,6 +28,10 @@
     {
       "ref": "webgpu-mesh-property-opacity",
       "revision": "700b4a7315c937d5571f7c91f7ab7fb03fb10575"
+    },
+    {
+      "ref": "webgpu-gaussian-depth-sort",
+      "revision": "bdeb22cb61b3a269cc2cc74c591d32f074f97922"
     }
   ],
   "retainedTopics": [
