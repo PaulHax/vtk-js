@@ -8,6 +8,7 @@ import {
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/helpers';
 
 export const TUPLE_LENGTH = 16;
+export const COMPACT_SPRITE_TUPLE_LENGTH = 4;
 
 function getArray(poly, name, components, count) {
   const array = getPointArray(poly, name);
@@ -111,27 +112,71 @@ function reader(array, [component, fn, size]) {
   return table ? (id) => lookupTable(table, read(id)) : read;
 }
 
-export function packAttributes(mapper, poly, attributes) {
-  const { count, points, scale, rotation, opacity, color, anisotropic } =
-    attributes;
+function coordinateShift(attributes) {
   const shift = [0, 0, 0];
   if (attributes.shiftEnabled) {
-    const bounds = points.getBounds();
+    const bounds = attributes.points.getBounds();
     for (let axis = 0; axis < 3; axis++) {
       shift[axis] = bounds[axis * 2] / 2 + bounds[axis * 2 + 1] / 2;
     }
   }
+  return shift;
+}
+
+function mapColors(mapper, poly, color) {
+  if (!color.mapped) return color.direct;
+  mapper.mapScalars(poly, 1.0);
+  return mapper.getColorMapColors();
+}
+
+// Simple sprites never read Gaussian scale or rotation. The mapper's scalar
+// color path produces byte RGBA, so it can share the fourth position word.
+export function packCompactSprites(mapper, poly, attributes) {
+  const { count, points, color } = attributes;
+  const shift = coordinateShift(attributes);
+  const position = points.getData();
+  const colors = mapColors(mapper, poly, color);
+  const rgba = colors?.getData();
+  if (
+    colors &&
+    (!(rgba instanceof Uint8Array || rgba instanceof Uint8ClampedArray) ||
+      colors.getNumberOfComponents() !== 4 ||
+      rgba.length < count * 4)
+  ) {
+    return null;
+  }
+  const data = new Uint32Array(count * COMPACT_SPRITE_TUPLE_LENGTH);
+  const xyz = new Float32Array(data.buffer);
+  for (
+    let id = 0, point = 0, offset = 0;
+    id < count;
+    id++, point += 3, offset += 4
+  ) {
+    xyz[offset] = position[point] - shift[0];
+    xyz[offset + 1] = position[point + 1] - shift[1];
+    xyz[offset + 2] = position[point + 2] - shift[2];
+    if (rgba) {
+      data[offset + 3] =
+        rgba[offset] |
+        (rgba[offset + 1] << 8) |
+        (rgba[offset + 2] << 16) |
+        (rgba[offset + 3] << 24);
+    }
+  }
+  return { data, shift, hasColors: !!colors, hasOpacity: false };
+}
+
+export function packAttributes(mapper, poly, attributes) {
+  const { count, points, scale, rotation, opacity, color, anisotropic } =
+    attributes;
+  const shift = coordinateShift(attributes);
   const position = points.getData();
   const positionComponents = points.getNumberOfComponents();
   const rotationValues = rotation?.getData();
   const scales = anisotropic ? scale?.getData() : null;
   const readScale = reader(anisotropic ? null : scale, attributes.scaleLookup);
   const readOpacity = reader(opacity, attributes.opacityLookup);
-  let colors = color.direct;
-  if (color.mapped) {
-    mapper.mapScalars(poly, 1.0);
-    colors = mapper.getColorMapColors();
-  }
+  const colors = mapColors(mapper, poly, color);
   const colorValues = colors?.getData();
   const normalizedColor = color.direct ? 1 : 1 / 255;
   const data = new Float32Array(count * TUPLE_LENGTH);

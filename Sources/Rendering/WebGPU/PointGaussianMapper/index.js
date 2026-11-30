@@ -17,8 +17,11 @@ import {
   describeAttributes,
   instanceOrder,
   packAttributes,
+  packCompactSprites,
+  COMPACT_SPRITE_TUPLE_LENGTH,
   TUPLE_LENGTH,
 } from './attributes';
+import { createDepthSorter } from './depthSorter';
 import { fragmentShader, vertexShader } from './shaders';
 
 const { BufferUsage } = vtkWebGPUBufferManager;
@@ -125,6 +128,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let warnedCustomShader = false;
   let lastError = null;
   let additive = false;
+  let compactSprites = false;
+  let compactInput = false;
   // Prepared pages bind caller-owned tuple storage; the mapper never writes
   // or destroys it.
   let pageStorage = null;
@@ -135,6 +140,38 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let drawRanges = null;
   let offsetValues = null;
   let nextOffsets = null;
+  let depthSorter = null;
+  let sortResult = null;
+  let sortKey = null;
+  let compactRanges = null;
+  let compactRangesKey = null;
+  let sortTranslations = null;
+  let gpuOrderBound = false;
+  let fallbackReason = null;
+  let fallbackConfig = null;
+  let sortPrepared = null;
+
+  function dropSortResult() {
+    if (gpuOrderBound) splatOrder.setBuffer(null);
+    gpuOrderBound = false;
+    sortResult = null;
+    sortKey = null;
+    sortPrepared = null;
+  }
+
+  function clearDepthSort() {
+    dropSortResult();
+    depthSorter?.release();
+    compactRanges = null;
+    compactRangesKey = null;
+    sortTranslations = null;
+  }
+
+  // The GPU buffer is exposed for explicit diagnostics. The renderer never
+  // maps it or copies it back to the CPU.
+  publicAPI.getDepthSortResult = () => sortResult;
+  publicAPI.getDepthSortScratchBytes = () =>
+    depthSorter?.getScratchBytes() ?? 0;
 
   function detachPages() {
     if (pageStorage) splatData.setBuffer(null);
@@ -146,6 +183,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
   const releaseResources = publicAPI.releaseGraphicsResources;
   publicAPI.releaseGraphicsResources = () => {
+    clearDepthSort();
+    depthSorter = null;
+    fallbackReason = null;
     detachPages();
     releaseStorage(splatData);
     releaseStorage(splatOrder);
@@ -153,6 +193,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     dataKey = null;
     orderKey = null;
     placement = null;
+    compactSprites = false;
+    compactInput = false;
     offsetValues = null;
     drawCount = 0;
     releaseResources();
@@ -176,6 +218,33 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     model.device = device;
   };
 
+  const usesPowerOpacity = () =>
+    model.renderable.getScaleFactor() !== 0 &&
+    model.renderable.getUsePowerOpacity() === true;
+
+  // The window creates its command encoder after build traversal finishes.
+  // ForwardPass traverses cameraPass before it begins any render pass.
+  publicAPI.cameraPass = (prepass) => {
+    if (!prepass) return;
+    const { device, WebGPURenderer: renderer, WebGPUActor } = model;
+    const prepared = model.renderable?.getPreparedPointPages();
+    const actor = WebGPUActor?.getRenderable();
+    const renderWindow = renderer?.getFirstAncestorOfType(
+      'vtkWebGPURenderWindow'
+    );
+    if (!prepared?.gpuSort || !actor?.getNestedVisibility()) {
+      clearDepthSort();
+      fallbackReason = null;
+    } else if (
+      device &&
+      renderer.getRenderable().getDraw() &&
+      !renderer.getSelector() &&
+      renderWindow?.getCommandEncoder()
+    ) {
+      updateDepthSort(prepared, actor, renderWindow);
+    }
+  };
+
   model.shaderReplacements.set('replaceShaderSplat', (hash, pipeline) => {
     const vertex = pipeline.getShaderDescription('vertex');
     vertex.addBuiltinInput('u32', '@builtin(vertex_index) cornerId');
@@ -183,13 +252,37 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     vertex.addBuiltinOutput('vec4<f32>', '@builtin(position) Position');
     vertex.addOutput('vec4<f32>', 'color');
     vertex.addOutput('vec2<f32>', 'offset');
+    const declarations = [
+      compactSprites
+        ? [
+            'struct SplatTuple { position: vec3f, rgba: u32 };',
+            'struct SpriteValues { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };',
+          ].join('\n')
+        : 'struct SplatTuple { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };',
+
+      `const usePowerOpacity = ${usesPowerOpacity()};`,
+    ];
     vertex.setCode(
       vtkWebGPUShaderCache.substitute(
         vertex.getCode(),
-        '//VTK::Splat::Dec',
-        'struct SplatTuple { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };'
+        '//VTK::Splat::Read',
+        compactSprites
+          ? [
+              'let point = splatData[index];',
+              '  let tuple = SpriteValues(vec4f(point.position, 1.0), vec4f(1.0), vec4f(1.0, 0.0, 0.0, 0.0), unpack4x8unorm(point.rgba));',
+            ]
+          : 'let tuple = splatData[index];'
       ).result
     );
+    for (const stage of [vertex, pipeline.getShaderDescription('fragment')]) {
+      stage.setCode(
+        vtkWebGPUShaderCache.substitute(
+          stage.getCode(),
+          '//VTK::Splat::Dec',
+          declarations
+        ).result
+      );
+    }
   });
 
   // Points or splats uploaded for the current input and order.
@@ -199,6 +292,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     model.pipelineHash = additive
       ? 'point-gaussian-additive'
       : 'point-gaussian';
+    if (usesPowerOpacity()) model.pipelineHash += '-power-opacity';
+    if (compactSprites) model.pipelineHash += '-compact-sprites';
   };
 
   publicAPI.getPipelineSettings = () => {
@@ -220,7 +315,14 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   };
 
   function updateData(mapper, poly, attributes) {
-    const { count } = attributes;
+    const { count, points, opacity, color } = attributes;
+    const compact =
+      mapper.isA('vtkPointSpriteMapper') &&
+      mapper.getScaleFactor() === 0 &&
+      points.getNumberOfComponents() === 3 &&
+      !opacity &&
+      !color.direct;
+    const tupleLength = compact ? COMPACT_SPRITE_TUPLE_LENGTH : TUPLE_LENGTH;
     const verts = poly.getVerts?.();
     const order = mapper.getScaleFactor() === 0 ? null : mapper.getPointOrder();
     const nextOrderKey = [
@@ -233,7 +335,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       model.device.getHandle().limits.maxBufferSize,
       model.device.getHandle().limits.maxStorageBufferBindingSize
     );
-    if (count * TUPLE_LENGTH * Float32Array.BYTES_PER_ELEMENT > limit) {
+    if (count * tupleLength * Float32Array.BYTES_PER_ELEMENT > limit) {
       throw new Error(
         'Gaussian tuples exceed the WebGPU storage buffer limit.'
       );
@@ -255,14 +357,31 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       useOrder = indices !== null;
       drawCount = indices?.length ?? count;
     }
-    if (drawCount && !sameKey(attributes.key, dataKey)) {
-      const { data, ...packedPlacement } = packAttributes(
-        mapper,
-        poly,
-        attributes
-      );
+    if (
+      drawCount &&
+      (compact !== compactInput || !sameKey(attributes.key, dataKey))
+    ) {
+      const packed = compact
+        ? packCompactSprites(mapper, poly, attributes)
+        : null;
+      if (
+        compact &&
+        !packed &&
+        count * TUPLE_LENGTH * Float32Array.BYTES_PER_ELEMENT > limit
+      ) {
+        throw new Error(
+          'Gaussian tuples exceed the WebGPU storage buffer limit.'
+        );
+      }
+      const { data, ...packedPlacement } =
+        packed ?? packAttributes(mapper, poly, attributes);
+      if (compactSprites !== !!packed) {
+        releaseStorage(splatData);
+        compactSprites = !!packed;
+      }
       setStorageData(model.device, splatData, data);
       placement = packedPlacement;
+      compactInput = compact;
       dataKey = attributes.key;
     }
     if (!pageOffsets.getBuffer()) {
@@ -305,8 +424,159 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     }
   }
 
+  function updateDepthSort(prepared, actor, renderWindow) {
+    const { storage, ranges, gpuSort } = prepared;
+    try {
+      if (
+        storage.getDevice() !== model.device ||
+        !storage.getBuffer() ||
+        actor.getCoordinateSystem() !== vtkProp.CoordinateSystem.WORLD
+      ) {
+        throw new Error(
+          'Gaussian GPU sort requires uploaded pages and world coordinates.'
+        );
+      }
+      const nextRangesKey = [ranges, ...objectKey(storage)];
+      if (!sameKey(nextRangesKey, compactRangesKey)) {
+        const { resolved, total } = resolveRanges(storage, ranges);
+        const entries = new Uint32Array(resolved.length * 2);
+        let start = 0;
+        resolved.forEach(([slot, length], index) => {
+          entries.set([start, slot], index * 2);
+          start += length;
+        });
+        compactRanges = { entries, total };
+        compactRangesKey = nextRangesKey;
+      }
+
+      actor.computeMatrix();
+      const actorMatrix = actor.getMatrix();
+      const camera = model.WebGPURenderer.getRenderable().getActiveCamera();
+      const eye = camera.getPositionByReference();
+      const nextSortKey = [
+        storage.getBuffer(),
+        storage.getContentsRevision(),
+        compactRanges,
+        gpuSort,
+        ...eye,
+        ...actorMatrix,
+      ];
+      if (depthSorter?.getFailure()) {
+        throw new Error(depthSorter.getFailure());
+      }
+      if (sameKey(nextSortKey, sortKey)) {
+        sortPrepared = prepared;
+        return;
+      }
+      const { entries, total } = compactRanges;
+      if (!total) {
+        dropSortResult();
+        depthSorter?.release();
+        sortResult = { buffer: null, count: 0, eye: [...eye] };
+        sortKey = nextSortKey;
+        sortPrepared = prepared;
+        return;
+      }
+
+      const origins = storage.getPageOriginsByReference();
+      const allocated = storage.getAllocationByReference();
+      if (sortTranslations?.length !== allocated.length * 4) {
+        sortTranslations = new Float32Array(allocated.length * 4);
+      }
+      const anchorPage = Math.floor(entries[1] / storage.getPageTupleCount());
+      const [originX, originY, originZ] = origins.subarray(
+        anchorPage * 3,
+        anchorPage * 3 + 3
+      );
+      // Keep large world translations out of Float32 positional differences.
+      const anchorFromEye = eye.map((coordinate, row) => {
+        const m = row * 4;
+        return (
+          actorMatrix[m + 3] -
+          coordinate +
+          actorMatrix[m] * originX +
+          actorMatrix[m + 1] * originY +
+          actorMatrix[m + 2] * originZ
+        );
+      });
+      for (let page = 0; page < allocated.length; page++) {
+        if (allocated[page]) {
+          const x = origins[page * 3] - originX;
+          const y = origins[page * 3 + 1] - originY;
+          const z = origins[page * 3 + 2] - originZ;
+          for (let row = 0; row < 3; row++) {
+            const m = row * 4;
+            sortTranslations[page * 4 + row] =
+              actorMatrix[m] * x +
+              actorMatrix[m + 1] * y +
+              actorMatrix[m + 2] * z;
+          }
+        }
+      }
+      const device = model.device;
+      depthSorter ??= createDepthSorter(device, () => {
+        requestAnimationFrame(() => {
+          if (
+            !publicAPI.isDeleted() &&
+            !sortResult &&
+            renderWindow.getDevice() === device &&
+            model.renderable?.getPreparedPointPages()?.gpuSort
+          ) {
+            renderWindow.getRenderable().render();
+          }
+        });
+      });
+      const buffer = depthSorter.encode(
+        renderWindow.getCommandEncoder(),
+        storage.getBuffer().getHandle(),
+        total,
+        storage.getPageTupleCount(),
+        entries,
+        sortTranslations,
+        actorMatrix,
+        anchorFromEye,
+        gpuSort
+      );
+      if (!buffer) {
+        dropSortResult();
+        return;
+      }
+      sortResult = { buffer, count: total, eye: [...eye] };
+      sortKey = nextSortKey;
+      sortPrepared = prepared;
+      fallbackReason = null;
+      fallbackConfig = null;
+    } catch (error) {
+      dropSortResult();
+      depthSorter?.release();
+      const reason = error.message;
+      const notify = () => {
+        if (fallbackReason === reason && fallbackConfig === gpuSort) return;
+        fallbackReason = reason;
+        fallbackConfig = gpuSort;
+        if (gpuSort.onFallback) gpuSort.onFallback(reason);
+        else vtkWarningMacro(reason);
+      };
+      if (gpuSort.onFallback) {
+        queueMicrotask(() => {
+          if (model.renderable?.getPreparedPointPages() === prepared) notify();
+        });
+      } else {
+        notify();
+      }
+    }
+  }
+
   function updatePages(prepared, actor) {
-    const { storage, order = null, ranges = null } = prepared;
+    const { storage, order = null, ranges = null, gpuSort } = prepared;
+    if (
+      gpuSort &&
+      (storage.getDevice() !== model.device || !storage.getBuffer())
+    ) {
+      // A replacement device needs the caller to repopulate the pages.
+      drawCount = 0;
+      return;
+    }
     if (pageStorage !== storage) {
       detachPages();
       // Leaving the polydata path: its tuple buffer is mapper-owned.
@@ -319,7 +589,20 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     storage.attachDevice(model.device);
     splatData.setBuffer(storage.getBuffer());
 
-    if (order) {
+    if (gpuOrderBound && (!gpuSort || sortPrepared !== prepared)) {
+      dropSortResult();
+    }
+    if (gpuSort && sortResult && sortPrepared === prepared) {
+      if (!gpuOrderBound) releaseStorage(splatOrder);
+      splatOrder.setBuffer(sortResult.buffer);
+      gpuOrderBound = true;
+      orderKey = null;
+      checkedOrderKey = null;
+      rangesKey = null;
+      drawRanges = null;
+      drawCount = sortResult.count;
+      useOrder = true;
+    } else if (order) {
       // Allocation changes recheck the order; only order changes upload it.
       const nextCheckKey = [...objectKey(storage), ...objectKey(order)];
       if (!sameKey(nextCheckKey, checkedOrderKey)) {
@@ -340,6 +623,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       rangesKey = null;
       drawRanges = null;
       useOrder = true;
+    } else if (gpuSort) {
+      // Without a valid sort, wait for the caller's CPU order.
+      drawCount = 0;
     } else {
       // Ranges are replaced, never edited, so they resolve once per
       // allocation state.
@@ -428,6 +714,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   function update(mapper) {
     const prepared = mapper.getPreparedPointPages();
     if (prepared) {
+      compactSprites = false;
+      compactInput = false;
       updatePages(prepared, model.WebGPUActor.getRenderable());
       return true;
     }

@@ -58,6 +58,7 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
   const allocated = new Uint8Array(model.pageCount);
   const origins = new Float64Array(model.pageCount * 3);
   let buffer = null;
+  let contentsRevision = 0;
 
   const pageBytes = model.pageTupleCount * TUPLE_BYTES;
 
@@ -100,6 +101,7 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
       throw new Error('A page origin requires three finite coordinates.');
     }
     origins.set(origin, page * 3);
+    contentsRevision++;
   };
 
   publicAPI.getPageOrigin = (page) => {
@@ -111,6 +113,7 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
   publicAPI.getAllocationByReference = () => allocated;
 
   publicAPI.getBuffer = () => buffer;
+  publicAPI.getContentsRevision = () => contentsRevision;
 
   publicAPI.attachDevice = (device) => {
     if (device === model.device && buffer) return model.generation;
@@ -132,6 +135,7 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
     /* eslint-enable no-undef */
     model.device = device;
     model.generation++;
+    contentsRevision++;
     publicAPI.modified();
     return model.generation;
   };
@@ -165,6 +169,7 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
         tuples.byteOffset,
         tuples.byteLength
       );
+    contentsRevision++;
     return tuples.byteLength;
   };
 

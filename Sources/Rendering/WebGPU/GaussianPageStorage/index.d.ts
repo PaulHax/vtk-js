@@ -69,7 +69,7 @@ export type vtkWebGPUGaussianPageStorage = vtkObject & {
    */
   setPageOrigin(page: number, origin: Vector3): void;
   getPageOrigin(page: number): Vector3;
-  /** Page origins as flat xyz triples, by reference. */
+  /** Page origins as flat xyz triples, by reference. Treat as read-only. */
   getPageOriginsByReference(): Float64Array;
   /** One byte per page, 1 when the page is allocated, by reference. */
   getAllocationByReference(): Uint8Array;
@@ -87,6 +87,8 @@ export type vtkWebGPUGaussianPageStorage = vtkObject & {
   /** Zero until a buffer exists, then incremented by every new buffer. */
   getGeneration(): number;
   getBuffer(): vtkWebGPUBuffer | null;
+  /** Increments on tuple writes, origin edits and buffer replacement. */
+  getContentsRevision(): number;
 
   /**
    * Queue a write of whole tuples into an allocated page, starting at

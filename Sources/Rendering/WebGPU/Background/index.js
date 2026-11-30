@@ -193,6 +193,12 @@ function vtkWebGPUBackground(publicAPI, model) {
     model.quad.setUBO(model.UBO);
   };
 
+  publicAPI.releaseGraphicsResources = () => {
+    model.quad?.releaseGraphicsResources();
+    model.quad = null;
+    model.UBO = null;
+  };
+
   publicAPI.getFragmentTemplate = (mode) => {
     switch (mode) {
       case 'gradient':

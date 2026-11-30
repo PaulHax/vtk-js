@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
@@ -394,6 +395,208 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       scene.storage.writeTuples(scene.a, 0, TILE_A);
       scene.storage.writeTuples(scene.b, 0, TILE_B);
       expect(changedPixels(reference, await capture(replaced))).toEqual([]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each(['opacity array', 'direct color', 'page'])(
+  'applies amplified finite-support opacity from %s',
+  async (source) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createRenderer(gc);
+      const { renderer, view } = scene;
+      lookDownZ(renderer, 2);
+      view.setMultiSample(1);
+
+      const mapper = gc.registerResource(
+        vtkPointGaussianMapper.newInstance({
+          emissive: false,
+          scaleFactor: 0.25,
+          boundScale: 6,
+        })
+      );
+      const actor = gc.registerResource(vtkActor.newInstance());
+      actor.setMapper(mapper);
+      actor.getProperty().setColor(1, 0, 0);
+      renderer.addActor(actor);
+
+      let setOpacity;
+      if (source === 'page') {
+        const storage = gc.registerResource(
+          vtkWebGPUGaussianPageStorage.newInstance({
+            pageTupleCount: 1,
+            pageCount: 1,
+          })
+        );
+        storage.attachDevice(view.getDevice());
+        const page = storage.allocatePage();
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Uint32Array.of(page, 0, 1),
+        });
+        setOpacity = (opacity, colorAlpha = 1) =>
+          storage.writeTuples(
+            page,
+            0,
+            packGaussianTuples({
+              count: 1,
+              positions: [0, 0, 0],
+              scales: [1, 1, 1],
+              colors: [1, 0, 0, colorAlpha],
+              opacities: opacity === undefined ? undefined : [opacity],
+            })
+          );
+      } else {
+        const points = gc.registerResource(vtkPolyData.newInstance());
+        points.getPoints().setData(Float32Array.of(0, 0, 0), 3);
+        mapper.setInputData(points);
+        const direct = source === 'direct color';
+        const components = direct ? 4 : 1;
+        const array = gc.registerResource(
+          vtkDataArray.newInstance({
+            name: 'splat',
+            numberOfComponents: components,
+            values: new Float32Array(components),
+          })
+        );
+        points.getPointData().addArray(array);
+        if (direct) mapper.setDirectColorArray('splat');
+        else mapper.setOpacityArray('splat');
+        setOpacity = (opacity) =>
+          array.setData(
+            direct
+              ? Float32Array.of(1, 0, 0, opacity)
+              : Float32Array.of(opacity)
+          );
+      }
+
+      const sigmaPx = 0.25 * PX;
+      const at = (image, dx) => rgbaAt(image, CENTER + dx, CENTER)[0];
+      const gaussianAt = (dx) =>
+        Math.exp((-0.5 * ((dx + 0.5) ** 2 + 0.5 ** 2)) / sigmaPx ** 2);
+      const device = view.getDevice().getHandle();
+      async function readImage() {
+        device.pushErrorScope('validation');
+        const image = await capture(scene);
+        expect(await device.popErrorScope()).toBeNull();
+        return image;
+      }
+
+      setOpacity(0.6);
+      const normal = await readImage();
+      mapper.setUsePowerOpacity(true);
+      const finite = await readImage();
+      expect(at(normal, 0)).toBeGreaterThan(140);
+      for (const dx of [0, 6, 12]) {
+        expect(Math.abs(at(finite, dx) - at(normal, dx))).toBeLessThanOrEqual(
+          1
+        );
+      }
+      expect(at(normal, 18)).toBeGreaterThan(0);
+      expect(at(finite, 18)).toBe(0);
+
+      mapper.setUsePowerOpacity(false);
+      expect((await readImage()).data).toEqual(normal.data);
+      mapper.setUsePowerOpacity(true);
+
+      if (source === 'page') {
+        setOpacity(1);
+        const explicitOpacity = await readImage();
+        setOpacity(undefined, 0.125);
+        const colorOnly = await readImage();
+        expect(at(colorOnly, 0)).toBeGreaterThan(245);
+        expect(colorOnly.data).toEqual(explicitOpacity.data);
+      }
+
+      // Alpha two extends the support to about 3.49 standard deviations.
+      setOpacity(2);
+      const widerSupport = await readImage();
+      expect(at(widerSupport, 20)).toBeGreaterThan(0);
+      expect(at(widerSupport, 21)).toBe(0);
+
+      setOpacity(1000);
+      // The kernel extends beyond the ordinary three-sigma footprint.
+      mapper.setBoundScale(3);
+      const amplified = await readImage();
+      actor.getProperty().setOpacity(0.4);
+      const dimmed = await readImage();
+      for (const dx of [0, 12, 24]) {
+        const expected = 255 * (1 - (1 - gaussianAt(dx)) ** 1000);
+        expect(Math.abs(at(amplified, dx) - expected)).toBeLessThanOrEqual(2);
+        expect(Math.abs(at(dimmed, dx) - 0.4 * expected)).toBeLessThanOrEqual(
+          2
+        );
+      }
+
+      setOpacity(0.6);
+      mapper.setScaleFactor(0);
+      actor.getProperty().setOpacity(1);
+      actor.getProperty().setPointSize(9);
+      const sprite = await readImage();
+      mapper.setUsePowerOpacity(false);
+      const ordinarySprite = await readImage();
+      expect(at(sprite, 0)).toBeGreaterThan(140);
+      expect(sprite.data).toEqual(ordinarySprite.data);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'clips amplified opacity across both axes of a rotated Gaussian',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createRenderer(gc);
+      const { renderer, view } = scene;
+      lookDownZ(renderer, 2);
+      view.setMultiSample(1);
+      const storage = gc.registerResource(
+        vtkWebGPUGaussianPageStorage.newInstance({
+          pageTupleCount: 1,
+          pageCount: 1,
+        })
+      );
+      storage.attachDevice(view.getDevice());
+      const page = storage.allocatePage();
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({
+          count: 1,
+          positions: [0, 0, 0],
+          scales: [0.2, 0.08, 0.1],
+          rotations: [Math.cos(Math.PI / 8), 0, 0, Math.sin(Math.PI / 8)],
+          colors: RED,
+          opacities: [2],
+        })
+      );
+      const mapper = gc.registerResource(
+        vtkPointGaussianMapper.newInstance({
+          emissive: false,
+          usePowerOpacity: true,
+        })
+      );
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(page, 0, 1),
+      });
+      const actor = gc.registerResource(vtkActor.newInstance());
+      actor.setMapper(mapper);
+      renderer.addActor(actor);
+
+      const image = await capture(scene);
+      const red = (x, y) => rgbaAt(image, CENTER + x, CENTER + y)[0];
+      // The 45 degree rotation puts the longer axis along x=y. Probe either
+      // side of the cutoff along both axes, using pixel-center coordinates.
+      expect(red(11, 11)).toBeGreaterThan(0);
+      expect(red(12, 12)).toBe(0);
+      expect(red(4, -5)).toBeGreaterThan(0);
+      expect(red(5, -6)).toBe(0);
     } finally {
       gc.releaseResources();
     }

@@ -1,0 +1,299 @@
+/* eslint-disable no-undef */
+
+import { expect, it, vi } from 'vitest';
+
+import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper';
+import {
+  createWebGPUView,
+  lookDownZ,
+  rgbaAt,
+} from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
+import vtkWebGPUGaussianPageStorage, {
+  packGaussianTuples,
+} from 'vtk.js/Sources/Rendering/WebGPU/GaussianPageStorage';
+import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
+import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+
+async function setup(gc, options) {
+  const register = gc.registerResource;
+  const renderWindow = register(vtkRenderWindow.newInstance());
+  const renderer = register(vtkRenderer.newInstance({ background: [0, 0, 0] }));
+  renderWindow.addRenderer(renderer);
+  const view = await createWebGPUView(gc, renderWindow, 65);
+  const translucentPass = register(
+    vtkWebGPUSourceOverTranslucentPass.newInstance()
+  );
+  view.setRenderPasses([
+    register(vtkWebGPUForwardPass.newInstance({ translucentPass })),
+  ]);
+  const camera = lookDownZ(renderer, 1);
+  const mapper = register(
+    vtkPointGaussianMapper.newInstance({ emissive: false })
+  );
+  const actor = register(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  renderer.addActor(actor);
+  const storage = register(vtkWebGPUGaussianPageStorage.newInstance(options));
+  storage.attachDevice(view.getDevice());
+  const viewMapper = () => view.getViewNodeFor(mapper);
+  return {
+    renderWindow,
+    renderer,
+    view,
+    camera,
+    mapper,
+    actor,
+    storage,
+    viewMapper,
+  };
+}
+
+async function waitForOrder(scene) {
+  scene.renderWindow.render();
+  let result = scene.viewMapper()?.getDepthSortResult();
+  while (!result) {
+    await new Promise(requestAnimationFrame);
+    result = scene.viewMapper()?.getDepthSortResult();
+  }
+  return result;
+}
+
+async function readOrder(scene) {
+  const device = scene.view.getDevice().getHandle();
+  device.pushErrorScope('validation');
+  const result = await waitForOrder(scene);
+  const readback = device.createBuffer({
+    size: result.count * 4,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  try {
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(
+      result.buffer.getHandle(),
+      0,
+      readback,
+      0,
+      result.count * 4
+    );
+    device.queue.submit([encoder.finish()]);
+    await readback.mapAsync(GPUMapMode.READ);
+    return new Uint32Array(readback.getMappedRange().slice(0));
+  } finally {
+    readback.destroy();
+    expect(await device.popErrorScope()).toBeNull();
+  }
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'computes one stable order across pages, compact workgroups and edits',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 3, pageTupleCount: 300 });
+      const { storage, mapper, camera, actor } = scene;
+      const a = storage.allocatePage();
+      storage.allocatePage(); // unused gap
+      const b = storage.allocatePage();
+      const heights = new Map();
+
+      function write(page, start, zs) {
+        storage.writeTuples(
+          page,
+          start,
+          packGaussianTuples({
+            count: zs.length,
+            positions: zs.flatMap((z) => [0, 0, z]),
+            opacities: zs.map(() => 0),
+          })
+        );
+        zs.forEach((z, index) => heights.set(page * 300 + start + index, z));
+      }
+
+      write(
+        a,
+        3,
+        Array.from({ length: 281 }, (_, i) => ((i * 71) % 37) - 18)
+      );
+      write(
+        b,
+        5,
+        Array.from({ length: 277 }, (_, i) => ((i * 53) % 37) - 18)
+      );
+      const earth = 6378137;
+      actor.setPosition(earth, 0, 0);
+      camera.setFocalPoint(earth, 0, 0);
+      const eye = (z) => camera.setPosition(earth, 0, z);
+      const origins = [0, 0, 0];
+      const slots = [
+        ...Array.from({ length: 277 }, (_, i) => 605 + i),
+        ...Array.from({ length: 281 }, (_, i) => 3 + i),
+      ];
+      const cpu = (z) =>
+        Uint32Array.from(
+          slots
+            .slice()
+            .sort(
+              (l, r) =>
+                (z - heights.get(r) - origins[Math.floor(r / 300)]) ** 2 -
+                (z - heights.get(l) - origins[Math.floor(l / 300)]) ** 2
+            )
+        );
+      const gpuSort = { onFallback: vi.fn() };
+      mapper.setPreparedPointPages({
+        storage,
+        gpuSort,
+        ranges: Uint32Array.of(b, 5, 277, a, 3, 281),
+      });
+
+      eye(50);
+      expect(await readOrder(scene)).toEqual(cpu(50));
+      camera.setFocalPoint(earth, 1, 0);
+      expect(await readOrder(scene)).toEqual(cpu(50));
+
+      eye(-50);
+      expect(await readOrder(scene)).toEqual(cpu(-50));
+
+      write(b, 5, [22]);
+      expect(await readOrder(scene)).toEqual(cpu(-50));
+      origins[b] = -6;
+      storage.setPageOrigin(b, [0, 0, origins[b]]);
+      expect(await readOrder(scene)).toEqual(cpu(-50));
+
+      storage.releasePage(b);
+      expect(storage.allocatePage()).toBe(b);
+      origins[b] = 0;
+      write(b, 5, [24]);
+      expect(await readOrder(scene)).toEqual(cpu(-50));
+      expect(gpuSort.onFallback).not.toHaveBeenCalled();
+
+      // These squared distances differ by 1 around 1e8, below one ULP
+      // for an uncentered Float32 key. The common reference preserves it.
+      storage.writeTuples(
+        a,
+        3,
+        packGaussianTuples({
+          count: 2,
+          positions: [0, 0, 10000, 1, 0, 10000],
+          opacities: [0, 0],
+        })
+      );
+      mapper.setPreparedPointPages({
+        storage,
+        gpuSort,
+        ranges: Uint32Array.of(a, 3, 2),
+      });
+      eye(0);
+      expect(await readOrder(scene)).toEqual(Uint32Array.of(4, 3));
+
+      // Screen/view Z would place slot 4 first, radial distance puts 3 first.
+      storage.writeTuples(
+        a,
+        3,
+        packGaussianTuples({
+          count: 2,
+          positions: [4, 0, 9, 0, 0, 9.5],
+          opacities: [0, 0],
+        })
+      );
+      expect(await readOrder(scene)).toEqual(Uint32Array.of(3, 4));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'uses the compute order for source-over and preserves CPU fallback',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 2, pageTupleCount: 1 });
+      const { storage, mapper, camera } = scene;
+      const a = storage.allocatePage();
+      const b = storage.allocatePage();
+      const tuple = (z, color) =>
+        packGaussianTuples({
+          count: 1,
+          positions: [0, 0, z],
+          scales: [0.3, 0.3, 0.3],
+          opacities: [0.5],
+          colors: [...color, 1],
+        });
+      storage.writeTuples(a, 0, tuple(0.25, [1, 0, 0]));
+      storage.writeTuples(b, 0, tuple(-0.25, [0, 0, 1]));
+      const ranges = Uint32Array.of(a, 0, 1, b, 0, 1);
+      const order = gc.registerResource(
+        vtkDataArray.newInstance({ values: Uint32Array.of(b, a) })
+      );
+      const onFallback = vi.fn();
+      const pixel = async () => {
+        scene.renderWindow.render();
+        await scene.view.getDevice().onSubmittedWorkDone();
+        const {
+          colorValues: data,
+          width,
+          height,
+        } = await scene.view.getPixelsAsync();
+        return rgbaAt({ data, width, height }, 32, 32);
+      };
+      mapper.setPreparedPointPages({ storage, order });
+      const red = await pixel();
+      expect(red[0]).toBeGreaterThan(red[2] + 50);
+      mapper.setPreparedPointPages({
+        storage,
+        ranges,
+        gpuSort: { onFallback },
+      });
+      await waitForOrder(scene);
+      expect(await pixel()).toEqual(red);
+      camera.setPosition(0, 0, -10);
+      const blue = await pixel();
+      expect(blue[2]).toBeGreaterThan(blue[0] + 50);
+      expect(onFallback).not.toHaveBeenCalled();
+
+      order.setData(Uint32Array.of(a, b));
+      mapper.setPreparedPointPages({
+        storage,
+        ranges,
+        order,
+        gpuSort: { maxScratchBytes: 0, onFallback },
+      });
+      expect(await pixel()).toEqual(blue);
+      expect(onFallback).toHaveBeenCalledOnce();
+
+      // Explicit device loss drops the compute result and page storage's
+      // next generation must be populated before an order can be drawn.
+      mapper.setPreparedPointPages({ storage, ranges, gpuSort: {} });
+      await waitForOrder(scene);
+      expect(await pixel()).toEqual(blue);
+      const lost = scene.view.getDevice().getHandle().lost;
+      const viewLost = new Promise((resolve) =>
+        scene.view.onDeviceLost(resolve)
+      );
+      scene.view.getDevice().getHandle().destroy();
+      await Promise.all([lost, viewLost]);
+      const ready = new Promise((resolve) => {
+        const subscription = scene.view.onInitialized(() => {
+          subscription.unsubscribe();
+          resolve();
+        });
+      });
+      scene.view.initialize();
+      await ready;
+      expect((await pixel()).slice(0, 3)).toEqual([0, 0, 0]);
+      storage.attachDevice(scene.view.getDevice());
+      storage.writeTuples(a, 0, tuple(0.25, [1, 0, 0]));
+      storage.writeTuples(b, 0, tuple(-0.25, [0, 0, 1]));
+      await waitForOrder(scene);
+      expect(await pixel()).toEqual(blue);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

@@ -16,6 +16,7 @@ export type IPointGaussianMapperInitialValues = IMapperInitialValues & {
   opacityArrayComponent?: number;
   scalarOpacityFunction?: Nullable<vtkPiecewiseFunction>;
   opacityTableSize?: number;
+  usePowerOpacity?: boolean;
   scaleFactor?: number;
   splatShaderCode?: Nullable<string>;
   emissive?: boolean;
@@ -199,9 +200,10 @@ export type vtkPointGaussianMapper = vtkMapper & {
   /**
    * Set the name of the point data array that sets each point's opacity, in
    * place of the alpha of its colour. Values are mapped through the optional
-   * scalar opacity function, then multiplied by the property opacity. An
-   * array with values below one makes the prop translucent, unless it is
-   * emissive. Default is null.
+   * scalar opacity function. With WebGPU power opacity, mapped values feed
+   * the kernel and property opacity scales its resulting alpha. Otherwise
+   * property opacity scales the mapped values. An array with values below
+   * one makes the prop translucent unless it is emissive. Default is null.
    * @param {Nullable<String>} opacityArray
    */
   setOpacityArray(opacityArray: Nullable<string>): boolean;
@@ -296,6 +298,19 @@ export type vtkPointGaussianMapper = vtkMapper & {
    */
   setEmissive(emissive: boolean): boolean;
 
+  /** Get whether WebGPU splats use finite-support power opacity. */
+  getUsePowerOpacity(): boolean;
+
+  /**
+   * Enable finite-support power opacity for WebGPU splats. Opacity above one
+   * amplifies the Gaussian falloff, up to a supported opacity of 1000. Actor
+   * opacity scales the resulting alpha. The kernel sets its own bounds.
+   * Applies to input opacity values or direct Float32 alpha, including
+   * prepared tuple opacity. Default is false. Has no effect on point sprites
+   * or OpenGL.
+   */
+  setUsePowerOpacity(usePowerOpacity: boolean): boolean;
+
   /**
    * Get the half extent of each splat's quad, in standard deviations.
    */
@@ -305,7 +320,7 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * Set the half extent of each splat's quad, in standard deviations. The
    * default of 3 contains the visible part of a Gaussian. Custom splat
    * shader code that draws a smaller shape can lower it to shade fewer
-   * fragments. Default is 3.
+   * fragments. Default is 3. The WebGPU power opacity kernel sets its own bounds.
    * @param {Number} boundScale
    */
   setBoundScale(boundScale: number): boolean;
@@ -387,16 +402,28 @@ export type vtkPointGaussianMapper = vtkMapper & {
 
 /**
  * Splats a WebGPU view draws from caller-written page storage instead of the
- * input data. Give either ranges or order.
+ * input data. Supply ranges or a CPU order. When GPU sorting is enabled,
+ * supply ranges and optionally a CPU order for fallback.
  */
 export type PreparedPointPages = {
   readonly storage: vtkWebGPUGaussianPageStorage;
   /**
    * Flat Uint32 [page, firstTuple, count] triples, drawn in sequence as
-   * instance ranges. Read every render and never uploaded; pass a new object
-   * to change them.
+   * instance ranges or globally sorted when gpuSort is enabled. Replace
+   * the array to change the ranges. The compute path uploads compact ranges.
    */
   readonly ranges?: Uint32Array;
+  /**
+   * Opt in to stable, farthest-first order across this actor's ranges.
+   * Requires ranges and a WebGPU ForwardPass. Source-over translucency uses
+   * the result for compositing. Replace this object to change its settings.
+   */
+  readonly gpuSort?: {
+    /** Maximum live sort-buffer bytes for this mapper. Default 64 MiB. */
+    readonly maxScratchBytes?: number;
+    /** Called on failure, when the mapper can use a caller-supplied CPU order. */
+    readonly onFallback?: (reason: string) => void;
+  };
   /**
    * One-component Uint32 storage slots (page * pageTupleCount + tuple) in
    * draw order. Only a changed order or allocation is uploaded; call
