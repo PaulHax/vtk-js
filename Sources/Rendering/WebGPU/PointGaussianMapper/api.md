@@ -60,12 +60,12 @@ mapper.setPreparedPointPages({
 });
 ```
 
-The GPU sorts farthest first by squared distance from the eye. It computes
-Float32 keys from the packed render centers, after subtracting a common
-reference distance to retain precision in distant layers. Equal keys retain
-the logical input order. A CPU worker that sorts original geometry with
-Float64 transforms can distinguish additional distances and ties. Keep
-the CPU worker path for datasets that require its order exactly.
+The GPU sorts farthest first by squared distance from the eye. It uses
+compensated Float32 arithmetic and a two-word key that includes 24 bits
+from the distance residual. Equal keys retain the logical input order.
+The GPU starts from the packed render centers. The CPU worker can use the
+original geometry and Float64 transforms, and may distinguish additional
+near-ties. Use the CPU worker when its exact order is required.
 
 Upload the pages on the view's current device before publishing them.
 Republish `ranges` and `gpuSort` as new values when they change. Eye movement,

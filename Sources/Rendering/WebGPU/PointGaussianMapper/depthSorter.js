@@ -59,13 +59,13 @@ function getPipelines(device) {
 
 function scratchSizes(count, rangeCount, pageCount, alignment) {
   return [
-    count * 8, // two key/slot buffers
-    count * 8,
+    count * 12, // two buffers of high word, low word and slot
+    count * 12,
     count * 4, // draw order
     RADIX * (Math.ceil(count / BLOCK_SIZE) + 1) * 4,
     rangeCount * 8,
-    pageCount * 16,
-    64, // sort parameters
+    pageCount * 32,
+    112, // sort parameters
     DIGITS * alignment,
   ];
 }
@@ -201,7 +201,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     return resources;
   }
 
-  const parameters = new ArrayBuffer(64);
+  const parameters = new ArrayBuffer(112);
   const sizes = new Uint32Array(parameters, 0, 4);
   const rows = new Float32Array(parameters, 16);
 
@@ -221,7 +221,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     const state = prepare(
       count,
       rangeCount,
-      translations.length / 4,
+      translations.length / 8,
       maxScratchBytes
     );
     if (!state?.ready) return null;
@@ -301,10 +301,12 @@ export function createDepthSorter(vtkDevice, onSettled) {
     device.queue.writeBuffer(translationBuffer, 0, translations);
     sizes.set([count, blocks, rangeCount, pageTuples]);
     for (let row = 0; row < 3; row++) {
-      for (let column = 0; column < 3; column++) {
-        rows[row * 4 + column] = matrix[row * 4 + column];
+      for (let column = 0; column < 4; column++) {
+        const index = row * 4 + column;
+        const value = column === 3 ? anchorToEye[row] : matrix[index];
+        rows[index] = value;
+        rows[index + 12] = value - rows[index];
       }
-      rows[row * 4 + 3] = anchorToEye[row];
     }
     device.queue.writeBuffer(params, 0, parameters);
 

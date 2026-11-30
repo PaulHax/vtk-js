@@ -480,8 +480,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
       const origins = storage.getPageOriginsByReference();
       const allocated = storage.getAllocationByReference();
-      if (sortTranslations?.length !== allocated.length * 4) {
-        sortTranslations = new Float32Array(allocated.length * 4);
+      if (sortTranslations?.length !== allocated.length * 8) {
+        sortTranslations = new Float32Array(allocated.length * 8);
       }
       const anchorPage = Math.floor(entries[1] / storage.getPageTupleCount());
       const [originX, originY, originZ] = origins.subarray(
@@ -506,10 +506,13 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           const z = origins[page * 3 + 2] - originZ;
           for (let row = 0; row < 3; row++) {
             const m = row * 4;
-            sortTranslations[page * 4 + row] =
+            const translated =
               actorMatrix[m] * x +
               actorMatrix[m + 1] * y +
               actorMatrix[m + 2] * z;
+            const index = page * 8 + row;
+            sortTranslations[index] = translated;
+            sortTranslations[index + 4] = translated - sortTranslations[index];
           }
         }
       }

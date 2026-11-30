@@ -191,6 +191,31 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       eye(0);
       expect(await readOrder(scene)).toEqual(Uint32Array.of(4, 3));
 
+      // Moving the reference point must not change a near-tie's order.
+      // The two farthest squared distances are 100 and 100 + 2^-20,
+      // which need more precision than one Float32 key can retain.
+      storage.writeTuples(
+        a,
+        3,
+        packGaussianTuples({
+          count: 3,
+          positions: [0, 0, 1, 0, 0, 10, 1 / 1024, 0, 10],
+          opacities: [0, 0, 0],
+        })
+      );
+      for (const ranges of [
+        Uint32Array.of(a, 3, 3),
+        Uint32Array.of(a, 4, 2, a, 3, 1),
+      ]) {
+        mapper.setPreparedPointPages({ storage, gpuSort, ranges });
+        expect(await readOrder(scene)).toEqual(Uint32Array.of(5, 4, 3));
+      }
+      mapper.setPreparedPointPages({
+        storage,
+        gpuSort,
+        ranges: Uint32Array.of(a, 3, 2),
+      });
+
       // Screen/view Z would place slot 4 first, radial distance puts 3 first.
       storage.writeTuples(
         a,
