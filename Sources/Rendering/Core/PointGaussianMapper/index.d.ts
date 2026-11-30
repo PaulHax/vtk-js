@@ -381,16 +381,28 @@ export type vtkPointGaussianMapper = vtkMapper & {
 
 /**
  * Splats a WebGPU view draws from caller-written page storage instead of the
- * input data. Give either ranges or order.
+ * input data. Supply ranges or a CPU order. When GPU sorting is enabled,
+ * supply ranges and optionally a CPU order for fallback.
  */
 export type PreparedPointPages = {
   readonly storage: vtkWebGPUGaussianPageStorage;
   /**
    * Flat Uint32 [page, firstTuple, count] triples, drawn in sequence as
-   * instance ranges. Read every render and never uploaded; pass a new object
-   * to change them.
+   * instance ranges or globally sorted when gpuSort is enabled. Replace
+   * the array to change the ranges. The compute path uploads compact ranges.
    */
   readonly ranges?: Uint32Array;
+  /**
+   * Opt in to stable, farthest-first order across this actor's ranges.
+   * Requires ranges and a WebGPU ForwardPass. Source-over translucency uses
+   * the result for compositing. Replace this object to change its settings.
+   */
+  readonly gpuSort?: {
+    /** Maximum live sort-buffer bytes for this mapper. Default 64 MiB. */
+    readonly maxScratchBytes?: number;
+    /** Called on failure, when the mapper can use a caller-supplied CPU order. */
+    readonly onFallback?: (reason: string) => void;
+  };
   /**
    * One-component Uint32 storage slots (page * pageTupleCount + tuple) in
    * draw order. Only a changed order or allocation is uploaded; call

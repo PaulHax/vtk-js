@@ -55,6 +55,25 @@ export function createScene(gc, mapper, polyData, size) {
   return { renderWindow, renderer, view, mapper, polyData, actor };
 }
 
+// An initialized WebGPU view of the render window, size pixels square.
+export async function createWebGPUView(gc, renderWindow, size) {
+  const view = gc.registerResource(renderWindow.newAPISpecificView('WebGPU'));
+  view.setContainer(testUtils.createRenderContainer(gc, size));
+  renderWindow.addView(view);
+  view.setSize(size, size);
+  if (!navigator.gpu) {
+    throw new Error('The WebGPU job must expose WebGPU.');
+  }
+  await new Promise((resolve) => {
+    const ready = view.onInitialized(() => {
+      ready.unsubscribe();
+      resolve();
+    });
+    view.initialize();
+  });
+  return view;
+}
+
 // Looks at the origin from 10 units along +z, with a parallel projection when
 // given its scale: a view of N pixels then shows N / (2 * scale) pixels per
 // unit.

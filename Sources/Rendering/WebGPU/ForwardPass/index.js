@@ -98,8 +98,9 @@ function vtkForwardPass(publicAPI, model) {
           // optional translucent pass
           if (model.translucentActorCount > 0) {
             if (!model.translucentPass) {
-              model.translucentPass =
+              model.defaultTranslucentPass =
                 vtkWebGPUOrderIndepenentTranslucentPass.newInstance();
+              model.translucentPass = model.defaultTranslucentPass;
             }
             model.translucentPass.setColorTextureView(
               model.opaquePass.getColorTextureView()
@@ -232,7 +233,11 @@ function vtkForwardPass(publicAPI, model) {
     model.volumePass?.releaseGraphicsResources?.();
 
     model.opaquePass = null;
-    model.translucentPass = null;
+    // A caller-configured compositing pass also applies on a replacement device.
+    if (model.translucentPass === model.defaultTranslucentPass) {
+      model.translucentPass = null;
+    }
+    model.defaultTranslucentPass = null;
     model.volumePass = null;
     model._finalBlitEncoder = null;
     model._finalBlitOutputTextureView = null;

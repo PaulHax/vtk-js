@@ -436,6 +436,7 @@ function vtkWebGPURenderer(publicAPI, model) {
     model.UBO.releaseGraphicsResources?.();
     model.SSBO.releaseGraphicsResources?.();
     model.renderEncoder = null;
+    model.background.releaseGraphicsResources();
     model.backgroundTexLoaded = false;
   };
 }
