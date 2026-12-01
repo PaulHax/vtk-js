@@ -1,5 +1,6 @@
 import { Nullable, Vector3 } from '../../../types';
 import type { Bounds } from '../../../types';
+import type { GaussianDepthSorter } from '../../WebGPU/PointGaussianMapper/depthSorter';
 import type { vtkWebGPUGaussianPageStorage } from '../../WebGPU/GaussianPageStorage';
 import vtkPiecewiseFunction from '../../../Common/DataModel/PiecewiseFunction';
 import vtkDataArray from '../../../Common/Core/DataArray';
@@ -421,6 +422,8 @@ export type PreparedPointPages = {
   readonly gpuSort?: {
     /** Maximum live sort-buffer bytes for this mapper. Default 64 MiB. */
     readonly maxScratchBytes?: number;
+    /** Borrowed, ready workspace. The caller owns and releases it. */
+    readonly preparedSorter?: GaussianDepthSorter;
     /** Called on failure, when the mapper can use a caller-supplied CPU order. */
     readonly onFallback?: (reason: string) => void;
   };

@@ -171,7 +171,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   // maps it or copies it back to the CPU.
   publicAPI.getDepthSortResult = () => sortResult;
   publicAPI.getDepthSortScratchBytes = () =>
-    depthSorter?.getScratchBytes() ?? 0;
+    (sortPrepared?.gpuSort?.preparedSorter ?? depthSorter)?.getScratchBytes() ??
+    0;
 
   function detachPages() {
     if (pageStorage) splatData.setBuffer(null);
@@ -461,8 +462,17 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         ...eye,
         ...actorMatrix,
       ];
-      if (depthSorter?.getFailure()) {
-        throw new Error(depthSorter.getFailure());
+      const preparedSorter = gpuSort.preparedSorter;
+      const sortFailure = (preparedSorter ?? depthSorter)?.getFailure();
+      if (sortFailure) throw new Error(sortFailure);
+      if (
+        preparedSorter &&
+        (preparedSorter.getDevice() !== model.device ||
+          preparedSorter.getDeviceGeneration() !== model.device.getGeneration())
+      ) {
+        throw new Error(
+          'Prepared Gaussian sort belongs to another WebGPU device.'
+        );
       }
       if (sameKey(nextSortKey, sortKey)) {
         sortPrepared = prepared;
@@ -517,19 +527,21 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         }
       }
       const device = model.device;
-      depthSorter ??= createDepthSorter(device, () => {
-        requestAnimationFrame(() => {
-          if (
-            !publicAPI.isDeleted() &&
-            !sortResult &&
-            renderWindow.getDevice() === device &&
-            model.renderable?.getPreparedPointPages()?.gpuSort
-          ) {
-            renderWindow.getRenderable().render();
-          }
-        });
-      });
-      const buffer = depthSorter.encode(
+      const sorter =
+        preparedSorter ??
+        (depthSorter ??= createDepthSorter(device, () => {
+          requestAnimationFrame(() => {
+            if (
+              !publicAPI.isDeleted() &&
+              !sortResult &&
+              renderWindow.getDevice() === device &&
+              model.renderable?.getPreparedPointPages()?.gpuSort
+            ) {
+              renderWindow.getRenderable().render();
+            }
+          });
+        }));
+      const buffer = sorter.encode(
         renderWindow.getCommandEncoder(),
         storage.getBuffer().getHandle(),
         total,
@@ -541,6 +553,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         gpuSort
       );
       if (!buffer) {
+        if (preparedSorter)
+          throw new Error('Published Gaussian sort is not ready.');
         dropSortResult();
         return;
       }

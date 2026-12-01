@@ -16,6 +16,7 @@ import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPUGaussianPageStorage, {
   packGaussianTuples,
 } from 'vtk.js/Sources/Rendering/WebGPU/GaussianPageStorage';
+import { createDepthSorter } from 'vtk.js/Sources/Rendering/WebGPU/PointGaussianMapper/depthSorter';
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
@@ -317,6 +318,56 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       storage.writeTuples(b, 0, tuple(-0.25, [0, 0, 1]));
       await waitForOrder(scene);
       expect(await pixel()).toEqual(blue);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'draws with a prevalidated caller-owned workspace and no CPU order',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+      const { storage, mapper, view } = scene;
+      storage.allocatePage();
+      storage.writeTuples(
+        0,
+        0,
+        packGaussianTuples({ count: 2, positions: [0, 0, 0.25, 0, 0, -0.25] })
+      );
+      let wake;
+      const sorter = createDepthSorter(view.getDevice(), () => wake?.());
+      try {
+        const maxScratchBytes = 16 * 1024;
+        // Test the same asynchronous, readiness-driven preparation that hosts
+        // can run while displaying different prepared pages.
+        while (true) {
+          const progressed = new Promise((resolve) => {
+            wake = resolve;
+          });
+          if (
+            sorter.prepare(
+              storage.getBuffer().getHandle(),
+              2,
+              1,
+              1,
+              maxScratchBytes
+            )
+          )
+            break;
+          await progressed;
+        }
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Uint32Array.of(0, 0, 2),
+          gpuSort: { preparedSorter: sorter, maxScratchBytes },
+        });
+        expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
+      } finally {
+        sorter.release();
+      }
     } finally {
       gc.releaseResources();
     }
