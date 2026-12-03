@@ -930,9 +930,10 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     }
 
     if (model.meshAppearance) {
-      pipelineHash += model.meshAppearance.textureBlend < 1
-        ? ':shaded-layer'
-        : ':textured-layer';
+      pipelineHash +=
+        model.meshAppearance.textureBlend < 1
+          ? ':shaded-layer'
+          : ':textured-layer';
     }
 
     const uhash = publicAPI.getHashFromUsage(model.usage);
