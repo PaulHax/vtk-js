@@ -143,13 +143,20 @@ export function buildVertexInput(publicAPI, model) {
   // Normals
   const usage = getUsage(representation, primType);
   model._usesCellNormals = false;
+  // Only lighting and displacement read the normals. There is no lighting on
+  // Property2D, and none in display coordinates.
+  const property = actor.getProperty();
+  const usesNormals =
+    !model.is2D &&
+    ((property.getLighting() && model.useRendererMatrix) ||
+      !!property.getDisplacementTexture());
   // Add normals for triangles/strips, AND for lines in wireframe mode (converted from triangles)
   const isWireframeFromTriangles =
     representation === Representation.WIREFRAME &&
     (primType === PrimitiveTypes.Triangles ||
       primType === PrimitiveTypes.TriangleStrips);
   if (
-    !model.is2D && // no lighting on Property2D
+    usesNormals &&
     (usage === BufferUsage.Triangles ||
       usage === BufferUsage.Strips ||
       isWireframeFromTriangles)
@@ -186,6 +193,7 @@ export function buildVertexInput(publicAPI, model) {
       buffRequest.dataArray = points;
       buffRequest.cells = cells;
       buffRequest.usage = BufferUsage.NormalsFromPoints;
+      buffRequest.label = 'cellNormals';
       buffRequest.cellOffset = model.cellOffset;
       vertexInput.addBuffer(device.getBufferManager().getBuffer(buffRequest), [
         'normalMC',
