@@ -5,7 +5,7 @@
 // even when the ranges are in different workgroups or reversed in storage.
 export const BLOCK_SIZE = 256;
 export const RADIX = 16;
-export const DIGITS = 8;
+export const DIGITS = 14;
 export const code = /* wgsl */ `
 struct SplatTuple {
   position: vec4f,
@@ -19,14 +19,19 @@ struct SortParameters {
   rowX: vec4f,
   rowY: vec4f,
   rowZ: vec4f,
+  lowX: vec4f,
+  lowY: vec4f,
+  lowZ: vec4f,
 };
+struct Translation { hi: vec4f, lo: vec4f };
+struct SortItem { high: u32, low: u32, slot: u32 };
 struct RadixParameters { shift: u32 };
 @group(0) @binding(0) var<uniform> params: SortParameters;
 @group(0) @binding(1) var<storage, read> tuples: array<SplatTuple>;
 @group(0) @binding(2) var<storage, read> ranges: array<vec2u>;
-@group(0) @binding(3) var<storage, read> translations: array<vec4f>;
-@group(0) @binding(4) var<storage, read> source: array<vec2u>;
-@group(0) @binding(5) var<storage, read_write> destination: array<vec2u>;
+@group(0) @binding(3) var<storage, read> translations: array<Translation>;
+@group(0) @binding(4) var<storage, read> source: array<SortItem>;
+@group(0) @binding(5) var<storage, read_write> destination: array<SortItem>;
 @group(0) @binding(6) var<storage, read_write> offsets: array<u32>;
 @group(0) @binding(7) var<uniform> digit: RadixParameters;
 @group(0) @binding(8) var<storage, read_write> order: array<u32>;
@@ -35,10 +40,40 @@ const BLOCK = ${BLOCK_SIZE}u;
 const BINS = ${RADIX}u;
 const WORDS = BLOCK / 32u;
 
-fn transform(p: vec3f) -> vec3f {
-  return vec3f(
-    dot(p, params.rowX.xyz), dot(p, params.rowY.xyz), dot(p, params.rowZ.xyz)
-  );
+// Keep a rounded component and its residual until the full distance is
+// available. Rounded centers can still compare equal at the available precision.
+fn twoSum(a: f32, b: f32) -> vec2f {
+  let sum = a + b;
+  let right = sum - a;
+  let error = (a - (sum - right)) + (b - right);
+  return vec2f(sum, error);
+}
+
+fn add(a: vec2f, b: vec2f) -> vec2f {
+  let sum = twoSum(a.x, b.x);
+  return twoSum(sum.x, (a.y + b.y) + sum.y);
+}
+
+// Split with a bit mask so the residual does not depend on WGSL fma being fused.
+fn product(a: f32, b: f32) -> vec2f {
+  let hiA = bitcast<f32>(bitcast<u32>(a) & 0xfffff000u);
+  let hiB = bitcast<f32>(bitcast<u32>(b) & 0xfffff000u);
+  let loA = a - hiA;
+  let loB = b - hiB;
+  let high = a * b;
+  let low = (((hiA * hiB - high) + hiA * loB) + loA * hiB) + loA * loB;
+  return vec2f(high, low);
+}
+
+fn component(p: vec3f, row: vec4f, low: vec4f, page: vec2f) -> vec2f {
+  let linear = add(add(product(row.x, p.x), product(row.y, p.y)), product(row.z, p.z));
+  let shift = add(vec2f(row.w, low.w), page);
+  return add(add(linear, vec2f(dot(low.xyz, p), 0.0)), shift);
+}
+
+fn square(value: vec2f) -> vec2f {
+  let base = product(value.x, value.x);
+  return twoSum(base.x, base.y + 2.0 * value.x * value.y);
 }
 
 @compute @workgroup_size(${BLOCK_SIZE})
@@ -55,23 +90,33 @@ fn gather(@builtin(global_invocation_id) invocation: vec3u) {
   let range = ranges[lo];
   let slot = range.y + (index - range.x);
   let p = tuples[slot].position.xyz;
-  let reference = tuples[ranges[0].y].position.xyz;
-  let anchorToEye = vec3f(params.rowX.w, params.rowY.w, params.rowZ.w);
-  let eyeToReference = anchorToEye + transform(reference);
-  let delta = translations[slot / params.sizes.w].xyz + transform(p - reference);
-  // |point - eye|^2 - |reference - eye|^2. Subtracting a common distance
-  // before forming the key retains nearby separations when the eye is far.
-  let distance = dot(delta, 2.0 * eyeToReference + delta);
-  let bits = bitcast<u32>(distance + 0.0);
-  // Flip the sign bit for positives and invert negatives to get ascending
-  // float order, then invert again for farthest first.
-  let ascending = select(bits ^ 0x80000000u, ~bits, bits >= 0x80000000u);
-  let key = select(~ascending, 0xffffffffu, (bits & 0x7fffffffu) >= 0x7f800000u);
-  destination[index] = vec2u(key, slot);
+  let page = translations[slot / params.sizes.w];
+  let x = component(p, params.rowX, params.lowX, vec2f(page.hi.x, page.lo.x));
+  let y = component(p, params.rowY, params.lowY, vec2f(page.hi.y, page.lo.y));
+  let z = component(p, params.rowZ, params.lowZ, vec2f(page.hi.z, page.lo.z));
+  let distance = add(add(square(x), square(y)), square(z));
+  let bits = bitcast<u32>(max(distance.x, 0.0));
+  let exponent = (bits >> 23u) & 255u;
+  if (exponent == 255u) {
+    destination[index] = SortItem(0xffffffffu, 0xffffffu, slot);
+    return;
+  }
+  // The high word is monotonic for nonnegative floats. Break ties with 24
+  // bits from the residual in units of that word's ULP, without changing the
+  // order of distinct high words. Tiny distances at the bottom of the range keep stable ties.
+  var suffix = 0u;
+  if (exponent >= 24u) {
+    let ulp = bitcast<f32>((exponent - 23u) << 23u);
+    let fraction = clamp(0.5 - distance.y / ulp, 0.0, 1.0);
+    suffix = u32(round(fraction * 16777215.0));
+  }
+  destination[index] = SortItem(~bits, suffix, slot);
 }
 
-fn bucket(key: u32) -> u32 {
-  return (key >> digit.shift) & (BINS - 1u);
+fn bucket(item: SortItem) -> u32 {
+  let key = select(item.low, item.high, digit.shift >= 24u);
+  let shift = select(digit.shift, digit.shift - 24u, digit.shift >= 24u);
+  return (key >> shift) & (BINS - 1u);
 }
 fn address(bin: u32, block: u32) -> u32 {
   return bin * (params.sizes.y + 1u) + block;
@@ -84,7 +129,7 @@ fn histogram(@builtin(global_invocation_id) invocation: vec3u,
              @builtin(workgroup_id) group: vec3u) {
   // Workgroup variables start at zero for every workgroup and dispatch.
   if (invocation.x < params.sizes.x) {
-    atomicAdd(&counts[bucket(source[invocation.x].x)], 1u);
+    atomicAdd(&counts[bucket(source[invocation.x])], 1u);
   }
   workgroupBarrier();
   if (lane < BINS) {
@@ -143,13 +188,13 @@ fn scatter(@builtin(global_invocation_id) invocation: vec3u,
            @builtin(local_invocation_index) lane: u32,
            @builtin(workgroup_id) group: vec3u) {
   let live = invocation.x < params.sizes.x;
-  var item = vec2u(0u);
+  var item = SortItem(0u, 0u, 0u);
   var bin = 0u;
   let word = lane / 32u;
   let bit = 1u << (lane % 32u);
   if (live) {
     item = source[invocation.x];
-    bin = bucket(item.x);
+    bin = bucket(item);
     atomicOr(&masks[bin * WORDS + word], bit);
   }
   if (lane < BINS) {
@@ -172,7 +217,7 @@ fn scatter(@builtin(global_invocation_id) invocation: vec3u,
 @compute @workgroup_size(${BLOCK_SIZE})
 fn extract(@builtin(global_invocation_id) invocation: vec3u) {
   if (invocation.x < params.sizes.x) {
-    order[invocation.x] = source[invocation.x].y;
+    order[invocation.x] = source[invocation.x].slot;
   }
 }
 `;

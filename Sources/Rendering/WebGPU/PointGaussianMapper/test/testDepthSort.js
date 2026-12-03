@@ -16,6 +16,7 @@ import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPUGaussianPageStorage, {
   packGaussianTuples,
 } from 'vtk.js/Sources/Rendering/WebGPU/GaussianPageStorage';
+import { createDepthSorter } from 'vtk.js/Sources/Rendering/WebGPU/PointGaussianMapper/depthSorter';
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
@@ -191,6 +192,31 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       eye(0);
       expect(await readOrder(scene)).toEqual(Uint32Array.of(4, 3));
 
+      // Moving the reference point must not change a near-tie's order.
+      // The two farthest squared distances are 100 and 100 + 2^-20,
+      // which need more precision than one Float32 key can retain.
+      storage.writeTuples(
+        a,
+        3,
+        packGaussianTuples({
+          count: 3,
+          positions: [0, 0, 1, 0, 0, 10, 1 / 1024, 0, 10],
+          opacities: [0, 0, 0],
+        })
+      );
+      for (const ranges of [
+        Uint32Array.of(a, 3, 3),
+        Uint32Array.of(a, 4, 2, a, 3, 1),
+      ]) {
+        mapper.setPreparedPointPages({ storage, gpuSort, ranges });
+        expect(await readOrder(scene)).toEqual(Uint32Array.of(5, 4, 3));
+      }
+      mapper.setPreparedPointPages({
+        storage,
+        gpuSort,
+        ranges: Uint32Array.of(a, 3, 2),
+      });
+
       // Screen/view Z would place slot 4 first, radial distance puts 3 first.
       storage.writeTuples(
         a,
@@ -292,6 +318,56 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       storage.writeTuples(b, 0, tuple(-0.25, [0, 0, 1]));
       await waitForOrder(scene);
       expect(await pixel()).toEqual(blue);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'draws with a prevalidated caller-owned workspace and no CPU order',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+      const { storage, mapper, view } = scene;
+      storage.allocatePage();
+      storage.writeTuples(
+        0,
+        0,
+        packGaussianTuples({ count: 2, positions: [0, 0, 0.25, 0, 0, -0.25] })
+      );
+      let wake;
+      const sorter = createDepthSorter(view.getDevice(), () => wake?.());
+      try {
+        const maxScratchBytes = 16 * 1024;
+        // Test the same asynchronous, readiness-driven preparation that hosts
+        // can run while displaying different prepared pages.
+        while (true) {
+          const progressed = new Promise((resolve) => {
+            wake = resolve;
+          });
+          if (
+            sorter.prepare(
+              storage.getBuffer().getHandle(),
+              2,
+              1,
+              1,
+              maxScratchBytes
+            )
+          )
+            break;
+          await progressed;
+        }
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Uint32Array.of(0, 0, 2),
+          gpuSort: { preparedSorter: sorter, maxScratchBytes },
+        });
+        expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
+      } finally {
+        sorter.release();
+      }
     } finally {
       gc.releaseResources();
     }

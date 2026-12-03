@@ -175,7 +175,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   // maps it or copies it back to the CPU.
   publicAPI.getDepthSortResult = () => sortResult;
   publicAPI.getDepthSortScratchBytes = () =>
-    depthSorter?.getScratchBytes() ?? 0;
+    (sortPrepared?.gpuSort?.preparedSorter ?? depthSorter)?.getScratchBytes() ??
+    0;
 
   function detachPages() {
     if (pageStorage) splatData.setBuffer(null);
@@ -489,8 +490,17 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         ...eye,
         ...actorMatrix,
       ];
-      if (depthSorter?.getFailure()) {
-        throw new Error(depthSorter.getFailure());
+      const preparedSorter = gpuSort.preparedSorter;
+      const sortFailure = (preparedSorter ?? depthSorter)?.getFailure();
+      if (sortFailure) throw new Error(sortFailure);
+      if (
+        preparedSorter &&
+        (preparedSorter.getDevice() !== model.device ||
+          preparedSorter.getDeviceGeneration() !== model.device.getGeneration())
+      ) {
+        throw new Error(
+          'Prepared Gaussian sort belongs to another WebGPU device.'
+        );
       }
       if (sameKey(nextSortKey, sortKey)) {
         sortPrepared = prepared;
@@ -508,8 +518,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
       const origins = storage.getPageOriginsByReference();
       const allocated = storage.getAllocationByReference();
-      if (sortTranslations?.length !== allocated.length * 4) {
-        sortTranslations = new Float32Array(allocated.length * 4);
+      if (sortTranslations?.length !== allocated.length * 8) {
+        sortTranslations = new Float32Array(allocated.length * 8);
       }
       const anchorPage = Math.floor(entries[1] / storage.getPageTupleCount());
       const [originX, originY, originZ] = origins.subarray(
@@ -534,27 +544,32 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           const z = origins[page * 3 + 2] - originZ;
           for (let row = 0; row < 3; row++) {
             const m = row * 4;
-            sortTranslations[page * 4 + row] =
+            const translated =
               actorMatrix[m] * x +
               actorMatrix[m + 1] * y +
               actorMatrix[m + 2] * z;
+            const index = page * 8 + row;
+            sortTranslations[index] = translated;
+            sortTranslations[index + 4] = translated - sortTranslations[index];
           }
         }
       }
       const device = model.device;
-      depthSorter ??= createDepthSorter(device, () => {
-        requestAnimationFrame(() => {
-          if (
-            !publicAPI.isDeleted() &&
-            !sortResult &&
-            renderWindow.getDevice() === device &&
-            model.renderable?.getPreparedPointPages()?.gpuSort
-          ) {
-            renderWindow.getRenderable().render();
-          }
-        });
-      });
-      const buffer = depthSorter.encode(
+      const sorter =
+        preparedSorter ??
+        (depthSorter ??= createDepthSorter(device, () => {
+          requestAnimationFrame(() => {
+            if (
+              !publicAPI.isDeleted() &&
+              !sortResult &&
+              renderWindow.getDevice() === device &&
+              model.renderable?.getPreparedPointPages()?.gpuSort
+            ) {
+              renderWindow.getRenderable().render();
+            }
+          });
+        }));
+      const buffer = sorter.encode(
         renderWindow.getCommandEncoder(),
         storage.getBuffer().getHandle(),
         total,
@@ -566,6 +581,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         gpuSort
       );
       if (!buffer) {
+        if (preparedSorter)
+          throw new Error('Published Gaussian sort is not ready.');
         dropSortResult();
         return;
       }

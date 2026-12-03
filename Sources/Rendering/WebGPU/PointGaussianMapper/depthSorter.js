@@ -59,19 +59,20 @@ function getPipelines(device) {
 
 function scratchSizes(count, rangeCount, pageCount, alignment) {
   return [
-    count * 8, // two key/slot buffers
-    count * 8,
+    count * 12, // two buffers of high word, low word and slot
+    count * 12,
     count * 4, // draw order
     RADIX * (Math.ceil(count / BLOCK_SIZE) + 1) * 4,
     rangeCount * 8,
-    pageCount * 16,
-    64, // sort parameters
+    pageCount * 32,
+    112, // sort parameters
     DIGITS * alignment,
   ];
 }
 
 export function createDepthSorter(vtkDevice, onSettled) {
   const device = vtkDevice.getHandle();
+  const generation = vtkDevice.getGeneration();
   const { limits } = device;
   const alignment = limits.minUniformBufferOffsetAlignment;
   const storageLimit = Math.min(
@@ -201,42 +202,28 @@ export function createDepthSorter(vtkDevice, onSettled) {
     return resources;
   }
 
-  const parameters = new ArrayBuffer(64);
-  const sizes = new Uint32Array(parameters, 0, 4);
-  const rows = new Float32Array(parameters, 16);
-
-  function encode(
-    encoder,
+  // Prepare all resources without changing the mapper's current presentation.
+  // A stream can retain a different sorter until this one passes validation.
+  function prepareBindings(
     tupleBuffer,
     count,
-    pageTuples,
-    ranges,
-    translations,
-    matrix,
-    anchorToEye,
-    { maxScratchBytes = DEFAULT_SCRATCH_LIMIT } = {}
+    rangeCount,
+    pageCount,
+    maxScratchBytes
   ) {
-    const rangeCount = ranges.length / 2;
-    const blocks = Math.ceil(count / BLOCK_SIZE);
-    const state = prepare(
-      count,
-      rangeCount,
-      translations.length / 4,
-      maxScratchBytes
-    );
+    const state = prepare(count, rangeCount, pageCount, maxScratchBytes);
     if (!state?.ready) return null;
-    const [
-      a,
-      b,
-      order,
-      offsets,
-      rangeBuffer,
-      translationBuffer,
-      params,
-      digits,
-    ] = state.buffers.map((buffer) => buffer.getHandle());
-
     if (tupleBuffer !== state.bindings?.tuples) {
+      const [
+        a,
+        b,
+        order,
+        offsets,
+        rangeBuffer,
+        translationBuffer,
+        params,
+        digits,
+      ] = state.buffers.map((buffer) => buffer.getHandle());
       const bindings = { tuples: tupleBuffer };
       state.bindings = bindings;
       checkedCreation(
@@ -292,7 +279,37 @@ export function createDepthSorter(vtkDevice, onSettled) {
         }
       );
     }
-    if (!state.bindings.ready) return null;
+    return state.bindings.ready ? state : null;
+  }
+
+  const parameters = new ArrayBuffer(112);
+  const sizes = new Uint32Array(parameters, 0, 4);
+  const rows = new Float32Array(parameters, 16);
+
+  function encode(
+    encoder,
+    tupleBuffer,
+    count,
+    pageTuples,
+    ranges,
+    translations,
+    matrix,
+    anchorToEye,
+    { maxScratchBytes = DEFAULT_SCRATCH_LIMIT } = {}
+  ) {
+    const rangeCount = ranges.length / 2;
+    const blocks = Math.ceil(count / BLOCK_SIZE);
+    const state = prepareBindings(
+      tupleBuffer,
+      count,
+      rangeCount,
+      translations.length / 8,
+      maxScratchBytes
+    );
+    if (!state) return null;
+    const rangeBuffer = state.buffers[4].getHandle();
+    const translationBuffer = state.buffers[5].getHandle();
+    const params = state.buffers[6].getHandle();
 
     if (state.ranges !== ranges) {
       device.queue.writeBuffer(rangeBuffer, 0, ranges);
@@ -301,10 +318,12 @@ export function createDepthSorter(vtkDevice, onSettled) {
     device.queue.writeBuffer(translationBuffer, 0, translations);
     sizes.set([count, blocks, rangeCount, pageTuples]);
     for (let row = 0; row < 3; row++) {
-      for (let column = 0; column < 3; column++) {
-        rows[row * 4 + column] = matrix[row * 4 + column];
+      for (let column = 0; column < 4; column++) {
+        const index = row * 4 + column;
+        const value = column === 3 ? anchorToEye[row] : matrix[index];
+        rows[index] = value;
+        rows[index + 12] = value - rows[index];
       }
-      rows[row * 4 + 3] = anchorToEye[row];
     }
     device.queue.writeBuffer(params, 0, parameters);
 
@@ -328,6 +347,17 @@ export function createDepthSorter(vtkDevice, onSettled) {
   }
 
   return {
+    getDevice: () => vtkDevice,
+    getDeviceGeneration: () => generation,
+    prepare(tupleBuffer, count, rangeCount, pageCount, maxScratchBytes) {
+      return !!prepareBindings(
+        tupleBuffer,
+        count,
+        rangeCount,
+        pageCount,
+        maxScratchBytes
+      );
+    },
     encode,
     release,
     getFailure: () => failure || shared?.error,
