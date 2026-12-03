@@ -531,6 +531,11 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     });
   };
 
+  publicAPI.requestRender = () => {
+    if (model.renderCallback) model.renderCallback();
+    else publicAPI.getRenderable().render();
+  };
+
   publicAPI.traverseAllPasses = () => {
     if (model.deleted) {
       return;
@@ -747,6 +752,7 @@ const DEFAULT_VALUES = {
   cursor: 'pointer',
   containerSize: null,
   renderPasses: [],
+  renderCallback: null,
   notifyStartCaptureImage: false,
   imageFormat: 'image/png',
   useOffScreen: false,
@@ -816,6 +822,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     'context',
     'canvas',
     'renderPasses',
+    'renderCallback',
     'notifyStartCaptureImage',
     'cursor',
     'useOffScreen',
