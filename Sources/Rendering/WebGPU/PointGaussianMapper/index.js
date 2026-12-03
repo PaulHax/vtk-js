@@ -565,7 +565,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
               renderWindow.getDevice() === device &&
               model.renderable?.getPreparedPointPages()?.gpuSort
             ) {
-              renderWindow.getRenderable().render();
+              renderWindow.requestRender();
             }
           });
         }));
