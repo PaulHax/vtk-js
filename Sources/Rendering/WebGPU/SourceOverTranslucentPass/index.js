@@ -53,7 +53,10 @@ function vtkWebGPUSourceOverTranslucentPass(publicAPI, model) {
     }
     encoder.setColorTextureView(0, color);
     if (samples > 1) {
-      encoder.setResolveTextureView(0, resolveColor ? model.colorTextureView : null);
+      encoder.setResolveTextureView(
+        0,
+        resolveColor ? model.colorTextureView : null
+      );
     }
     encoder.setDepthTextureView(depth);
     encoder.attachTextureViews();
