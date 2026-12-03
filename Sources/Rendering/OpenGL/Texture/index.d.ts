@@ -294,9 +294,10 @@ export interface vtkOpenGLTexture extends vtkViewNode {
   /**
    * Creates a 2D texture from an image.
    * @param image The image to use for the texture.
+   * @param flip Whether to flip the rows of the image (default: true).
    * @returns {boolean} True if the texture was successfully created, false otherwise.
    */
-  create2DFromImage(image: HTMLImageElement): boolean;
+  create2DFromImage(image: HTMLImageElement, flip?: boolean): boolean;
 
   /**
    * Creates a 2D texture from an ImageBitmap.
