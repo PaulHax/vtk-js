@@ -3,6 +3,7 @@ import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayM
 import vtkWebGPUPolyDataMapper from 'vtk.js/Sources/Rendering/WebGPU/PolyDataMapper';
 import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffer';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
+import { wideLineOffset } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Replacements/Position';
 import { getClipPlaneShaderChecks } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ClippingPlanes';
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
@@ -19,7 +20,8 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
 
   publicAPI.updateBuffers = () => {
     superClass.updateBuffers();
-    publicAPI.setNumberOfInstances(model.glyphInstances);
+    // Each glyph repeats the same line offsets as a nonglyph mapper.
+    publicAPI.setNumberOfInstances(model.glyphInstances * model.numberOfInstances);
   };
 
   publicAPI.computePipelineHash = () => {
@@ -28,6 +30,12 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
       model.pipelineHash += 'gc';
     }
   };
+
+  const lineInstances = 'u32(ceil(mapperUBO.LineWidth * 2.0))';
+  const glyphIndex = () =>
+    publicAPI.haveWideLines()
+      ? `(input.instanceIndex / ${lineInstances})`
+      : 'input.instanceIndex';
 
   publicAPI.replaceShaderPosition = (hash, pipeline, vertexInput) => {
     const vDesc = pipeline.getShaderDescription('vertex');
@@ -38,11 +46,18 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
     let code = vDesc.getCode();
     code = vtkWebGPUShaderCache.substitute(code, '//VTK::Position::Impl', [
       '    var glyphMC: vec4<f32> = vec4<f32>(vertexBC.xyz - mapperUBO.BufferShift, 1.0);',
-      '    var glyphModel: vec4<f32> = glyphSSBO.values[input.instanceIndex].matrix*glyphMC;',
+      `    var glyphModel: vec4<f32> = glyphSSBO.values[${glyphIndex()}].matrix*glyphMC;`,
       '    var glyphBC: vec4<f32> = vec4<f32>(glyphModel.xyz + mapperUBO.BufferShift, 1.0);',
       '    output.vertexSC = mapperUBO.BCSCMatrix*glyphBC;',
       '    output.vertexVC = (rendererUBO.SCVCMatrix*output.vertexSC).xyz;',
-      '    output.Position = rendererUBO.SCPCMatrix*output.vertexSC;',
+      '    var pCoord = rendererUBO.SCPCMatrix*output.vertexSC;',
+      ...(publicAPI.haveWideLines()
+        ? [
+            `    let lineInstance = input.instanceIndex % ${lineInstances};`,
+            ...wideLineOffset('lineInstance'),
+          ]
+        : []),
+      '    output.Position = pCoord;',
     ]).result;
     vDesc.setCode(code);
 
@@ -76,7 +91,7 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
       const code = vtkWebGPUShaderCache.substitute(
         vDesc.getCode(),
         '//VTK::Normal::Impl',
-        ['  output.glyphInstance = input.instanceIndex;']
+        [`  output.glyphInstance = ${glyphIndex()};`]
       ).result;
       vDesc.setCode(code);
     }
@@ -86,7 +101,7 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
       code = vtkWebGPUShaderCache.substitute(code, '//VTK::Normal::Impl', [
         '  output.normalVC = normalize((rendererUBO.WCVCNormals',
         ' * mapperUBO.MCWCNormals',
-        ' * glyphSSBO.values[input.instanceIndex].normal*normalMC).xyz);',
+        ` * glyphSSBO.values[${glyphIndex()}].normal*normalMC).xyz);`,
       ]).result;
       vDesc.setCode(code);
     }
@@ -106,7 +121,7 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
     vDesc.addOutput('vec4<f32>', 'color');
     let code = vDesc.getCode();
     code = vtkWebGPUShaderCache.substitute(code, '//VTK::Color::Impl', [
-      '  output.color = glyphSSBO.values[input.instanceIndex].color;',
+      `  output.color = glyphSSBO.values[${glyphIndex()}].color;`,
     ]).result;
     vDesc.setCode(code);
 
@@ -131,8 +146,8 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
       vDesc.addOutput('u32', 'compositeID', 'flat');
       let code = vDesc.getCode();
       code = vtkWebGPUShaderCache.substitute(code, '//VTK::Select::Impl', [
-        '  output.compositeID = input.instanceIndex + 1u;',
-        '  output.attributeID = input.instanceIndex + 1u;',
+        `  output.compositeID = ${glyphIndex()} + 1u;`,
+        '  output.attributeID = output.compositeID;',
       ]).result;
       vDesc.setCode(code);
 
