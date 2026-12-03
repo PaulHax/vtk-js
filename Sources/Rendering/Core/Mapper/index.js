@@ -168,6 +168,7 @@ function vtkMapper(publicAPI, model) {
 // ----------------------------------------------------------------------------
 
 const DEFAULT_VALUES = {
+  skipGeneratedNormals: false,
   static: false,
 
   renderTime: 0,
@@ -203,6 +204,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     'renderTime',
     'static',
     'customShaderAttributes', // point data array names that will be transferred to the VBO
+    'skipGeneratedNormals',
     'debugChannel',
   ]);
 
