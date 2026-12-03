@@ -21,11 +21,15 @@ export function replaceSurfaceColor(pipeline, splitGaussian) {
       ]
     : ['let inFront = false;'];
   fragment.setCode(
-    vtkWebGPUShaderCache.substitute(fragment.getCode(), '//VTK::RenderEncoder::Impl', [
-      ...classify,
-      'output.sceneColor = select(computedColor, vec4f(0), inFront);',
-      'output.frontColor = select(vec4f(0), computedColor, inFront);',
-    ]).result
+    vtkWebGPUShaderCache.substitute(
+      fragment.getCode(),
+      '//VTK::RenderEncoder::Impl',
+      [
+        ...classify,
+        'output.sceneColor = select(computedColor, vec4f(0), inFront);',
+        'output.frontColor = select(vec4f(0), computedColor, inFront);',
+      ]
+    ).result
   );
 }
 
@@ -53,13 +57,17 @@ function foregroundQuad(device, view, colorFormat) {
 }`);
   quad.getShaderReplacements().set('replaceShaderTCoord', (hash, pipeline) => {
     pipeline.getShaderDescription('vertex').addOutput('vec2<f32>', 'tcoordVS');
-    pipeline.getShaderDescription('fragment').addBuiltinInput('vec4<f32>', '@builtin(position) fragPos');
+    pipeline
+      .getShaderDescription('fragment')
+      .addBuiltinInput('vec4<f32>', '@builtin(position) fragPos');
   });
   // Front RGB was premultiplied as the sorted splats blended over transparent.
   const over = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
   quad.getPipelineSettings = () => ({
     depthStencil: { depthCompare: 'always' },
-    fragment: { targets: [{ format: colorFormat, blend: { color: over, alpha: over } }] },
+    fragment: {
+      targets: [{ format: colorFormat, blend: { color: over, alpha: over } }],
+    },
   });
   return quad;
 }
@@ -70,28 +78,47 @@ export function createSurfaceDepth(device, sceneDepth, colorFormat) {
   const format = sceneDepth.getFormat();
   const coverage = vtkWebGPUTexture.newInstance({ label: 'surface coverage' });
   const depth = vtkWebGPUTexture.newInstance({ label: 'surface depth' });
-  const foreground = vtkWebGPUTexture.newInstance({ label: 'Gaussian foreground' });
-  const usage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+  const foreground = vtkWebGPUTexture.newInstance({
+    label: 'Gaussian foreground',
+  });
+  const usage =
+    GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
   coverage.create(device, { width, height, format: 'r8unorm', usage });
-  depth.create(device, { width, height, format, usage: usage | GPUTextureUsage.COPY_DST });
+  depth.create(device, {
+    width,
+    height,
+    format,
+    usage: usage | GPUTextureUsage.COPY_DST,
+  });
   foreground.create(device, { width, height, format: 'rgba16float', usage });
   const coverageView = coverage.createView('surfaceCoverage');
   const depthView = depth.createView('surfaceDepth');
   const foregroundView = foreground.createView('surfaceForeground');
   const quad = foregroundQuad(device, foregroundView, colorFormat);
 
-  const mask = vtkWebGPURenderEncoder.newInstance({ label: 'projected surface depth' });
+  const mask = vtkWebGPURenderEncoder.newInstance({
+    label: 'projected surface depth',
+  });
   mask.setPipelineHash(`projected-surface-depth:${format}`);
   mask.setPipelineSettings({
     primitive: { cullMode: 'none' },
-    depthStencil: { format, depthWriteEnabled: true, depthCompare: 'greater-equal' },
+    depthStencil: {
+      format,
+      depthWriteEnabled: true,
+      depthCompare: 'greater-equal',
+    },
     fragment: { targets: [{ format: 'r8unorm' }] },
   });
   mask.setReplaceShaderCodeFunction((pipeline) => {
     const fragment = pipeline.getShaderDescription('fragment');
     fragment.addOutput('vec4<f32>', 'outColor');
-    fragment.setCode(vtkWebGPUShaderCache.substitute(fragment.getCode(),
-      '//VTK::RenderEncoder::Impl', 'output.outColor = vec4f(1.0);').result);
+    fragment.setCode(
+      vtkWebGPUShaderCache.substitute(
+        fragment.getCode(),
+        '//VTK::RenderEncoder::Impl',
+        'output.outColor = vec4f(1.0);'
+      ).result
+    );
   });
   mask.setColorTextureView(0, coverageView);
   mask.setDepthTextureView(depthView);
@@ -102,33 +129,53 @@ export function createSurfaceDepth(device, sceneDepth, colorFormat) {
   description.depthStencilAttachment.depthLoadOp = 'load';
 
   const mrt = vtkWebGPURenderEncoder.newInstance({
-    label: 'Gaussian surface MRT', preserveDrawOrder: true,
+    label: 'Gaussian surface MRT',
+    preserveDrawOrder: true,
   });
   mrt.setPipelineHash(`surface-mrt:${colorFormat}:${format}`);
   // General translucent draws retain renderer order in scene color. Only
   // GPU-sorted Gaussian mappers divert covered foreground fragments.
-  mrt.setReplaceShaderCodeFunction((pipeline) => replaceSurfaceColor(pipeline, false));
+  mrt.setReplaceShaderCodeFunction((pipeline) =>
+    replaceSurfaceColor(pipeline, false)
+  );
   const blend = {
     color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
     alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
   };
   mrt.setPipelineSettings({
     primitive: { cullMode: 'none' },
-    depthStencil: { format, depthWriteEnabled: false, depthCompare: 'greater-equal' },
-    fragment: { targets: [{ format: colorFormat, blend }, { format: 'rgba16float', blend }] },
+    depthStencil: {
+      format,
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    },
+    fragment: {
+      targets: [
+        { format: colorFormat, blend },
+        { format: 'rgba16float', blend },
+      ],
+    },
   });
   mrt.setColorTextureView(1, foregroundView);
   mrt.getDescription().depthStencilAttachment.depthLoadOp = 'load';
   surfaceBindings.set(mrt, { depthView, coverageView });
 
   return {
-    device, width, height, format, colorFormat,
+    device,
+    width,
+    height,
+    format,
+    colorFormat,
     render(pass, renNode, viewNode, surface, scene, encoder) {
       // Apply the projected shader's actual depth and coverage over the same
       // opaque occluders. Keep shared depth intact for picking and later layers.
-      viewNode.getCommandEncoder().copyTextureToTexture(
-        { texture: scene.getHandle() }, { texture: depth.getHandle() }, [width, height, 1]
-      );
+      viewNode
+        .getCommandEncoder()
+        .copyTextureToTexture(
+          { texture: scene.getHandle() },
+          { texture: depth.getHandle() },
+          [width, height, 1]
+        );
       renNode.setRenderEncoder(mask);
       renNode.translucentPass(true);
       surface.traverse(pass);
@@ -139,7 +186,9 @@ export function createSurfaceDepth(device, sceneDepth, colorFormat) {
       mrt.setColorTextureView(0, encoder.getColorTextureViews()[0]);
       mrt.attachTextureViews();
       Object.assign(mrt.getDescription().colorAttachments[1], {
-        loadOp: 'clear', clearValue: [0, 0, 0, 0], storeOp: 'store',
+        loadOp: 'clear',
+        clearValue: [0, 0, 0, 0],
+        storeOp: 'store',
       });
       renNode.setRenderEncoder(mrt);
       renNode.translucentPass(true);
