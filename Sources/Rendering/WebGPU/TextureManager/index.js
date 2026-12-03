@@ -895,6 +895,7 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     }
     // fill out the req time and format based on imageData/image
     _fillRequest(treq);
+    if (_getImageSource(treq)) treq.flip = srcTexture.getFlipY();
     if (treq.imageData) {
       _cacheScalarFormat(treq.dataArray, treq.format, false);
     }
