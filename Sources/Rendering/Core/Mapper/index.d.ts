@@ -32,6 +32,7 @@ export interface IMapperInitialValues
   forceCompileOnly?: number;
   useInvertibleColors?: boolean;
   customShaderAttributes?: string[];
+  skipGeneratedNormals?: boolean;
   debugChannel?: DebugChannel;
   populateSelectionSettings?: boolean;
   selectionWebGLIdsToVTKIds?: Nullable<ISelectionWebGLIdsToVTKIds>;
@@ -39,6 +40,12 @@ export interface IMapperInitialValues
 
 export interface vtkMapper
   extends vtkAbstractMapper3D, CoincidentTopologyHelper, IScalarColoring {
+  /** Whether this mapper skips WebGPU's generated triangle normals. */
+  getSkipGeneratedNormals(): boolean;
+
+  /** Skip generated normals for mappers that do not consume them. */
+  setSkipGeneratedNormals(skip: boolean): boolean;
+
   /**
    *
    */
