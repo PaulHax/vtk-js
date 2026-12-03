@@ -29,8 +29,15 @@ export interface vtkWebGPUOpaquePass extends vtkWebGPUOpaquePassBase {
    *
    * @param {vtkWebGPURenderer} renNode The renderer view node to traverse.
    * @param {vtkWebGPURenderWindow} viewNode The render window view node.
+   * @param sharedLayer Color attachment position in an opted-in composition.
+   * @param resolveColor Whether to resolve the multisampled color in this pass.
    */
-  traverse(renNode: vtkWebGPURenderer, viewNode: vtkWebGPURenderWindow): void;
+  traverse(
+    renNode: vtkWebGPURenderer,
+    viewNode: vtkWebGPURenderWindow,
+    sharedLayer?: 'first' | 'next',
+    resolveColor?: boolean
+  ): void;
 
   /**
    * Get the view of the color texture this pass renders into.

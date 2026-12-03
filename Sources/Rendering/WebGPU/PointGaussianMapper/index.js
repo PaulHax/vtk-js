@@ -10,6 +10,10 @@ import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Contex
 import { newStorageArray } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/StorageArray';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import vtkWebGPUSimpleMapper from 'vtk.js/Sources/Rendering/WebGPU/SimpleMapper';
+import {
+  replaceSurfaceColor,
+  surfaceBindings,
+} from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass/surfaceDepth';
 import vtkWebGPUUniformBuffer from 'vtk.js/Sources/Rendering/WebGPU/UniformBuffer';
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 
@@ -245,6 +249,29 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     }
   };
 
+  const surfaceForSplat = () => {
+    const surface = surfaceBindings.get(model.renderEncoder);
+    return surface && model.renderable.getPreparedPointPages()?.gpuSort
+      ? surface
+      : null;
+  };
+  const mapperBindables = publicAPI.getBindables;
+  publicAPI.getBindables = () => {
+    const bindables = mapperBindables();
+    const surface = surfaceForSplat();
+    if (surface) bindables.push(surface.depthView, surface.coverageView);
+    return bindables;
+  };
+  const replaceShaderRenderEncoder = model.shaderReplacements.get(
+    'replaceShaderRenderEncoder'
+  );
+  model.shaderReplacements.set(
+    'replaceShaderRenderEncoder',
+    (hash, pipeline, vertexInput) => {
+      if (surfaceForSplat()) replaceSurfaceColor(pipeline, true);
+      else replaceShaderRenderEncoder(hash, pipeline, vertexInput);
+    }
+  );
   model.shaderReplacements.set('replaceShaderSplat', (hash, pipeline) => {
     const vertex = pipeline.getShaderDescription('vertex');
     vertex.addBuiltinInput('u32', '@builtin(vertex_index) cornerId');
@@ -294,6 +321,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       : 'point-gaussian';
     if (usesPowerOpacity()) model.pipelineHash += '-power-opacity';
     if (compactSprites) model.pipelineHash += '-compact-sprites';
+    if (surfaceForSplat()) model.pipelineHash += '-surface-split';
   };
 
   publicAPI.getPipelineSettings = () => {

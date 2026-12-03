@@ -24,8 +24,9 @@ export interface vtkViewport extends vtkObject {
   /**
    * Add a prop to the list of props.
    * @param prop
+   * @param prepend Insert before the existing props.
    */
-  addViewProp(prop: vtkProp): void;
+  addViewProp(prop: vtkProp, prepend?: boolean): void;
 
   /**
    * Convert display coordinates to view coordinates.
