@@ -155,6 +155,9 @@ export function buildVertexInput(publicAPI, model) {
       isWireframeFromTriangles)
   ) {
     const normals = pd.getPointData().getNormals();
+    const generateNormals =
+      primType === PrimitiveTypes.Triangles &&
+      !model.renderable.getSkipGeneratedNormals?.();
     // https://vtk.org/doc/nightly/html/classvtkPolyDataTangents.html
     // Need to find some way of using precomputed tangents (or computing new ones)
     const buffRequest = {
@@ -171,14 +174,14 @@ export function buildVertexInput(publicAPI, model) {
       vertexInput.addBuffer(device.getBufferManager().getBuffer(buffRequest), [
         'normalMC',
       ]);
-    } else if (primType === PrimitiveTypes.Triangles && usePrimitiveIndex) {
+    } else if (generateNormals && usePrimitiveIndex) {
       model._usesCellNormals = true;
       cellStorage.normals.setBuffer(
         device.getBufferManager().getStorageBufferForCellNormals(cells, points)
       );
       activeCellStorage.push(cellStorage.normals);
       vertexInput.removeBufferIfPresent('normalMC');
-    } else if (primType === PrimitiveTypes.Triangles) {
+    } else if (generateNormals) {
       // The generated normals have one value for each cell of this cell
       // array, so the flat map subtracts the cell offset.
       model._usesCellNormals = true;
@@ -186,6 +189,7 @@ export function buildVertexInput(publicAPI, model) {
       buffRequest.dataArray = points;
       buffRequest.cells = cells;
       buffRequest.usage = BufferUsage.NormalsFromPoints;
+      buffRequest.label = 'cellNormals';
       buffRequest.cellOffset = model.cellOffset;
       vertexInput.addBuffer(device.getBufferManager().getBuffer(buffRequest), [
         'normalMC',
