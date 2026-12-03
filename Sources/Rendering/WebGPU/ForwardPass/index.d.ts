@@ -24,6 +24,8 @@ export interface IWebGPUForwardPassInitialValues extends IRenderPassInitialValue
   opaquePass?: vtkWebGPUOpaquePass;
   translucentPass?: Nullable<WebGPUTranslucentPass>;
   volumePass?: Nullable<vtkWebGPUVolumePass>;
+  /** Compose compatible full-viewport layers before presenting their color. */
+  shareLayerColor?: boolean;
 }
 
 export interface vtkWebGPUForwardPass extends vtkRenderPass {

@@ -17,9 +17,10 @@ function vtkViewport(publicAPI, model) {
   // Public API methods
   publicAPI.getViewProps = () => model.props;
   publicAPI.hasViewProp = (prop) => model.props.includes(prop);
-  publicAPI.addViewProp = (prop) => {
+  publicAPI.addViewProp = (prop, prepend = false) => {
     if (prop && !publicAPI.hasViewProp(prop)) {
-      model.props.push(prop);
+      if (prepend) model.props.unshift(prop);
+      else model.props.push(prop);
     }
   };
 

@@ -7,7 +7,7 @@ import vtkWebGPURenderEncoder from 'vtk.js/Sources/Rendering/WebGPU/RenderEncode
 function vtkWebGPUSourceOverTranslucentPass(publicAPI, model) {
   model.classHierarchy.push('vtkWebGPUSourceOverTranslucentPass');
 
-  publicAPI.traverse = (renNode) => {
+  publicAPI.traverse = (renNode, _viewNode, resolveColor = true) => {
     if (model.deleted) return;
 
     const depth = model.depthTextureView;
@@ -53,14 +53,16 @@ function vtkWebGPUSourceOverTranslucentPass(publicAPI, model) {
     }
     encoder.setColorTextureView(0, color);
     if (samples > 1) {
-      encoder.setResolveTextureView(0, model.colorTextureView);
+      encoder.setResolveTextureView(0, resolveColor ? model.colorTextureView : null);
     }
     encoder.setDepthTextureView(depth);
     encoder.attachTextureViews();
     if (samples > 1) {
       // A later renderer may load the same attachment for another viewport
       // or layer. Keep the samples as well as the resolved result.
-      encoder.getDescription().colorAttachments[0].storeOp = 'store';
+      const attachment = encoder.getDescription().colorAttachments[0];
+      if (!resolveColor) delete attachment.resolveTarget;
+      attachment.storeOp = 'store';
     }
 
     // This pass draws onto opaque color, so exposing it as a sampled

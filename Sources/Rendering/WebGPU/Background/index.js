@@ -254,13 +254,13 @@ function vtkWebGPUBackground(publicAPI, model) {
       background[0],
       background[1],
       background[2],
-      1.0,
+      background[3] ?? 1.0,
     ]);
     model.UBO.setArray('BackgroundColor2', [
       background2[0],
       background2[1],
       background2[2],
-      1.0,
+      background2[3] ?? 1.0,
     ]);
 
     const keyMats = model.webgpuCamera.getKeyMatrices(rendererNode);

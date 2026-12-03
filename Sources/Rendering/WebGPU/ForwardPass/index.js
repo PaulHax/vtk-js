@@ -38,7 +38,33 @@ fn main(
 }
 `;
 
-// ----------------------------------------------------------------------------
+// Return the endpoints only when the whole frame can keep its
+// samples in a single color attachment. The caller owns the pass graph;
+// check renderer properties and prop registration without an extra query pass.
+function sharedColorRenderers(renderers, numLayers) {
+  const active = renderers.filter(
+    (renderer) =>
+      renderer.getDraw() &&
+      renderer.getLayer() >= 0 &&
+      renderer.getLayer() < numLayers
+  );
+  if (!active.length) return null;
+  // Stable order within each numeric layer matches the traversal below.
+  active.sort((a, b) => a.getLayer() - b.getLayer());
+  const first = active[0];
+  const supported = active.every((renderer) => {
+    const [left, bottom, right, top] = renderer.getViewport();
+    return (
+      left === 0 &&
+      bottom === 0 &&
+      right === 1 &&
+      top === 1 &&
+      (renderer === first || renderer.getPreserveColorBuffer()) &&
+      renderer.getVolumes().length === 0
+    );
+  });
+  return supported ? { first, last: active[active.length - 1] } : null;
+}
 
 function vtkForwardPass(publicAPI, model) {
   // Set our className
@@ -66,14 +92,30 @@ function vtkForwardPass(publicAPI, model) {
       model.opaquePass = vtkWebGPUOpaquePass.newInstance();
     }
 
-    const numlayers = viewNode.getRenderable().getNumberOfLayers();
+    const scene = viewNode.getRenderable();
+    const numlayers = scene.getNumberOfLayers();
+    let shared = null;
+    if (model.shareLayerColor && !parentCaptures && !viewNode.getNotifyStartCaptureImage()) {
+      const passes = viewNode.getRenderPasses();
+      if (
+        passes.length === 1 &&
+        passes[0] === publicAPI &&
+        model.opaquePass.getClassName() === 'vtkWebGPUOpaquePass' &&
+        model.translucentPass?.getClassName() === 'vtkWebGPUSourceOverTranslucentPass' &&
+        !model.volumePass
+      ) {
+        shared = sharedColorRenderers(scene.getRenderers(), numlayers);
+      }
+    }
+    const finalResolveOnly = shared && viewNode.getMultiSample() > 1;
+    let lastShared = null;
 
     // iterate over renderers
     const renderers = viewNode.getChildren();
     for (let i = 0; i < numlayers; i++) {
       for (let index = 0; index < renderers.length; index++) {
         const renNode = renderers[index];
-        const ren = viewNode.getRenderable().getRenderers()[index];
+        const ren = scene.getRenderers()[index];
 
         if (ren.getDraw() && ren.getLayer() === i) {
           // check for both opaque and volume actors
@@ -93,10 +135,20 @@ function vtkForwardPass(publicAPI, model) {
             !!model.translucentPass?.setColorAttachmentTextureView;
           model.opaquePass.setPreserveMultisampledColor?.(usesColorAttachment);
           // always do opaque pass to get a valid color and zbuffer, even if empty
-          model.opaquePass.traverse(renNode, viewNode);
+          const sharedLayer = shared
+            ? ren === shared.first ? 'first' : 'next'
+            : undefined;
+          const finalRenderer = ren === shared?.last;
+          const hasTranslucent = model.translucentActorCount > 0;
+          model.opaquePass.traverse(
+            renNode,
+            viewNode,
+            sharedLayer,
+            !finalResolveOnly || (finalRenderer && !hasTranslucent)
+          );
 
           // optional translucent pass
-          if (model.translucentActorCount > 0) {
+          if (hasTranslucent) {
             if (!model.translucentPass) {
               model.defaultTranslucentPass =
                 vtkWebGPUOrderIndepenentTranslucentPass.newInstance();
@@ -113,7 +165,11 @@ function vtkForwardPass(publicAPI, model) {
                 model.opaquePass.getColorAttachmentTextureView()
               );
             }
-            model.translucentPass.traverse(renNode, viewNode);
+            model.translucentPass.traverse(
+              renNode,
+              viewNode,
+              !finalResolveOnly || finalRenderer
+            );
           }
 
           // optional volume pass
@@ -133,17 +189,27 @@ function vtkForwardPass(publicAPI, model) {
 
           // blit the result into the swap chain, unless a parent pass reads
           // our color texture and writes the final image itself
-          if (!parentCaptures) {
+          if (sharedLayer) {
+            lastShared = renNode;
+          } else if (!parentCaptures) {
             publicAPI.finalPass(viewNode, renNode);
           }
         }
       }
+    }
+    if (lastShared) {
+      publicAPI.finalPass(viewNode, lastShared);
     }
   };
 
   publicAPI.finalPass = (viewNode, renNode) => {
     if (!model._finalBlitEncoder) {
       publicAPI.createFinalBlitEncoder(viewNode);
+    }
+    // The opaque pass replaces its view when the frame's sample count changes.
+    const color = model.opaquePass.getColorTextureView();
+    if (model._fullScreenQuad.getTextureViews()[0] !== color) {
+      model._fullScreenQuad.setTextureViews([color]);
     }
     model._finalBlitOutputTextureView.createFromTextureHandle(
       viewNode.getCurrentTexture(),
@@ -179,7 +245,7 @@ function vtkForwardPass(publicAPI, model) {
             format: viewNode.getPresentationFormat(),
             blend: {
               color: {
-                srcFactor: 'src-alpha',
+                srcFactor: 'one',
                 dstFactor: 'one-minus-src-alpha',
               },
               alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
@@ -198,9 +264,6 @@ function vtkForwardPass(publicAPI, model) {
     model._fullScreenQuad = vtkWebGPUFullScreenQuad.newInstance();
     model._fullScreenQuad.setDevice(viewNode.getDevice());
     model._fullScreenQuad.setPipelineHash('fpfsq');
-    model._fullScreenQuad.setTextureViews([
-      model.opaquePass.getColorTextureView(),
-    ]);
     model._fullScreenQuad.setAdditionalBindables([model._fsqSampler]);
     model._fullScreenQuad.setFragmentShaderTemplate(finalBlitFragTemplate);
     model._fullScreenQuad
@@ -257,6 +320,7 @@ const DEFAULT_VALUES = {
   opaqueRenderEncoder: null,
   translucentPass: null,
   volumePass: null,
+  shareLayerColor: false,
 };
 
 // ----------------------------------------------------------------------------

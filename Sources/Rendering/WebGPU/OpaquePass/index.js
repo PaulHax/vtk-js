@@ -13,7 +13,7 @@ function vtkWebGPUOpaquePass(publicAPI, model) {
   // if both volumes and opaque geometry are present
   // it will mix the two together by capturing a zbuffer
   // first
-  publicAPI.traverse = (renNode, viewNode) => {
+  publicAPI.traverse = (renNode, viewNode, sharedLayer, resolveColor = true) => {
     if (model.deleted) {
       return;
     }
@@ -78,8 +78,6 @@ function vtkWebGPUOpaquePass(publicAPI, model) {
         model._resolveColorTextureView = model.resolveColorTexture.createView(
           'opaquePassColorTexture'
         );
-        const resolveView = model._resolveColorTextureView;
-        model.renderEncoder.setResolveTextureView(0, resolveView);
       }
 
       // Depth texture — also multisampled
@@ -112,10 +110,28 @@ function vtkWebGPUOpaquePass(publicAPI, model) {
       }
     }
 
+    if (sampleCount > 1) {
+      model.renderEncoder.setResolveTextureView(
+        0,
+        resolveColor ? model._resolveColorTextureView : null
+      );
+    }
     model.renderEncoder.attachTextureViews();
-    if (sampleCount > 1 && model.preserveMultisampledColor) {
-      model.renderEncoder.getDescription().colorAttachments[0].storeOp =
-        'store';
+    const color = model.renderEncoder.getDescription().colorAttachments[0];
+    if (!resolveColor) delete color.resolveTarget;
+    // Independent viewports share the capture texture and retain each other's pixels.
+    color.loadOp = sharedLayer === 'first' ? 'clear' : 'load';
+    color.clearValue = [0, 0, 0, 0];
+    const renderer = renNode.getRenderable();
+    const depth = model.renderEncoder.getDescription().depthStencilAttachment;
+    depth.depthLoadOp =
+      sharedLayer !== 'first' &&
+      renderer.getLayer() > 0 &&
+      renderer.getPreserveDepthBuffer()
+        ? 'load'
+        : 'clear';
+    if (sampleCount > 1 && (model.preserveMultisampledColor || sharedLayer)) {
+      color.storeOp = 'store';
     }
     publicAPI.setCurrentOperation('opaquePass');
     renNode.setRenderEncoder(model.renderEncoder);
