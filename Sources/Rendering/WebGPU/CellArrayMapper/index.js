@@ -924,6 +924,10 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
 
     const uhash = publicAPI.getHashFromUsage(model.usage);
     pipelineHash += uhash;
+    // Wide lines use an instanced vertex shader. Thin lines draw once.
+    if (publicAPI.haveWideLines()) {
+      pipelineHash += 'wideLines';
+    }
     pipelineHash += `cm${publicAPI.getCullMode()}`;
     pipelineHash += model.renderEncoder.getPipelineHash();
 

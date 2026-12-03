@@ -2,6 +2,21 @@ import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import vtkWebGPUTypes from 'vtk.js/Sources/Rendering/WebGPU/Types';
 import { getClipPlaneShaderChecks } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ClippingPlanes';
 
+export function wideLineOffset(lineInstance) {
+  return [
+    '    var numSteps: f32 = ceil(mapperUBO.LineWidth - 1.0);',
+    `    var offset: f32 = (mapperUBO.LineWidth - 1.0) * (f32(${lineInstance} / 2u) - numSteps/2.0) / numSteps;`,
+    // Apply the screen-space offset in clip coordinates so this also
+    // works at w = 0 or when a segment crosses behind the camera.
+    '    var clipOffset = 2.0 * offset * pCoord.w;',
+    `    pCoord.x += (f32(${lineInstance}) % 2.0) * clipOffset / rendererUBO.viewportSize.x;`,
+    `    pCoord.y += (f32(${lineInstance} + 1u) % 2.0) * clipOffset / rendererUBO.viewportSize.y;`,
+    '    if (pCoord.w > 0.0 && pCoord.z >= 0.0 && pCoord.z <= pCoord.w) {',
+    '      pCoord.z = min(pCoord.w, pCoord.z + 0.00001 * pCoord.w);',
+    '    }',
+  ];
+}
+
 function replaceShaderPosition(publicAPI, model, hash, pipeline, vertexInput) {
   const vDesc = pipeline.getShaderDescription('vertex');
   vDesc.addBuiltinOutput('vec4<f32>', '@builtin(position) Position');
@@ -99,20 +114,18 @@ function replaceShaderPosition(publicAPI, model, hash, pipeline, vertexInput) {
     vDesc.addBuiltinInput('u32', '@builtin(instance_index) instanceIndex');
     // widen the edge
     code = vtkWebGPUShaderCache.substitute(code, '//VTK::Position::Impl', [
-      '    var tmpPos: vec4<f32> = pCoord;',
-      '    var numSteps: f32 = ceil(mapperUBO.LineWidth - 1.0);',
-      '    var offset: f32 = (mapperUBO.LineWidth - 1.0) * (f32(input.instanceIndex / 2u) - numSteps/2.0) / numSteps;',
-      '    var tmpPos2: vec3<f32> = tmpPos.xyz / tmpPos.w;',
-      '    tmpPos2.x = tmpPos2.x + 2.0 * (f32(input.instanceIndex) % 2.0) * offset / rendererUBO.viewportSize.x;',
-      '    tmpPos2.y = tmpPos2.y + 2.0 * (f32(input.instanceIndex + 1u) % 2.0) * offset / rendererUBO.viewportSize.y;',
-      '    tmpPos2.z = min(1.0, tmpPos2.z + 0.00001);', // could become a setting
-      '    pCoord = vec4<f32>(tmpPos2.xyz * tmpPos.w, tmpPos.w);',
+      ...wideLineOffset('input.instanceIndex'),
       '//VTK::Position::Impl',
     ]).result;
   }
   code = vtkWebGPUShaderCache.substitute(code, '//VTK::Position::Impl', [
-    // Match the OpenGL coincident topology constant offset scale (~1 / 2^16 = 0.000016)
-    '    pCoord.z = clamp(pCoord.z - 0.000016 * mapperUBO.CoincidentOffset * pCoord.w, 0.0, pCoord.w);',
+    // Preserve the original depth of out-of-range vertices so the rasterizer
+    // can clip segments and triangles at the correct location.
+    // Match the OpenGL coincident topology constant offset scale (~1 / 2^16 = 0.000016).
+    '    if (pCoord.w > 0.0 && pCoord.z >= 0.0 && pCoord.z <= pCoord.w) {',
+    '      let depthBias = -0.000016 * mapperUBO.CoincidentOffset;',
+    '      pCoord.z = clamp(pCoord.z + depthBias * pCoord.w, 0.0, pCoord.w);',
+    '    }',
     '    output.Position = pCoord;',
   ]).result;
   vDesc.setCode(code);
