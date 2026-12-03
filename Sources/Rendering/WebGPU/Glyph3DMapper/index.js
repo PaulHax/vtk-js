@@ -21,7 +21,9 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
   publicAPI.updateBuffers = () => {
     superClass.updateBuffers();
     // Each glyph repeats the same line offsets as a nonglyph mapper.
-    publicAPI.setNumberOfInstances(model.glyphInstances * model.numberOfInstances);
+    publicAPI.setNumberOfInstances(
+      model.glyphInstances * model.numberOfInstances
+    );
   };
 
   publicAPI.computePipelineHash = () => {
