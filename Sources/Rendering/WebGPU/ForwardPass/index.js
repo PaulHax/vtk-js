@@ -95,13 +95,18 @@ function vtkForwardPass(publicAPI, model) {
     const scene = viewNode.getRenderable();
     const numlayers = scene.getNumberOfLayers();
     let shared = null;
-    if (model.shareLayerColor && !parentCaptures && !viewNode.getNotifyStartCaptureImage()) {
+    if (
+      model.shareLayerColor &&
+      !parentCaptures &&
+      !viewNode.getNotifyStartCaptureImage()
+    ) {
       const passes = viewNode.getRenderPasses();
       if (
         passes.length === 1 &&
         passes[0] === publicAPI &&
         model.opaquePass.getClassName() === 'vtkWebGPUOpaquePass' &&
-        model.translucentPass?.getClassName() === 'vtkWebGPUSourceOverTranslucentPass' &&
+        model.translucentPass?.getClassName() ===
+          'vtkWebGPUSourceOverTranslucentPass' &&
         !model.volumePass
       ) {
         shared = sharedColorRenderers(scene.getRenderers(), numlayers);
@@ -136,7 +141,9 @@ function vtkForwardPass(publicAPI, model) {
           model.opaquePass.setPreserveMultisampledColor?.(usesColorAttachment);
           // always do opaque pass to get a valid color and zbuffer, even if empty
           const sharedLayer = shared
-            ? ren === shared.first ? 'first' : 'next'
+            ? ren === shared.first
+              ? 'first'
+              : 'next'
             : undefined;
           const finalRenderer = ren === shared?.last;
           const hasTranslucent = model.translucentActorCount > 0;

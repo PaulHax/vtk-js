@@ -67,7 +67,10 @@ function vtkWebGPUSourceOverTranslucentPass(publicAPI, model) {
     }
     encoder.setColorTextureView(0, color);
     if (samples > 1) {
-      encoder.setResolveTextureView(0, resolveColor ? model.colorTextureView : null);
+      encoder.setResolveTextureView(
+        0,
+        resolveColor ? model.colorTextureView : null
+      );
     }
     encoder.setDepthTextureView(depth);
     encoder.attachTextureViews();
@@ -84,18 +87,39 @@ function vtkWebGPUSourceOverTranslucentPass(publicAPI, model) {
     renNode.setOpaqueColorTextureView(null);
     publicAPI.setCurrentOperation('translucentPass');
     renNode.setRenderEncoder(encoder);
-    const surface = renNode.getRenderable() === surfaceRenderer && renNode.getViewNodeFor(surfaceActor);
-    if (surface && surfaceActor.getNestedVisibility() && !surfaceActor.getIsOpaque()) {
-      if (samples !== 1) throw new Error('Depth-split translucency requires single-sample scene depth.');
+    const surface =
+      renNode.getRenderable() === surfaceRenderer &&
+      renNode.getViewNodeFor(surfaceActor);
+    if (
+      surface &&
+      surfaceActor.getNestedVisibility() &&
+      !surfaceActor.getIsOpaque()
+    ) {
+      if (samples !== 1)
+        throw new Error(
+          'Depth-split translucency requires single-sample scene depth.'
+        );
       const scene = depth.getTexture();
       const device = viewNode.getDevice();
-      if (!surfaceDepth || surfaceDepth.device !== device ||
-          surfaceDepth.width !== scene.getWidth() || surfaceDepth.height !== scene.getHeight() ||
-          surfaceDepth.format !== depthFormat || surfaceDepth.colorFormat !== colorFormat) {
+      if (
+        !surfaceDepth ||
+        surfaceDepth.device !== device ||
+        surfaceDepth.width !== scene.getWidth() ||
+        surfaceDepth.height !== scene.getHeight() ||
+        surfaceDepth.format !== depthFormat ||
+        surfaceDepth.colorFormat !== colorFormat
+      ) {
         releaseSurfaceDepth();
         surfaceDepth = createSurfaceDepth(device, scene, colorFormat);
       }
-      surfaceDepth.render(publicAPI, renNode, viewNode, surface, scene, encoder);
+      surfaceDepth.render(
+        publicAPI,
+        renNode,
+        viewNode,
+        surface,
+        scene,
+        encoder
+      );
       return;
     }
     renNode.traverse(publicAPI);

@@ -13,7 +13,12 @@ function vtkWebGPUOpaquePass(publicAPI, model) {
   // if both volumes and opaque geometry are present
   // it will mix the two together by capturing a zbuffer
   // first
-  publicAPI.traverse = (renNode, viewNode, sharedLayer, resolveColor = true) => {
+  publicAPI.traverse = (
+    renNode,
+    viewNode,
+    sharedLayer,
+    resolveColor = true
+  ) => {
     if (model.deleted) {
       return;
     }
