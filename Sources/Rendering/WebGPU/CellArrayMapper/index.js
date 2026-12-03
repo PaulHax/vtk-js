@@ -911,6 +911,10 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
 
     const uhash = publicAPI.getHashFromUsage(model.usage);
     pipelineHash += uhash;
+    // Wide lines use an instanced vertex shader. Thin lines draw once.
+    if (publicAPI.haveWideLines()) {
+      pipelineHash += 'wideLines';
+    }
     pipelineHash += `cm${publicAPI.getCullMode()}`;
     pipelineHash += model.renderEncoder.getPipelineHash();
 
@@ -964,8 +968,9 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     }
     model._internalSSBO = internalSSBO;
     if (publicAPI.haveWideLines()) {
-      const ppty = actor.getProperty();
-      publicAPI.setNumberOfInstances(Math.ceil(ppty.getLineWidth() * 2.0));
+      // two copies for each step of the shader, which has a 32 bit line width
+      const lineWidth = Math.fround(actor.getProperty().getLineWidth());
+      publicAPI.setNumberOfInstances(2 * Math.ceil(lineWidth));
     } else {
       publicAPI.setNumberOfInstances(1);
     }

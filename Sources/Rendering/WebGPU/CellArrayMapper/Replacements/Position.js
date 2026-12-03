@@ -2,6 +2,21 @@ import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import { getClipPlaneShaderChecks } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ClippingPlanes';
 import { getDisplacementTCoord } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 
+// Offset pCoord for one copy of a wide line. The offset is in clip space, so it
+// also holds for a vertex behind the camera. The depth moves toward the viewer,
+// at most to the near plane, and a vertex in front of that plane stays there, so
+// that the rasterizer clips at the right place.
+export function wideLineOffset(lineInstance) {
+  return [
+    '    var numSteps: f32 = max(1.0, ceil(mapperUBO.LineWidth - 1.0));',
+    `    var offset: f32 = (mapperUBO.LineWidth - 1.0) * (f32(${lineInstance} / 2u) - numSteps/2.0) / numSteps;`,
+    '    var clipOffset: f32 = 2.0 * offset * pCoord.w;',
+    `    pCoord.x += (f32(${lineInstance}) % 2.0) * clipOffset / rendererUBO.viewportSize.x;`,
+    `    pCoord.y += (f32(${lineInstance} + 1u) % 2.0) * clipOffset / rendererUBO.viewportSize.y;`,
+    '    pCoord.z = min(pCoord.z + 0.00001 * pCoord.w, max(pCoord.z, pCoord.w));', // could become a setting
+  ];
+}
+
 function replaceShaderPosition(publicAPI, model, hash, pipeline, vertexInput) {
   const vDesc = pipeline.getShaderDescription('vertex');
   vDesc.addBuiltinOutput('vec4<f32>', '@builtin(position) Position');
@@ -90,14 +105,7 @@ function replaceShaderPosition(publicAPI, model, hash, pipeline, vertexInput) {
     vDesc.addBuiltinInput('u32', '@builtin(instance_index) instanceIndex');
     // widen the edge
     code = vtkWebGPUShaderCache.substitute(code, '//VTK::Position::Impl', [
-      '    var tmpPos: vec4<f32> = pCoord;',
-      '    var numSteps: f32 = ceil(mapperUBO.LineWidth - 1.0);',
-      '    var offset: f32 = (mapperUBO.LineWidth - 1.0) * (f32(input.instanceIndex / 2u) - numSteps/2.0) / numSteps;',
-      '    var tmpPos2: vec3<f32> = tmpPos.xyz / tmpPos.w;',
-      '    tmpPos2.x = tmpPos2.x + 2.0 * (f32(input.instanceIndex) % 2.0) * offset / rendererUBO.viewportSize.x;',
-      '    tmpPos2.y = tmpPos2.y + 2.0 * (f32(input.instanceIndex + 1u) % 2.0) * offset / rendererUBO.viewportSize.y;',
-      '    tmpPos2.z = min(1.0, tmpPos2.z + 0.00001);', // could become a setting
-      '    pCoord = vec4<f32>(tmpPos2.xyz * tmpPos.w, tmpPos.w);',
+      ...wideLineOffset('input.instanceIndex'),
       '//VTK::Position::Impl',
     ]).result;
   }
