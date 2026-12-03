@@ -63,6 +63,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
       model.forceZValue = model.is2D;
+      model.meshAppearance =
+        model.renderable.getViewSpecificProperties?.()?.WebGPU?.meshAppearance;
       const { parent, renderer, renderWindow, device } = getWebGPUContext(
         publicAPI,
         model.is2D ? 'vtkWebGPUActor2D' : 'vtkWebGPUActor'
@@ -384,6 +386,9 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     const edgeColor = ppty.getEdgeColorByReference?.();
     if (edgeColor) model.UBO.setArray('EdgeColor', [...edgeColor, 1.0]);
     model.UBO.setValue('LineWidth', ppty.getLineWidth());
+    model.UBO.setValue('LayerOpacity', model.meshAppearance?.opacity ?? 1);
+    model.UBO.setValue('TextureBlend', model.meshAppearance?.textureBlend ?? 1);
+    model.UBO.setValue('LayerDepthBias', model.meshAppearance?.depthBias ?? 0);
     const edgeLikeRepresentation =
       model.primitiveType === PrimitiveTypes.TriangleEdges ||
       model.primitiveType === PrimitiveTypes.TriangleStripEdges ||
@@ -924,6 +929,12 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       pipelineHash += `skin${model._skinJointCount}`;
     }
 
+    if (model.meshAppearance) {
+      pipelineHash += model.meshAppearance.textureBlend < 1
+        ? ':shaded-layer'
+        : ':textured-layer';
+    }
+
     const uhash = publicAPI.getHashFromUsage(model.usage);
     pipelineHash += uhash;
     // Wide lines use an instanced vertex shader. Thin lines draw once.
@@ -1057,6 +1068,9 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('SpecularIntensity', 'f32');
   model.UBO.addEntry('SpecularIntensityBF', 'f32');
   model.UBO.addEntry('LineWidth', 'f32');
+  model.UBO.addEntry('LayerOpacity', 'f32');
+  model.UBO.addEntry('TextureBlend', 'f32');
+  model.UBO.addEntry('LayerDepthBias', 'f32');
   model.UBO.addEntry('Opacity', 'f32');
   model.UBO.addEntry('OpacityBF', 'f32');
   model.UBO.addEntry('ZValue', 'f32');

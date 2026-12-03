@@ -123,7 +123,7 @@ function replaceShaderPosition(publicAPI, model, hash, pipeline, vertexInput) {
     // can clip segments and triangles at the correct location.
     // Match the OpenGL coincident topology constant offset scale (~1 / 2^16 = 0.000016).
     '    if (pCoord.w > 0.0 && pCoord.z >= 0.0 && pCoord.z <= pCoord.w) {',
-    '      let depthBias = -0.000016 * mapperUBO.CoincidentOffset;',
+    '      let depthBias = mapperUBO.LayerDepthBias - 0.000016 * mapperUBO.CoincidentOffset;',
     '      pCoord.z = clamp(pCoord.z + depthBias * pCoord.w, 0.0, pCoord.w);',
     '    }',
     '    output.Position = pCoord;',
