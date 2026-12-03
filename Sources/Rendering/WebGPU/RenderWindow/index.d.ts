@@ -330,6 +330,10 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   /**
    * @param {vtkRenderPass[]} renderPasses
    */
+  /** Request a repaint through the host when this view is externally driven. */
+  setRenderCallback(callback: (() => void) | null): boolean;
+  requestRender(): void;
+
   setRenderPasses(renderPasses: vtkRenderPass[]): boolean;
 
   /**
