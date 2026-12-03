@@ -5,6 +5,8 @@ import {
 import vtkWebGPURenderer from '../Renderer';
 import vtkWebGPURenderWindow from '../RenderWindow';
 import vtkWebGPUTextureView from '../TextureView';
+import { vtkActor } from '../../Core/Actor';
+import { vtkRenderer } from '../../Core/Renderer';
 
 export interface vtkWebGPUSourceOverTranslucentPass extends Omit<
   vtkRenderPass,
@@ -18,6 +20,7 @@ export interface vtkWebGPUSourceOverTranslucentPass extends Omit<
   setColorTextureView(view: vtkWebGPUTextureView): boolean;
   setColorAttachmentTextureView(view: vtkWebGPUTextureView): boolean;
   setDepthTextureView(view: vtkWebGPUTextureView): boolean;
+  setDepthSurface(renderer: vtkRenderer, actor: vtkActor | null): void;
   releaseGraphicsResources(): void;
 }
 
