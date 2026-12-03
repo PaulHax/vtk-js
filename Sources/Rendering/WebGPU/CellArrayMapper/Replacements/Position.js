@@ -110,8 +110,15 @@ function replaceShaderPosition(publicAPI, model, hash, pipeline, vertexInput) {
     ]).result;
   }
   code = vtkWebGPUShaderCache.substitute(code, '//VTK::Position::Impl', [
-    // Match the OpenGL coincident topology constant offset scale (~1 / 2^16 = 0.000016)
-    '    pCoord.z = clamp(pCoord.z - 0.000016 * mapperUBO.CoincidentOffset * pCoord.w, 0.0, pCoord.w);',
+    // Match the OpenGL coincident topology constant offset scale (~1 / 2^16 = 0.000016).
+    // The depth moves at most to the near or far plane, and a vertex past that
+    // plane stays there, so that the rasterizer clips at the right place.
+    '    let depthOffset = 0.000016 * mapperUBO.CoincidentOffset;',
+    '    if (depthOffset < 0.0) {',
+    '      pCoord.z = min(pCoord.z - depthOffset * pCoord.w, max(pCoord.z, pCoord.w));',
+    '    } else if (depthOffset > 0.0) {',
+    '      pCoord.z -= clamp(depthOffset * pCoord.w, -abs(pCoord.z), abs(pCoord.z));',
+    '    }',
     '    output.Position = pCoord;',
   ]).result;
   vDesc.setCode(code);
