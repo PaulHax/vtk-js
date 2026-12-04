@@ -1247,8 +1247,10 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       return;
     }
     const sharedResource = model._graphicsResources.get(coreObject);
-    // Release the old resource
-    sharedResource?.oglObject?.releaseGraphicsResources(publicAPI);
+    // Release a replaced resource; setting the same one only updates its hash
+    if (sharedResource?.oglObject !== oglObject) {
+      sharedResource?.oglObject?.releaseGraphicsResources(publicAPI);
+    }
     // Keep the same users that have registered for this coreObject
     model._graphicsResources.set(coreObject, {
       coreObject,
@@ -1261,7 +1263,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
   publicAPI.getGraphicsMemoryInfo = () => {
     let memUsed = 0;
     model._graphicsResources.forEach(({ oglObject }) => {
-      memUsed += oglObject.getAllocatedGPUMemoryInBytes();
+      memUsed += oglObject?.getAllocatedGPUMemoryInBytes() ?? 0;
     });
     return memUsed;
   };
@@ -1273,10 +1275,12 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       model.shaderCache.releaseGraphicsResources(publicAPI);
     }
     // Free cached graphics resources at the context level
-    model._graphicsResources.forEach(({ oglObject }) => {
-      oglObject.releaseGraphicsResources(publicAPI);
+    model._graphicsResources.forEach(({ users }, coreObject) => {
+      publicAPI.setGraphicsResourceForObject(coreObject, null, null);
+      if (users.size === 0) {
+        model._graphicsResources.delete(coreObject);
+      }
     });
-    model._graphicsResources.clear();
     if (model.textureUnitManager !== null) {
       model.textureUnitManager.freeAll();
     }

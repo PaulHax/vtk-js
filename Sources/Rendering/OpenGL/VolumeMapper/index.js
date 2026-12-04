@@ -1756,7 +1756,11 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
         !tex?.oglObject?.getHandle() || tex?.hash !== scalarsHash;
 
       const updatedExtents = volumeProperty.getUpdatedExtents();
-      const hasUpdatedExtents = !!updatedExtents.length;
+      if (updatedExtents.length) {
+        volumeProperty.setUpdatedExtents([]);
+      }
+      const hasUpdatedExtents =
+        !!updatedExtents.length && !!tex?.oglObject?.getHandle();
 
       if (reBuildTex && !hasUpdatedExtents) {
         const newScalarTexture = vtkOpenGLTexture.newInstance();
@@ -1775,21 +1779,12 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
           dataArray: scalars,
           preferSizeOverAccuracy: volumeProperty.getPreferSizeOverAccuracy(),
         });
-        model._openGLRenderWindow.setGraphicsResourceForObject(
-          scalars,
-          newScalarTexture,
-          scalarsHash
-        );
         model.scalarTextures[component] = newScalarTexture;
       } else {
         model.scalarTextures[component] = tex.oglObject;
       }
 
       if (hasUpdatedExtents) {
-        // If hasUpdatedExtents, then the texture is partially updated.
-        // clear the array to acknowledge the update.
-        volumeProperty.setUpdatedExtents([]);
-
         const dims = imageData.getDimensions();
         model.scalarTextures[component].create3DFilterableFromDataArray({
           width: dims[0],
@@ -1799,6 +1794,12 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
           updatedExtents,
         });
       }
+      // A patched texture also matches the current scalars for every user.
+      model._openGLRenderWindow.setGraphicsResourceForObject(
+        scalars,
+        model.scalarTextures[component],
+        scalarsHash
+      );
 
       replaceGraphicsResource(
         model._openGLRenderWindow,
