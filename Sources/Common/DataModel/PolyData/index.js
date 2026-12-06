@@ -72,11 +72,16 @@ function vtkPolyData(publicAPI, model) {
   };
 
   const superGetMTime = publicAPI.getMTime;
-  publicAPI.getMTime = () =>
-    POLYDATA_FIELDS.reduce(
-      (mTime, type) => Math.max(mTime, model[type]?.getMTime() ?? mTime),
-      superGetMTime()
-    );
+  publicAPI.getMTime = () => {
+    let mtime = superGetMTime();
+    for (let i = 0; i < POLYDATA_FIELDS.length; i++) {
+      const fieldMTime = model[POLYDATA_FIELDS[i]]?.getMTime() ?? mtime;
+      if (fieldMTime > mtime) {
+        mtime = fieldMTime;
+      }
+    }
+    return mtime;
+  };
 
   const superInitialize = publicAPI.initialize;
   publicAPI.initialize = () => {

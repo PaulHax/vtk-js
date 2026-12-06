@@ -63,18 +63,23 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
       model.forceZValue = model.is2D;
-      const { parent, renderer, renderWindow, device } = getWebGPUContext(
-        publicAPI,
-        model.is2D ? 'vtkWebGPUActor2D' : 'vtkWebGPUActor'
-      );
-      model.WebGPUActor = parent;
+      // View nodes keep their parent for life, so the ancestors are found
+      // again only for a new parent.
+      if (model.contextParent !== model._parent) {
+        const { parent, renderer, renderWindow } = getWebGPUContext(
+          publicAPI,
+          model.is2D ? 'vtkWebGPUActor2D' : 'vtkWebGPUActor'
+        );
+        model.WebGPUActor = parent;
+        model.WebGPURenderer = renderer;
+        model.WebGPURenderWindow = renderWindow;
+        model.contextParent = model._parent;
+      }
       model.coordinateSystem =
         model.WebGPUActor.getRenderable().getCoordinateSystem();
       model.useRendererMatrix =
         model.coordinateSystem !== CoordinateSystem.DISPLAY;
-      model.WebGPURenderer = renderer;
-      model.WebGPURenderWindow = renderWindow;
-      model.device = device;
+      model.device = model.WebGPURenderWindow?.getDevice();
     }
   };
 
@@ -129,15 +134,20 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     const utime = model.UBO.getSendTime();
     // Recentering changes the matrices without touching the actor.
     const keyMats = model.WebGPUActor.getKeyMatrices(model.WebGPURenderer);
+    // The actor mtime includes its property and backface property, but an
+    // actor does not count as modified when it is given a property object
+    // that it had before.
+    const materialChanged =
+      !!selector ||
+      model.uboProperty !== ppty ||
+      model.uboBackfaceProperty !== backfaceProperty ||
+      publicAPI.getMTime() > utime ||
+      actor.getMTime() > utime ||
+      model.renderable.getMTime() > utime ||
+      clippingPlanesMTime > utime;
     if (
-      !selector &&
-      model.WebGPUActor.getKeyMatricesTime().getMTime() <= utime &&
-      publicAPI.getMTime() <= utime &&
-      actor.getMTime() <= utime &&
-      ppty.getMTime() <= utime &&
-      backfaceProperty.getMTime() <= utime &&
-      model.renderable.getMTime() <= utime &&
-      clippingPlanesMTime <= utime
+      !materialChanged &&
+      model.WebGPUActor.getKeyMatricesTime().getMTime() <= utime
     ) {
       return;
     }
@@ -153,258 +163,270 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       bufferShift[2],
     ]);
 
-    // Detect negative-determinant model matrix (odd reflections / negative scale)
-    const mcwc = actor.getMatrix();
-    const upper3x3 = mat3.fromMat4(mat3.create(), mcwc);
-    model.UBO.setValue(
-      'FlipFrontFacing',
-      mat3.determinant(upper3x3) < 0 ? 1.0 : 0.0
-    );
-
-    model.UBO.setValue(
-      'DebugChannel',
-      model.renderable?.getDebugChannel?.() ?? 0
-    );
-
-    // 2D or 3D
-    if (model.is2D) {
-      const displayLoc =
-        ppty.getDisplayLocation?.() ?? DisplayLocation.BACKGROUND;
+    // A recentering or a new actor transform alone changes only the
+    // matrices and the clipping planes.
+    if (materialChanged) {
+      model.uboProperty = ppty;
+      model.uboBackfaceProperty = backfaceProperty;
+      // Detect negative-determinant model matrix (odd reflections / negative scale)
+      const mcwc = actor.getMatrix();
+      const upper3x3 = mat3.fromMat4(mat3.create(), mcwc);
       model.UBO.setValue(
-        'ZValue',
-        displayLoc === DisplayLocation.FOREGROUND ? 1.0 : 0.0
-      );
-      const aColor = ppty.getColorByReference();
-      model.UBO.setValue('AmbientIntensity', 1.0);
-      model.UBO.setArray('AmbientColor', [...aColor, 1.0]);
-      model.UBO.setArray('DiffuseColor', [...aColor, 1.0]);
-      model.UBO.setValue('DiffuseIntensity', 0.0);
-      model.UBO.setArray('SpecularColor', [1.0, 1.0, 1.0, 1.0]);
-      model.UBO.setValue('SpecularIntensity', 0.0);
-      model.UBO.setValue('SpecularPower', 1.0);
-      model.UBO.setValue('Roughness', 1.0);
-      model.UBO.setValue('BaseIOR', 1.45);
-      model.UBO.setValue('Metallic', 0.0);
-      model.UBO.setValue('Emission', 1.0);
-      model.UBO.setValue('NormalStrength', 1.0);
-      model.UBO.setValue('AmbientIntensityBF', 1.0);
-      model.UBO.setArray('AmbientColorBF', [...aColor, 1.0]);
-      model.UBO.setValue('DiffuseIntensityBF', 0.0);
-      model.UBO.setArray('DiffuseColorBF', [...aColor, 1.0]);
-      model.UBO.setArray('SpecularColorBF', [1.0, 1.0, 1.0, 1.0]);
-      model.UBO.setValue('SpecularIntensityBF', 0.0);
-      model.UBO.setValue('RoughnessBF', 1.0);
-      model.UBO.setValue('BaseIORBF', 1.45);
-      model.UBO.setValue('MetallicBF', 0.0);
-      model.UBO.setValue('EmissionBF', 1.0);
-      model.UBO.setValue('NormalStrengthBF', 1.0);
-      model.UBO.setValue('OpacityBF', ppty.getOpacity());
-      // Default specular extension values (identity)
-      model.UBO.setValue('SpecularFactor', 1.0);
-      model.UBO.setArray('SpecularColorFactor', [1.0, 1.0, 1.0, 1.0]);
-    } else {
-      // Base Colors
-      model.UBO.setValue('AmbientIntensity', ppty.getAmbient());
-      model.UBO.setArray('AmbientColor', [
-        ...ppty.getAmbientColorByReference(),
-        1.0,
-      ]);
-      model.UBO.setValue('DiffuseIntensity', ppty.getDiffuse());
-      model.UBO.setArray('DiffuseColor', [
-        ...ppty.getDiffuseColorByReference(),
-        1.0,
-      ]);
-      // Roughness
-      model.UBO.setValue('Roughness', ppty.getRoughness());
-      model.UBO.setValue('BaseIOR', ppty.getBaseIOR());
-      // Metallic
-      model.UBO.setValue('Metallic', ppty.getMetallic());
-      // Normal
-      model.UBO.setValue('NormalStrength', ppty.getNormalStrength());
-      // Emission
-      model.UBO.setValue('Emission', ppty.getEmission());
-      // Specular
-      model.UBO.setValue('SpecularIntensity', ppty.getSpecular());
-      model.UBO.setValue('SpecularPower', ppty.getSpecularPower());
-      model.UBO.setArray('SpecularColor', [
-        ...ppty.getSpecularColorByReference(),
-        1.0,
-      ]);
-
-      // Anisotropy
-      model.UBO.setValue('Anisotropy', ppty.getAnisotropy?.() ?? 0);
-      model.UBO.setValue(
-        'AnisotropyRotation',
-        ppty.getAnisotropyRotation?.() ?? 0
+        'FlipFrontFacing',
+        mat3.determinant(upper3x3) < 0 ? 1.0 : 0.0
       );
 
-      // Clearcoat
-      model.UBO.setValue('CoatStrength', ppty.getCoatStrength?.() ?? 0);
-      model.UBO.setValue('CoatRoughness', ppty.getCoatRoughness?.() ?? 0);
-      model.UBO.setArray('CoatColor', [
-        ...(ppty.getCoatColorByReference?.() ?? [1, 1, 1]),
-        1.0,
-      ]);
-      model.UBO.setValue('CoatF0', ppty.getCoatF0?.() ?? 0.04);
       model.UBO.setValue(
-        'CoatNormalStrength',
-        ppty.getCoatNormalStrength?.() ?? 1
+        'DebugChannel',
+        model.renderable?.getDebugChannel?.() ?? 0
       );
 
-      // Displacement
-      model.UBO.setValue(
-        'DisplacementFactor',
-        ppty.getDisplacementFactor?.() ?? 1
-      );
+      // 2D or 3D
+      if (model.is2D) {
+        const displayLoc =
+          ppty.getDisplayLocation?.() ?? DisplayLocation.BACKGROUND;
+        model.UBO.setValue(
+          'ZValue',
+          displayLoc === DisplayLocation.FOREGROUND ? 1.0 : 0.0
+        );
+        const aColor = ppty.getColorByReference();
+        model.UBO.setValue('AmbientIntensity', 1.0);
+        model.UBO.setArray('AmbientColor', [...aColor, 1.0]);
+        model.UBO.setArray('DiffuseColor', [...aColor, 1.0]);
+        model.UBO.setValue('DiffuseIntensity', 0.0);
+        model.UBO.setArray('SpecularColor', [1.0, 1.0, 1.0, 1.0]);
+        model.UBO.setValue('SpecularIntensity', 0.0);
+        model.UBO.setValue('SpecularPower', 1.0);
+        model.UBO.setValue('Roughness', 1.0);
+        model.UBO.setValue('BaseIOR', 1.45);
+        model.UBO.setValue('Metallic', 0.0);
+        model.UBO.setValue('Emission', 1.0);
+        model.UBO.setValue('NormalStrength', 1.0);
+        model.UBO.setValue('AmbientIntensityBF', 1.0);
+        model.UBO.setArray('AmbientColorBF', [...aColor, 1.0]);
+        model.UBO.setValue('DiffuseIntensityBF', 0.0);
+        model.UBO.setArray('DiffuseColorBF', [...aColor, 1.0]);
+        model.UBO.setArray('SpecularColorBF', [1.0, 1.0, 1.0, 1.0]);
+        model.UBO.setValue('SpecularIntensityBF', 0.0);
+        model.UBO.setValue('RoughnessBF', 1.0);
+        model.UBO.setValue('BaseIORBF', 1.45);
+        model.UBO.setValue('MetallicBF', 0.0);
+        model.UBO.setValue('EmissionBF', 1.0);
+        model.UBO.setValue('NormalStrengthBF', 1.0);
+        model.UBO.setValue('OpacityBF', ppty.getOpacity());
+        // Default specular extension values (identity)
+        model.UBO.setValue('SpecularFactor', 1.0);
+        model.UBO.setArray('SpecularColorFactor', [1.0, 1.0, 1.0, 1.0]);
+      } else {
+        // Base Colors
+        model.UBO.setValue('AmbientIntensity', ppty.getAmbient());
+        model.UBO.setArray('AmbientColor', [
+          ...ppty.getAmbientColorByReference(),
+          1.0,
+        ]);
+        model.UBO.setValue('DiffuseIntensity', ppty.getDiffuse());
+        model.UBO.setArray('DiffuseColor', [
+          ...ppty.getDiffuseColorByReference(),
+          1.0,
+        ]);
+        // Roughness
+        model.UBO.setValue('Roughness', ppty.getRoughness());
+        model.UBO.setValue('BaseIOR', ppty.getBaseIOR());
+        // Metallic
+        model.UBO.setValue('Metallic', ppty.getMetallic());
+        // Normal
+        model.UBO.setValue('NormalStrength', ppty.getNormalStrength());
+        // Emission
+        model.UBO.setValue('Emission', ppty.getEmission());
+        // Specular
+        model.UBO.setValue('SpecularIntensity', ppty.getSpecular());
+        model.UBO.setValue('SpecularPower', ppty.getSpecularPower());
+        model.UBO.setArray('SpecularColor', [
+          ...ppty.getSpecularColorByReference(),
+          1.0,
+        ]);
 
-      // Emissive strength
-      model.UBO.setValue('EmissiveStrength', ppty.getEmissiveStrength?.() ?? 1);
+        // Anisotropy
+        model.UBO.setValue('Anisotropy', ppty.getAnisotropy?.() ?? 0);
+        model.UBO.setValue(
+          'AnisotropyRotation',
+          ppty.getAnisotropyRotation?.() ?? 0
+        );
 
-      // Occlusion strength
-      model.UBO.setValue(
-        'OcclusionStrength',
-        ppty.getOcclusionStrength?.() ?? 1
-      );
+        // Clearcoat
+        model.UBO.setValue('CoatStrength', ppty.getCoatStrength?.() ?? 0);
+        model.UBO.setValue('CoatRoughness', ppty.getCoatRoughness?.() ?? 0);
+        model.UBO.setArray('CoatColor', [
+          ...(ppty.getCoatColorByReference?.() ?? [1, 1, 1]),
+          1.0,
+        ]);
+        model.UBO.setValue('CoatF0', ppty.getCoatF0?.() ?? 0.04);
+        model.UBO.setValue(
+          'CoatNormalStrength',
+          ppty.getCoatNormalStrength?.() ?? 1
+        );
 
-      // Transmission
-      model.UBO.setValue('Transmission', ppty.getTransmissionFactor?.() ?? 0);
+        // Displacement
+        model.UBO.setValue(
+          'DisplacementFactor',
+          ppty.getDisplacementFactor?.() ?? 1
+        );
 
-      // Alpha cutoff
-      model.UBO.setValue('AlphaCutoff', ppty.getAlphaCutoff?.() ?? 0);
+        // Emissive strength
+        model.UBO.setValue(
+          'EmissiveStrength',
+          ppty.getEmissiveStrength?.() ?? 1
+        );
 
-      // Volume
-      model.UBO.setValue('ThicknessFactor', ppty.getThicknessFactor?.() ?? 0);
-      // glTF KHR_materials_volume thickness is affected by node transforms.
-      // Approximate object-space scale in view/world by geometric mean of basis lengths.
-      const sx = Math.hypot(mcwc[0], mcwc[1], mcwc[2]);
-      const sy = Math.hypot(mcwc[4], mcwc[5], mcwc[6]);
-      const sz = Math.hypot(mcwc[8], mcwc[9], mcwc[10]);
-      const thicknessScale = Math.cbrt(Math.max(sx * sy * sz, 0));
-      model.UBO.setValue('ThicknessScale', thicknessScale);
-      const attDist = ppty.getAttenuationDistance?.() ?? Infinity;
-      model.UBO.setValue(
-        'AttenuationDistance',
-        Number.isFinite(attDist) ? attDist : 1e10
-      );
-      model.UBO.setArray('AttenuationColor', [
-        ...(ppty.getAttenuationColorByReference?.() ?? [1, 1, 1]),
-        1.0,
-      ]);
+        // Occlusion strength
+        model.UBO.setValue(
+          'OcclusionStrength',
+          ppty.getOcclusionStrength?.() ?? 1
+        );
 
-      // Iridescence
-      model.UBO.setValue(
-        'IridescenceFactor',
-        ppty.getIridescenceFactor?.() ?? 0
-      );
-      model.UBO.setValue('IridescenceIOR', ppty.getIridescenceIOR?.() ?? 1.3);
-      model.UBO.setValue(
-        'IridescenceThicknessMin',
-        ppty.getIridescenceThicknessMinimum?.() ?? 100
-      );
-      model.UBO.setValue(
-        'IridescenceThicknessMax',
-        ppty.getIridescenceThicknessMaximum?.() ?? 400
-      );
+        // Transmission
+        model.UBO.setValue('Transmission', ppty.getTransmissionFactor?.() ?? 0);
 
-      // Sheen
-      const sheenColor = ppty.getSheenColorFactor?.() ?? [0, 0, 0];
-      model.UBO.setArray('SheenColor', [...sheenColor, 1.0]);
-      model.UBO.setValue(
-        'SheenRoughness',
-        ppty.getSheenRoughnessFactor?.() ?? 0
-      );
-      // Diffuse Transmission
-      model.UBO.setValue(
-        'DiffuseTransmissionFactor',
-        ppty.getDiffuseTransmissionFactor?.() ?? 0
-      );
-      const dtColor = ppty.getDiffuseTransmissionColorFactor?.() ?? [1, 1, 1];
-      model.UBO.setArray('DiffuseTransmissionColor', [...dtColor, 1.0]);
-      // Dispersion
-      model.UBO.setValue('Dispersion', ppty.getDispersion?.() ?? 0);
-      // KHR_materials_specular
-      model.UBO.setValue('SpecularFactor', ppty.getSpecularFactor?.() ?? 1.0);
-      const specColorFactor = ppty.getSpecularColorFactor?.() ?? [1, 1, 1];
-      model.UBO.setArray('SpecularColorFactor', [...specColorFactor, 1.0]);
+        // Alpha cutoff
+        model.UBO.setValue('AlphaCutoff', ppty.getAlphaCutoff?.() ?? 0);
 
-      // UV transform uniforms (for KHR_texture_transform animation support)
-      const uvTransforms = ppty.getTextureTransforms?.() || {};
-      for (let i = 0; i < model.uvTransformKeys.length; i++) {
-        const key = model.uvTransformKeys[i];
-        const t = uvTransforms[key];
-        if (t && (t.rotation != null || t.scale || t.offset)) {
-          const r = t.rotation || 0;
-          const cosR = Math.cos(r);
-          const sinR = Math.sin(r);
-          const sx = t.scale?.[0] ?? 1;
-          const sy = t.scale?.[1] ?? 1;
-          const ox = t.offset?.[0] ?? 0;
-          const oy = t.offset?.[1] ?? 0;
-          model.UBO.setArray(`UVT_${key}_RS`, [
-            cosR * sx,
-            sinR * sx,
-            -(sinR * sy),
-            cosR * sy,
-          ]);
-          model.UBO.setArray(`UVT_${key}_Off`, [ox, oy, 0, 0]);
-        } else {
-          // Identity transform
-          model.UBO.setArray(`UVT_${key}_RS`, [1, 0, 0, 1]);
-          model.UBO.setArray(`UVT_${key}_Off`, [0, 0, 0, 0]);
+        // Volume
+        model.UBO.setValue('ThicknessFactor', ppty.getThicknessFactor?.() ?? 0);
+        // glTF KHR_materials_volume thickness is affected by node transforms.
+        // Approximate object-space scale in view/world by geometric mean of basis lengths.
+        const sx = Math.hypot(mcwc[0], mcwc[1], mcwc[2]);
+        const sy = Math.hypot(mcwc[4], mcwc[5], mcwc[6]);
+        const sz = Math.hypot(mcwc[8], mcwc[9], mcwc[10]);
+        const thicknessScale = Math.cbrt(Math.max(sx * sy * sz, 0));
+        model.UBO.setValue('ThicknessScale', thicknessScale);
+        const attDist = ppty.getAttenuationDistance?.() ?? Infinity;
+        model.UBO.setValue(
+          'AttenuationDistance',
+          Number.isFinite(attDist) ? attDist : 1e10
+        );
+        model.UBO.setArray('AttenuationColor', [
+          ...(ppty.getAttenuationColorByReference?.() ?? [1, 1, 1]),
+          1.0,
+        ]);
+
+        // Iridescence
+        model.UBO.setValue(
+          'IridescenceFactor',
+          ppty.getIridescenceFactor?.() ?? 0
+        );
+        model.UBO.setValue('IridescenceIOR', ppty.getIridescenceIOR?.() ?? 1.3);
+        model.UBO.setValue(
+          'IridescenceThicknessMin',
+          ppty.getIridescenceThicknessMinimum?.() ?? 100
+        );
+        model.UBO.setValue(
+          'IridescenceThicknessMax',
+          ppty.getIridescenceThicknessMaximum?.() ?? 400
+        );
+
+        // Sheen
+        const sheenColor = ppty.getSheenColorFactor?.() ?? [0, 0, 0];
+        model.UBO.setArray('SheenColor', [...sheenColor, 1.0]);
+        model.UBO.setValue(
+          'SheenRoughness',
+          ppty.getSheenRoughnessFactor?.() ?? 0
+        );
+        // Diffuse Transmission
+        model.UBO.setValue(
+          'DiffuseTransmissionFactor',
+          ppty.getDiffuseTransmissionFactor?.() ?? 0
+        );
+        const dtColor = ppty.getDiffuseTransmissionColorFactor?.() ?? [1, 1, 1];
+        model.UBO.setArray('DiffuseTransmissionColor', [...dtColor, 1.0]);
+        // Dispersion
+        model.UBO.setValue('Dispersion', ppty.getDispersion?.() ?? 0);
+        // KHR_materials_specular
+        model.UBO.setValue('SpecularFactor', ppty.getSpecularFactor?.() ?? 1.0);
+        const specColorFactor = ppty.getSpecularColorFactor?.() ?? [1, 1, 1];
+        model.UBO.setArray('SpecularColorFactor', [...specColorFactor, 1.0]);
+
+        // UV transform uniforms (for KHR_texture_transform animation support)
+        const uvTransforms = ppty.getTextureTransforms?.() || {};
+        for (let i = 0; i < model.uvTransformKeys.length; i++) {
+          const key = model.uvTransformKeys[i];
+          const t = uvTransforms[key];
+          if (t && (t.rotation != null || t.scale || t.offset)) {
+            const r = t.rotation || 0;
+            const cosR = Math.cos(r);
+            const sinR = Math.sin(r);
+            const sx = t.scale?.[0] ?? 1;
+            const sy = t.scale?.[1] ?? 1;
+            const ox = t.offset?.[0] ?? 0;
+            const oy = t.offset?.[1] ?? 0;
+            model.UBO.setArray(`UVT_${key}_RS`, [
+              cosR * sx,
+              sinR * sx,
+              -(sinR * sy),
+              cosR * sy,
+            ]);
+            model.UBO.setArray(`UVT_${key}_Off`, [ox, oy, 0, 0]);
+          } else {
+            // Identity transform
+            model.UBO.setArray(`UVT_${key}_RS`, [1, 0, 0, 1]);
+            model.UBO.setArray(`UVT_${key}_Off`, [0, 0, 0, 0]);
+          }
         }
+
+        model.UBO.setValue('AmbientIntensityBF', backfaceProperty.getAmbient());
+        model.UBO.setArray('AmbientColorBF', [
+          ...backfaceProperty.getAmbientColorByReference(),
+          1.0,
+        ]);
+        model.UBO.setValue('DiffuseIntensityBF', backfaceProperty.getDiffuse());
+        model.UBO.setArray('DiffuseColorBF', [
+          ...backfaceProperty.getDiffuseColorByReference(),
+          1.0,
+        ]);
+        model.UBO.setValue('RoughnessBF', backfaceProperty.getRoughness());
+        model.UBO.setValue('BaseIORBF', backfaceProperty.getBaseIOR());
+        model.UBO.setValue('MetallicBF', backfaceProperty.getMetallic());
+        model.UBO.setValue('EmissionBF', backfaceProperty.getEmission());
+        model.UBO.setValue(
+          'NormalStrengthBF',
+          backfaceProperty.getNormalStrength()
+        );
+        model.UBO.setValue(
+          'SpecularIntensityBF',
+          backfaceProperty.getSpecular()
+        );
+        model.UBO.setArray('SpecularColorBF', [
+          ...backfaceProperty.getSpecularColorByReference(),
+          1.0,
+        ]);
+        model.UBO.setValue('OpacityBF', backfaceProperty.getOpacity());
       }
 
-      model.UBO.setValue('AmbientIntensityBF', backfaceProperty.getAmbient());
-      model.UBO.setArray('AmbientColorBF', [
-        ...backfaceProperty.getAmbientColorByReference(),
-        1.0,
-      ]);
-      model.UBO.setValue('DiffuseIntensityBF', backfaceProperty.getDiffuse());
-      model.UBO.setArray('DiffuseColorBF', [
-        ...backfaceProperty.getDiffuseColorByReference(),
-        1.0,
-      ]);
-      model.UBO.setValue('RoughnessBF', backfaceProperty.getRoughness());
-      model.UBO.setValue('BaseIORBF', backfaceProperty.getBaseIOR());
-      model.UBO.setValue('MetallicBF', backfaceProperty.getMetallic());
-      model.UBO.setValue('EmissionBF', backfaceProperty.getEmission());
+      // Edge and Misc
+      const edgeColor = ppty.getEdgeColorByReference?.();
+      if (edgeColor) model.UBO.setArray('EdgeColor', [...edgeColor, 1.0]);
+      model.UBO.setValue('LineWidth', ppty.getLineWidth());
+      const edgeLikeRepresentation =
+        model.primitiveType === PrimitiveTypes.TriangleEdges ||
+        model.primitiveType === PrimitiveTypes.TriangleStripEdges ||
+        ppty.getRepresentation() === Representation.WIREFRAME;
       model.UBO.setValue(
-        'NormalStrengthBF',
-        backfaceProperty.getNormalStrength()
+        'Opacity',
+        edgeLikeRepresentation ? ppty.getEdgeOpacity() : ppty.getOpacity()
       );
-      model.UBO.setValue('SpecularIntensityBF', backfaceProperty.getSpecular());
-      model.UBO.setArray('SpecularColorBF', [
-        ...backfaceProperty.getSpecularColorByReference(),
-        1.0,
-      ]);
-      model.UBO.setValue('OpacityBF', backfaceProperty.getOpacity());
+      // In a selection pass, the selector gives the prop its selection id.
+      const runtimePropID = model.WebGPUActor.getPropID();
+      let propID = runtimePropID;
+      if (selector?.getPropIDForSelection) {
+        propID = selector.getPropIDForSelection(runtimePropID, actor) + 1;
+      }
+      model.UBO.setValue('PropID', propID);
+      const cp = publicAPI.getCoincidentParameters();
+      model.UBO.setValue('CoincidentFactor', cp.factor);
+      model.UBO.setValue('CoincidentOffset', cp.offset);
+      model.UBO.setValue('CellScalarOffset', model.cellOffset);
+      model.UBO.setValue('NumClipPlanes', 0);
+      model.UBO.setValue('CellOffset', model.cellOffset);
     }
-
-    // Edge and Misc
-    const edgeColor = ppty.getEdgeColorByReference?.();
-    if (edgeColor) model.UBO.setArray('EdgeColor', [...edgeColor, 1.0]);
-    model.UBO.setValue('LineWidth', ppty.getLineWidth());
-    const edgeLikeRepresentation =
-      model.primitiveType === PrimitiveTypes.TriangleEdges ||
-      model.primitiveType === PrimitiveTypes.TriangleStripEdges ||
-      ppty.getRepresentation() === Representation.WIREFRAME;
-    model.UBO.setValue(
-      'Opacity',
-      edgeLikeRepresentation ? ppty.getEdgeOpacity() : ppty.getOpacity()
-    );
-    // In a selection pass, the selector gives the prop its selection id.
-    const runtimePropID = model.WebGPUActor.getPropID();
-    let propID = runtimePropID;
-    if (selector?.getPropIDForSelection) {
-      propID = selector.getPropIDForSelection(runtimePropID, actor) + 1;
-    }
-    model.UBO.setValue('PropID', propID);
-    const cp = publicAPI.getCoincidentParameters();
-    model.UBO.setValue('CoincidentFactor', cp.factor);
-    model.UBO.setValue('CoincidentOffset', cp.offset);
-    model.UBO.setValue('CellScalarOffset', model.cellOffset);
-    model.UBO.setValue('NumClipPlanes', 0);
-    model.UBO.setValue('CellOffset', model.cellOffset);
 
     if (!model.is2D && model.useRendererMatrix) {
       const center = model.WebGPURenderer.getStabilizedCenterByReference();
@@ -932,6 +954,70 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     model.pipelineHash = pipelineHash;
   };
 
+  // The deep modified time of the input. A poly data mapper that owns this
+  // mapper reads it once per frame for all its cell array mappers.
+  function getInputMTime() {
+    const owner = model._parent;
+    return owner?.getDataSetMTime
+      ? owner.getDataSetMTime(model.currentInput)
+      : model.currentInput?.getMTime();
+  }
+
+  // Everything that the pipeline hash is computed from, for the current
+  // render encoder. Subclasses compute their hash from the same inputs.
+  function readPipelineInputs(inputs) {
+    const renderer = model.WebGPURenderer;
+    const selector = renderer?.getSelector?.();
+    inputs.length = 0;
+    inputs.push(
+      model.device,
+      model.renderEncoder.getPipelineHash(),
+      model.depthOnlyPass,
+      model.selectionPass,
+      model.useRendererMatrix,
+      model.forceZValue,
+      model.buffersVersion,
+      model.inputMTime,
+      model.renderable.getMTime(),
+      model.WebGPUActor?.getRenderable?.()?.getMTime(),
+      model.WebGPUActor?.getRenderable?.()?.getProperty?.(),
+      model.SSBO,
+      model._hasSkinning,
+      model._skinJointCount,
+      renderer?.getOpaqueColorTextureView?.(),
+      selector,
+      selector?.getFieldAssociation()
+    );
+    return inputs;
+  }
+
+  // A mapper draws with one encoder per pass, so the pipeline of each
+  // encoder is kept until its inputs change.
+  const superUpdatePipeline = publicAPI.updatePipeline;
+  publicAPI.updatePipeline = () => {
+    const inputs = readPipelineInputs(model.nextInputs);
+    const cached = model.pipelines.get(model.renderEncoder);
+    if (cached && sameValues(cached.inputs, inputs)) {
+      model.pipelineHash = cached.pipelineHash;
+      model.pipeline = cached.pipeline;
+      return;
+    }
+    superUpdatePipeline();
+    model.pipelines.set(model.renderEncoder, {
+      inputs: inputs.slice(),
+      pipelineHash: model.pipelineHash,
+      pipeline: model.pipeline,
+    });
+  };
+
+  const superReleaseGraphicsResources = publicAPI.releaseGraphicsResources;
+  publicAPI.releaseGraphicsResources = () => {
+    model.bufferInputs = null;
+    model.drawRecord = null;
+    model.pipelines = new WeakMap();
+    superReleaseGraphicsResources();
+  };
+
   // The IO structs are always replaced last, after all other replacements
   // (also those of subclasses) used vtkCellId() and input.colorTCoordVS.
   const superReplaceShaderIOStructs = publicAPI.replaceShaderIOStructs;
@@ -947,28 +1033,255 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     ...model.activeCellStorage,
   ];
 
-  publicAPI.updateBuffers = () => {
-    // handle textures if not edges
+  // Everything that the textures, the vertex input and the cell storage are
+  // derived from. When none of it changed since they were built, they are
+  // reused as they are.
+  // The mapper mtime includes its lookup table.
+  function readBufferInputs(inputs) {
+    const actor = model.WebGPUActor.getRenderable();
+    const mapper = model.renderable;
+    const renderer = model.WebGPURenderer;
+    const shift = model.WebGPUActor.getBufferShift(renderer);
+    const selector = renderer.getSelector?.();
+    const opaqueView = renderer.getOpaqueColorTextureView?.();
+    inputs.length = 0;
+    inputs.push(
+      model.device,
+      model.currentInput,
+      model.inputMTime,
+      model.cellArray,
+      model.primitiveType,
+      model.cellOffset,
+      mapper,
+      mapper.getMTime(),
+      mapper.getColorMapColors?.(),
+      mapper.getColorCoordinates?.(),
+      mapper.getColorTextureMap?.(),
+      actor,
+      actor.getMTime(),
+      actor.getProperty(),
+      renderer.getRenderable().getEnvironmentTexture?.(),
+      selector,
+      selector?.getFieldAssociation(),
+      opaqueView,
+      opaqueView?.getTexture(),
+      shift[0],
+      shift[1],
+      shift[2]
+    );
+    for (let i = 0; i < model.sourceTextures.length; i++) {
+      inputs.push(model.sourceTextures[i], model.sourceTextures[i].getMTime());
+    }
+    return inputs;
+  }
+
+  // Everything prepareToDraw reads for one encoder, including the state it
+  // shares between encoders (buffers version, UBO send time), so that a
+  // preparation for another encoder in between does not go unnoticed.
+  function readDrawInputs(inputs, renderEncoder) {
+    readBufferInputs(inputs);
+    const actor = model.WebGPUActor.getRenderable();
+    inputs.push(
+      renderEncoder,
+      renderEncoder.getPipelineHash(),
+      model.depthOnlyPass,
+      model.selectionPass,
+      model.useRendererMatrix,
+      model.forceZValue,
+      actor.getBackfaceProperty?.(),
+      publicAPI.getMTime(),
+      model.renderable.getClippingPlanesMTime(),
+      model.WebGPURenderer.getStabilizedTime(),
+      model.WebGPURenderer,
+      model.SSBO,
+      model.additionalBindables,
+      model.buffersVersion,
+      model.UBO.getSendTime()
+    );
+    return inputs;
+  }
+
+  // Selection, skinning and textures still loading update every frame.
+  // Subclasses prepare from inputs of their own.
+  function canReuseDraw() {
+    return (
+      model.classHierarchy[model.classHierarchy.length - 1] ===
+        'vtkWebGPUCellArrayMapper' &&
+      !model.texturesPending &&
+      !model.WebGPURenderer.getSelector?.() &&
+      !getSkinningData(model.WebGPUActor.getRenderable())
+    );
+  }
+
+  // When nothing prepareToDraw reads changed since the last preparation for
+  // this encoder, the buffers, uniforms, bindings and pipeline are reused.
+  const superPrepareToDraw = publicAPI.prepareToDraw;
+  publicAPI.prepareToDraw = (renderEncoder) => {
+    model.inputMTime = getInputMTime();
+    const cached = model.pipelines.get(renderEncoder);
+    const reusable = canReuseDraw();
     if (
-      model.primitiveType !== PrimitiveTypes.TriangleEdges &&
-      model.primitiveType !== PrimitiveTypes.TriangleStripEdges
+      reusable &&
+      cached?.drawInputs &&
+      sameValues(
+        cached.drawInputs,
+        readDrawInputs(model.nextInputs, renderEncoder)
+      )
     ) {
-      publicAPI.updateTextures();
+      model.renderEncoder = renderEncoder;
+      model.pipelineHash = cached.pipelineHash;
+      model.pipeline = cached.pipeline;
+      return;
+    }
+    model.drawRecord = null;
+    superPrepareToDraw(renderEncoder);
+    const entry = model.pipelines.get(renderEncoder);
+    if (entry) {
+      entry.drawInputs =
+        reusable && canReuseDraw() ? readDrawInputs([], renderEncoder) : null;
+    }
+    model.drawRecordAllowed = !!entry?.drawInputs;
+  };
+
+  // The bind group, buffers and counts of the last draw, kept while
+  // prepareToDraw reuses everything. Bindables can be reallocated by their
+  // owners outside of prepareToDraw (a resized texture, a storage buffer
+  // sent with a new size), which gives them a new bind group time.
+  function recordDraw(renderEncoder) {
+    const pipeline = renderEncoder.getBoundPipeline();
+    const bindGroupIndex = pipeline.getBindGroupLayoutIndex(
+      model.bindGroup.getLabel()
+    );
+    if (bindGroupIndex < 0) {
+      return null;
+    }
+    const record = {
+      pipeline,
+      bindGroupIndex,
+      bindGroup: model.bindGroup.getBindGroup(pipeline.getDevice()),
+      bindGroupTime: model.bindGroup.getBindGroupTime().getMTime(),
+      bindables: publicAPI.getBindables(),
+      vertexBuffers: [],
+      indexBuffer: null,
+      indexFormat: null,
+      indexCount: model.vertexInput.getIndexBuffer()?.getIndexCount(),
+      numberOfVertices: model.numberOfVertices,
+      numberOfInstances: model.numberOfInstances,
+    };
+    pipeline.bindVertexInput(
+      {
+        setVertexBuffer: (slot, buffer) => {
+          record.vertexBuffers[slot] = buffer;
+        },
+        setIndexBuffer: (buffer, format) => {
+          record.indexBuffer = buffer;
+          record.indexFormat = format;
+        },
+      },
+      model.vertexInput
+    );
+    return record;
+  }
+
+  function isRecordCurrent(record, renderEncoder) {
+    if (
+      record.pipeline !== renderEncoder.getBoundPipeline() ||
+      model.bindGroup.getBindGroupTime().getMTime() !== record.bindGroupTime ||
+      model.bindGroup.getMTime() > record.bindGroupTime
+    ) {
+      return false;
+    }
+    const bindables = record.bindables;
+    for (let i = 0; i < bindables.length; i++) {
+      if (bindables[i].getBindGroupTime().getMTime() > record.bindGroupTime) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  const superDraw = publicAPI.draw;
+  publicAPI.draw = (renderEncoder) => {
+    const record = model.drawRecord;
+    if (!record || !isRecordCurrent(record, renderEncoder)) {
+      superDraw(renderEncoder);
+      model.drawRecord =
+        model.drawRecordAllowed &&
+        model.numberOfVertices > 0 &&
+        model.numberOfInstances > 0
+          ? recordDraw(renderEncoder)
+          : null;
+      return;
+    }
+    renderEncoder.setBindGroup(record.bindGroupIndex, record.bindGroup);
+    model.WebGPURenderer?.bindUBO(renderEncoder);
+    const vertexBuffers = record.vertexBuffers;
+    for (let i = 0; i < vertexBuffers.length; i++) {
+      renderEncoder.setVertexBuffer(i, vertexBuffers[i]);
+    }
+    if (record.indexBuffer) {
+      renderEncoder.setIndexBuffer(record.indexBuffer, record.indexFormat);
+      renderEncoder.drawIndexed(
+        record.indexCount,
+        record.numberOfInstances,
+        0,
+        0,
+        0
+      );
+    } else {
+      renderEncoder.draw(
+        record.numberOfVertices,
+        record.numberOfInstances,
+        0,
+        0
+      );
+    }
+  };
+
+  function sameValues(a, b) {
+    if (!a || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  publicAPI.updateBuffers = () => {
+    if (
+      model.texturesPending ||
+      !sameValues(model.bufferInputs, readBufferInputs(model.nextInputs))
+    ) {
+      // handle textures if not edges
+      if (
+        model.primitiveType !== PrimitiveTypes.TriangleEdges &&
+        model.primitiveType !== PrimitiveTypes.TriangleStripEdges
+      ) {
+        publicAPI.updateTextures();
+      }
+
+      const rep = model.WebGPUActor.getRenderable()
+        .getProperty()
+        .getRepresentation();
+
+      // handle per primitive type
+      model.usage = publicAPI.getUsage(rep, model.primitiveType);
+      publicAPI.buildVertexInput();
+      publicAPI.updateCellScalarSSBO();
+
+      const vbo = model.vertexInput.getBuffer('vertexBC');
+      publicAPI.setNumberOfVertices(
+        vbo.getSizeInBytes() / vbo.getStrideInBytes()
+      );
+      publicAPI.setTopology(publicAPI.getTopologyFromUsage(model.usage));
+      model.bufferInputs = readBufferInputs(model.bufferInputs ?? []);
+      model.buffersVersion++;
     }
 
     const actor = model.WebGPUActor.getRenderable();
-    const rep = actor.getProperty().getRepresentation();
-
-    // handle per primitive type
-    model.usage = publicAPI.getUsage(rep, model.primitiveType);
-    publicAPI.buildVertexInput();
-    publicAPI.updateCellScalarSSBO();
-
-    const vbo = model.vertexInput.getBuffer('vertexBC');
-    publicAPI.setNumberOfVertices(
-      vbo.getSizeInBytes() / vbo.getStrideInBytes()
-    );
-    publicAPI.setTopology(publicAPI.getTopologyFromUsage(model.usage));
     publicAPI.updateUBO();
     publicAPI.updateSkinSSBO();
     // The skin or cell color SSBO of this mapper. An SSBO that an other
@@ -1147,6 +1460,23 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.cellTCoordComponents = 0;
 
   model.textures = [];
+  model.sourceTextures = [];
+  model.texturesPending = false;
+  model.bufferInputs = null;
+  // the parent node the WebGPU actor, renderer and render window were found from
+  model.contextParent = null;
+  // scratch list for reading the buffer or pipeline inputs of a frame
+  model.nextInputs = [];
+  model.inputMTime = undefined;
+  // the properties the material values of the UBO come from
+  model.uboProperty = null;
+  model.uboBackfaceProperty = null;
+  model.buffersVersion = 0;
+  // the last draw, repeated while prepareToDraw reuses everything
+  model.drawRecord = null;
+  model.drawRecordAllowed = false;
+  // render encoder -> { inputs, pipelineHash, pipeline }
+  model.pipelines = new WeakMap();
   model.clipPlanes = Array.from({ length: MAX_CLIPPING_PLANES }, () => [
     0.0, 0.0, 0.0, 0.0,
   ]);

@@ -22,17 +22,49 @@ function vtkWebGPUActor(publicAPI, model) {
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
-      const { renderer, renderWindow } = getWebGPUContext(publicAPI);
-      model.WebGPURenderer = renderer;
-      model.WebGPURenderWindow = renderWindow;
+      // View nodes keep their parent for life.
+      if (model.contextParent !== model._parent) {
+        const { renderer, renderWindow } = getWebGPUContext(publicAPI);
+        model.WebGPURenderer = renderer;
+        model.WebGPURenderWindow = renderWindow;
+        model.contextParent = model._parent;
+      }
       if (model.propID === undefined) {
         model.propID = model.WebGPURenderWindow.getUniquePropID();
       }
-      publicAPI.prepareNodes();
-      publicAPI.addMissingNode(model.renderable.getMapper());
-      publicAPI.removeUnusedNodes();
+      // The only child is the node of the mapper.
+      const mapper = model.renderable.getMapper();
+      if (
+        model.children.length !== 1 ||
+        model.children[0].getRenderable() !== mapper
+      ) {
+        publicAPI.prepareNodes();
+        publicAPI.addMissingNode(mapper);
+        publicAPI.removeUnusedNodes();
+      }
+    } else if (model.renderable.getNestedVisibility()) {
+      // After the mapper node built, so the input is up to date.
       updateBufferShift();
     }
+  };
+
+  // A hidden actor draws nothing, so its mapper nodes skip the passes that
+  // prepare drawing. They build again in the first frame the actor is shown.
+  function traverseMapperIfVisible(renderPass) {
+    publicAPI.apply(renderPass, true);
+    if (model.children[0] && model.renderable.getNestedVisibility()) {
+      model.children[0].traverse(renderPass);
+    }
+    publicAPI.apply(renderPass, false);
+  }
+
+  publicAPI.traverseBuildPass = traverseMapperIfVisible;
+  publicAPI.traverseCameraPass = traverseMapperIfVisible;
+
+  // Only the actor itself answers the query pass.
+  publicAPI.traverseQueryPass = (renderPass) => {
+    publicAPI.apply(renderPass, true);
+    publicAPI.apply(renderPass, false);
   };
 
   // render both opaque and translucent actors
@@ -114,17 +146,37 @@ function vtkWebGPUActor(publicAPI, model) {
     }
   };
 
-  publicAPI.getBufferShift = (wgpuRen) => {
-    publicAPI.getKeyMatrices(wgpuRen);
-    return model.bufferShift;
-  };
+  // The shift changes only in the build pass, never in getKeyMatrices.
+  publicAPI.getBufferShift = () => model.bufferShift;
 
   // Buffers store model coordinates relative to the center of the mapper's
   // bounds, updated once per frame. The shift depends only on the geometry,
   // so moving the camera or the actor never repacks vertices; the matrices
   // carry those changes.
   function updateBufferShift() {
-    const center = model.renderable.getMapper()?.getCenter?.() ?? [0, 0, 0];
+    // The center comes from the bounds, which change only with the mapper or
+    // its input.
+    const mapper = model.renderable.getMapper();
+    const input = mapper?.getInputData?.();
+    const boundsInputs = model.boundsInputs;
+    const mapperTime = mapper?.getMTime();
+    const mapperNode = model.children[0];
+    const inputTime = mapperNode?.getDataSetMTime
+      ? mapperNode.getDataSetMTime(input)
+      : input?.getMTime?.();
+    if (
+      boundsInputs[0] === mapper &&
+      boundsInputs[1] === mapperTime &&
+      boundsInputs[2] === input &&
+      boundsInputs[3] === inputTime
+    ) {
+      return;
+    }
+    boundsInputs[0] = mapper;
+    boundsInputs[1] = mapperTime;
+    boundsInputs[2] = input;
+    boundsInputs[3] = inputTime;
+    const center = mapper?.getCenter?.() ?? [0, 0, 0];
     for (let axis = 0; axis < 3; axis++) {
       if (model.bufferShift[axis] !== -center[axis]) {
         model.bufferShift[axis] = -center[axis];
@@ -221,6 +273,10 @@ export function extend(publicAPI, model, initialValues = {}) {
   macro.get(publicAPI, model, ['propID', 'keyMatricesTime']);
 
   model.bufferShift = [0, 0, 0, 0];
+  // mapper, mapper mtime, input, input mtime of the current buffer shift
+  model.boundsInputs = [];
+  // the parent node the WebGPU renderer and render window were found from
+  model.contextParent = null;
 
   // Object methods
   vtkWebGPUActor(publicAPI, model);

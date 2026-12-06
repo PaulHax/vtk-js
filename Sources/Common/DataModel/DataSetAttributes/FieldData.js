@@ -240,11 +240,16 @@ function vtkFieldData(publicAPI, model) {
   // TODO: publicAPI.squeeze = () => model.arrays.forEach(entry => entry.data.squeeze());
   publicAPI.reset = () => model.arrays.forEach((entry) => entry.data.reset());
   // TODO: getActualMemorySize
-  publicAPI.getMTime = () =>
-    model.arrays.reduce(
-      (a, b) => (b.data.getMTime() > a ? b.data.getMTime() : a),
-      model.mtime
-    );
+  publicAPI.getMTime = () => {
+    let mtime = model.mtime;
+    for (let i = 0; i < model.arrays.length; i++) {
+      const arrayMTime = model.arrays[i].data.getMTime();
+      if (arrayMTime > mtime) {
+        mtime = arrayMTime;
+      }
+    }
+    return mtime;
+  };
   // TODO: publicAPI.getField = (ids, other) => { copy ids from other into this model's arrays }
   // TODO: publicAPI.getArrayContainingComponent = (component) => ...
   publicAPI.getNumberOfComponents = () =>

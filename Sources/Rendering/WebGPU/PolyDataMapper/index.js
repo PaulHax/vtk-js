@@ -22,24 +22,98 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
-      model.WebGPUActor = publicAPI.getFirstAncestorOfType('vtkWebGPUActor');
+      // View nodes keep their parent for life.
+      if (model.actorParent !== model._parent) {
+        model.WebGPUActor = publicAPI.getFirstAncestorOfType('vtkWebGPUActor');
+        model.actorParent = model._parent;
+      }
       if (!model.renderable.getStatic()) {
         model.renderable.update();
       }
 
       const poly = model.renderable.getInputData();
+      model.input = poly;
+      model.inputMTime = poly?.getMTime();
 
-      model.renderable.mapScalars(poly, 1.0);
+      // The mapped colors depend only on the mapper, its lookup table and
+      // the input.
+      const mapperMTime = model.renderable.getMTime();
+      const colorInputs = model.colorInputs;
+      if (
+        colorInputs[0] !== poly ||
+        colorInputs[1] !== model.inputMTime ||
+        colorInputs[2] !== mapperMTime
+      ) {
+        model.renderable.mapScalars(poly, 1.0);
+        colorInputs[0] = poly;
+        colorInputs[1] = model.inputMTime;
+        colorInputs[2] = model.renderable.getMTime();
+      }
 
       publicAPI.updateCellArrayMappers(poly);
     }
   };
+
+  // The cell array mappers are leaves with the default traversal, which
+  // calls their handler of the pass before and after their (no) children,
+  // so the handler is called here directly.
+  publicAPI.traverse = (renderPass) => {
+    const traverseOperation = renderPass.getTraverseOperation();
+    const customTraverse = publicAPI[traverseOperation];
+    if (customTraverse) {
+      customTraverse(renderPass);
+      return;
+    }
+    const operation = renderPass.getOperation();
+    const handler = publicAPI[operation];
+    handler?.(true, renderPass);
+    for (let i = 0; i < model.children.length; i++) {
+      const child = model.children[i];
+      const childTraverse = child[traverseOperation];
+      if (childTraverse) {
+        childTraverse(renderPass);
+      } else {
+        const childHandler = child[operation];
+        if (childHandler) {
+          childHandler(true, renderPass);
+          childHandler(false, renderPass);
+        }
+      }
+    }
+    handler?.(false, renderPass);
+  };
+
+  // The modified time of a data set, read once per frame for the input in
+  // the build pass. The passes that follow the build pass in the same
+  // render use it, as nothing modifies the input between them.
+  publicAPI.getDataSetMTime = (dataSet) =>
+    dataSet === model.input ? model.inputMTime : dataSet?.getMTime();
 
   publicAPI.updateCellArrayMappers = (poly) => {
     if (!poly) {
       vtkErrorMacro('No input!');
       return;
     }
+
+    // The cell array mappers depend on the cell arrays of the input and on
+    // the edge visibility only.
+    const edgeVisibility = model.WebGPUActor.getRenderable()
+      .getProperty()
+      .getEdgeVisibility();
+    const cellInputs = model.cellInputs;
+    const polyMTime = publicAPI.getDataSetMTime(poly);
+    if (
+      cellInputs[0] === poly &&
+      cellInputs[1] === polyMTime &&
+      cellInputs[2] === edgeVisibility &&
+      cellInputs[3] === model.renderable
+    ) {
+      return;
+    }
+    cellInputs[0] = poly;
+    cellInputs[1] = polyMTime;
+    cellInputs[2] = edgeVisibility;
+    cellInputs[3] = model.renderable;
 
     const prims = [
       poly.getVerts(),
@@ -139,6 +213,14 @@ export function extend(publicAPI, model, initialValues = {}) {
   vtkViewNode.extend(publicAPI, model, initialValues);
 
   model.primitives = [];
+  // input, input mtime, edge visibility, renderable of the cell mappers
+  model.cellInputs = [];
+  // input, input mtime, mapper mtime of the mapped colors
+  model.colorInputs = [];
+  model.input = null;
+  model.inputMTime = undefined;
+  // the parent node the WebGPU actor was found from
+  model.actorParent = null;
 
   // Object methods
   vtkWebGPUPolyDataMapper(publicAPI, model);

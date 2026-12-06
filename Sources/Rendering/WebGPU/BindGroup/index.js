@@ -43,8 +43,12 @@ function vtkWebGPUBindGroup(publicAPI, model) {
   publicAPI.getBindGroup = (device) => {
     const deviceChanged = model.bindGroupDevice !== device;
 
-    for (let i = 0; i < model.bindables.length; i++) {
-      model.bindables[i].setDevice?.(device);
+    // setBindables replaces the list, so a list given the device keeps it.
+    if (deviceChanged || model.deviceBindables !== model.bindables) {
+      for (let i = 0; i < model.bindables.length; i++) {
+        model.bindables[i].setDevice?.(device);
+      }
+      model.deviceBindables = model.bindables;
     }
 
     // check mtime
@@ -118,6 +122,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   macro.obj(publicAPI, model);
 
   model.bindables = [];
+  // the bindables list whose entries were last given the device
+  model.deviceBindables = null;
 
   model.bindGroupTime = {};
   macro.obj(model.bindGroupTime, { mtime: 0 });

@@ -3,6 +3,8 @@ import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManage
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import vtkWebGPUTextureManager from 'vtk.js/Sources/Rendering/WebGPU/TextureManager';
 
+const { vtkErrorMacro } = macro;
+
 /**
  * provide a simple WeakRefMap class to share device objects based on
  * hash values so that buffers/textures etc can be shared betwen mappers.
