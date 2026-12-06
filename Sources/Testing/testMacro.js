@@ -730,6 +730,127 @@ it('Macro debounce can be cancelled', () => {
   // end the test after the debounce phase
 });
 
+function trackModified(object) {
+  const calls = [];
+  return {
+    subscribe(name, action) {
+      return object.onModified(() => {
+        calls.push(name);
+        action?.();
+      });
+    },
+    // Returns the names of the callbacks that one modified() called.
+    modified() {
+      object.modified();
+      return calls.splice(0);
+    },
+  };
+}
+
+function unsubscribeAll(subscriptions) {
+  subscriptions.forEach((subscription) => subscription.unsubscribe());
+}
+
+it('Macro onModified calls live callbacks in subscription order', () => {
+  const { subscribe, modified } = trackModified(newInstance());
+  const [a, b, c, d] = ['a', 'b', 'c', 'd', 'e'].map((name) => subscribe(name));
+  expect(modified()).toEqual(['a', 'b', 'c', 'd', 'e']);
+
+  unsubscribeAll([a, b, c]);
+  subscribe('f');
+  expect(modified()).toEqual(['d', 'e', 'f']);
+
+  // a repeated unsubscribe never removes another subscriber
+  unsubscribeAll([a, b, c, d, d]);
+  subscribe('g');
+  expect(modified()).toEqual(['e', 'f', 'g']);
+});
+
+it('Macro onModified skips callbacks released or added during modified', () => {
+  const { subscribe, modified } = trackModified(newInstance());
+  const released = [];
+  released.push(
+    subscribe('a', () => subscribe('added by a')),
+    subscribe('b'),
+    subscribe('c', () => {
+      // enough of them to compact the list while it is walked
+      unsubscribeAll(released);
+      subscribe('added by c');
+    }),
+    subscribe('d'),
+    subscribe('e')
+  );
+  subscribe('f');
+  expect(modified()).toEqual(['a', 'b', 'c', 'f']);
+  expect(modified()).toEqual(['f', 'added by a', 'added by c']);
+});
+
+it('Macro onModified supports nested modified calls', () => {
+  const object = newInstance();
+  const { subscribe, modified } = trackModified(object);
+  const released = [];
+  let nested = false;
+  released.push(
+    subscribe('a'),
+    subscribe('b', () => {
+      if (!nested) {
+        nested = true;
+        object.modified();
+      }
+    }),
+    subscribe('c', () => unsubscribeAll(released)),
+    subscribe('d'),
+    subscribe('e')
+  );
+  subscribe('f');
+  // the outer round resumes after b, with c, d and e released by the inner one
+  expect(modified()).toEqual(['a', 'b', 'a', 'b', 'c', 'f', 'f']);
+  expect(modified()).toEqual(['f']);
+});
+
+it('Macro onModified drops released callbacks', () => {
+  const COUNT = 50000;
+  const noop = () => {};
+
+  // crowded keeps every subscriber. churned keeps the first one and replaces
+  // the second over and over, starting with one that makes a round fail.
+  const crowded = newInstance();
+  const churned = newInstance();
+  churned.onModified(noop);
+  let last = churned.onModified(() => {
+    throw new Error('callback failure');
+  });
+  expect(() => churned.modified()).toThrow('callback failure');
+  for (let i = 0; i < COUNT; ++i) {
+    crowded.onModified(noop);
+    const next = churned.onModified(noop);
+    last.unsubscribe();
+    last = next;
+  }
+
+  const time = (object) => {
+    const start = performance.now();
+    for (let i = 0; i < 100; ++i) {
+      object.modified();
+    }
+    return performance.now() - start;
+  };
+  // The list is private, but modified() walks it, so its length shows in the
+  // time that takes. The best of several runs rules out a busy machine.
+  const crowdedTime = time(crowded);
+  const churnedTimes = Array.from({ length: 5 }, () => time(churned));
+  expect(Math.min(...churnedTimes)).toBeLessThan(crowdedTime / 50);
+});
+
+it('Macro delete stops a modified round in progress', () => {
+  const object = newInstance();
+  const { subscribe, modified } = trackModified(object);
+  const a = subscribe('a', () => object.delete());
+  subscribe('b');
+  expect(modified()).toEqual(['a']);
+  expect(() => a.unsubscribe()).not.toThrow();
+});
+
 it('Macro initializeOutputData releases data shared with the inputs', () => {
   const input = vtkPolyData.newInstance();
   input.getPoints().setData(Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]));
