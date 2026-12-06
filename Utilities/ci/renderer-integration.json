@@ -32,6 +32,18 @@
     {
       "ref": "webgpu-gaussian-depth-sort",
       "revision": "bdeb22cb61b3a269cc2cc74c591d32f074f97922"
+    },
+    {
+      "ref": "webgpu-light-buffer-reuse",
+      "revision": "db0b6334b12ebfbd94fd8790ae6edbf33b720775"
+    },
+    {
+      "ref": "vtk-38.1-shader-module-cache",
+      "revision": "025009de1e248f0f1e533a944a34d384ff396cef"
+    },
+    {
+      "ref": "webgpu-mesh-frame-guards",
+      "revision": "9c11523f9b1c53a3f89196495be85e4122187787"
     }
   ],
   "retainedTopics": [
