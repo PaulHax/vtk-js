@@ -66,6 +66,7 @@ export default defineConfig({
     __BASE_PATH__: JSON.stringify(''),
     __VTK_TEST_NO_WEBGL__: JSON.stringify(noWebGL),
     __VTK_TEST_WEBGPU__: JSON.stringify(webGPU),
+    __VTK_TEST_VERIFY_CHANGES__: JSON.stringify(!!process.env.VERIFY_CHANGES),
     global: 'globalThis',
   },
   plugins: createVtkPlugins({
