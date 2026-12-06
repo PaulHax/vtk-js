@@ -6,6 +6,7 @@ import vtkPoints from 'vtk.js/Sources/Common/Core/Points';
 import vtkCubeSource from 'vtk.js/Sources/Filters/Sources/CubeSource';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkLight from 'vtk.js/Sources/Rendering/Core/Light';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkProperty from 'vtk.js/Sources/Rendering/Core/Property';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
@@ -728,6 +729,35 @@ eachVerifyMode(
     });
   }
 );
+
+eachVerifyMode('WebGPU meshes follow edited and added lights', async () => {
+  await withScene({ texture: false }, async (scene) => {
+    const property = scene.actor.getProperty();
+    property.setLighting(true);
+    property.setColor(1, 1, 1);
+    property.setAmbient(0);
+    property.setDiffuse(1);
+    property.setSpecular(0);
+    const addLight = (rgb) => {
+      const light = vtkLight.newInstance();
+      light.setLightTypeToSceneLight();
+      light.setPosition(0, 0, 4);
+      light.setFocalPoint(0, 0, 0);
+      light.setColor(...rgb.map((c) => c / 255));
+      scene.renderer.addLight(light);
+      return light;
+    };
+    const light = addLight(RED);
+    await expectFrames(scene, RED);
+
+    light.setColor(0, 1, 0);
+    await expectFrames(scene, GREEN);
+    addLight(RED);
+    await expectFrames(scene, YELLOW);
+    light.setColor(0, 0, 0);
+    await expectFrames(scene, RED);
+  });
+});
 
 eachVerifyMode(
   'WebGPU meshes follow edits made between renders of two windows sharing data',

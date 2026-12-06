@@ -1,7 +1,15 @@
 import * as macro from 'vtk.js/Sources/macros';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
+import {
+  isVerifyingChanges,
+  throwMissedChange,
+} from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ChangeWatcher';
 
 const { vtkErrorMacro } = macro;
+
+// The average number of draws in the chunks of draws that each have a
+// render bundle.
+const BUNDLE_CHUNK_SIZE = 32;
 
 // ----------------------------------------------------------------------------
 // vtkWebGPURenderEncoder methods
@@ -124,9 +132,165 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
     }
   }
 
+  function sameKeys(a, b) {
+    if (!a || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Replays pipeline and callback pairs onto the given handle instead of
+  // the pass.
+  function replayOnto(handle, draws) {
+    const passHandle = model.handle;
+    model.handle = handle;
+    resetBoundState();
+    model.boundPipeline = null;
+    for (let i = 0; i < draws.length; i += 2) {
+      publicAPI.setPipeline(draws[i]);
+      draws[i + 1](publicAPI);
+    }
+    model.handle = passHandle;
+    resetBoundState();
+    model.boundPipeline = null;
+  }
+
+  // A handle that lists the commands given to it before passing them on.
+  function newCommandList(commands, target) {
+    const handle = {};
+    [
+      'setPipeline',
+      'setBindGroup',
+      'setVertexBuffer',
+      'setIndexBuffer',
+      'draw',
+      'drawIndexed',
+    ].forEach((name) => {
+      handle[name] = (...args) => {
+        commands.push(name, ...args);
+        target?.[name](...args);
+      };
+    });
+    return handle;
+  }
+
+  function recordChunk(keys, draws) {
+    const pipeline = draws[0];
+    const pd = pipeline.getPipelineDescription();
+    const bundleEncoder = pipeline
+      .getDevice()
+      .getHandle()
+      .createRenderBundleEncoder({
+        colorFormats: pd.fragment.targets.map((target) => target.format),
+        depthStencilFormat: pd.depthStencil?.format,
+        sampleCount: pd.multisample?.count ?? 1,
+      });
+    const commands = isVerifyingChanges() ? [] : null;
+    replayOnto(
+      commands ? newCommandList(commands, bundleEncoder) : bundleEncoder,
+      draws
+    );
+    return { keys, commands, handle: bundleEncoder.finish() };
+  }
+
+  // Whether a chunk of draws ends after the draw with this key. Chunks end
+  // after about one in BUNDLE_CHUNK_SIZE keys, chosen when a key is first
+  // seen, so that adding or removing draws changes only the chunks that
+  // hold them.
+  function endsChunk(key) {
+    let ends = model.chunkEnds.get(key);
+    if (ends === undefined) {
+      model.keyCount++;
+      ends = model.keyCount % BUNDLE_CHUNK_SIZE === 0;
+      model.chunkEnds.set(key, ends);
+    }
+    return ends;
+  }
+
+  // Draws the opaque draws from render bundles, one per chunk of draws
+  // that have draw keys, and the others directly in their place. A chunk
+  // whose pipelines and keys are those of a chunk of the last pass reuses
+  // its bundle, as equal keys stand for equal commands.
+  function drawFromBundles(bundles) {
+    if (bundles.chunksBase !== bundles.base) {
+      bundles.chunks = new Map();
+      bundles.chunksBase = bundles.base;
+    }
+    const previous = bundles.chunks;
+    const current = new Map();
+    const pending = [];
+    let keys = [];
+    let draws = [];
+
+    const executePending = () => {
+      if (pending.length) {
+        model.handle.executeBundles(pending);
+        pending.length = 0;
+        resetBoundState();
+        model.boundPipeline = null;
+      }
+    };
+    const endChunk = () => {
+      if (!draws.length) {
+        return;
+      }
+      let chunk = previous.get(keys[1]);
+      if (
+        !sameKeys(chunk?.keys, keys) ||
+        (isVerifyingChanges() && !chunk.commands)
+      ) {
+        chunk = recordChunk(keys, draws);
+      } else if (isVerifyingChanges()) {
+        const commands = [];
+        replayOnto(newCommandList(commands, null), draws);
+        if (!sameKeys(commands, chunk.commands)) {
+          throwMissedChange('A draw of a render bundle');
+        }
+      }
+      current.set(keys[1], chunk);
+      pending.push(chunk.handle);
+      keys = [];
+      draws = [];
+    };
+
+    const groups = model.drawCallbacks;
+    for (let g = 0; g < groups.length; g++) {
+      const { pipeline, callbacks, drawKeys } = groups[g];
+      for (let c = 0; c < callbacks.length; c++) {
+        const key = drawKeys[c]?.(pipeline);
+        if (key) {
+          keys.push(pipeline, key);
+          draws.push(pipeline, callbacks[c]);
+          if (endsChunk(key)) {
+            endChunk();
+          }
+        } else {
+          endChunk();
+          executePending();
+          publicAPI.setPipeline(pipeline);
+          callbacks[c](publicAPI);
+        }
+      }
+    }
+    endChunk();
+    executePending();
+    bundles.chunks = current;
+  }
+
   publicAPI.end = () => {
     model.replayBindGroups = new Map();
-    replay(model.drawCallbacks);
+    const bundles = model.drawBundles;
+    model.drawBundles = null;
+    if (bundles) {
+      drawFromBundles(bundles);
+    } else {
+      replay(model.drawCallbacks);
+    }
     replay(model.lateDrawCallbacks);
     model.replayBindGroups = null;
     if (model.label) {
@@ -244,8 +408,22 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
     }
   };
 
-  // register pipeline callbacks from a mapper
-  publicAPI.registerDrawCallback = (pipeline, cb, afterOpaque = false) => {
+  // Lets the next end() draw the draws registered with a draw key from
+  // render bundles kept in the given object, which also holds the base
+  // that every bundle depends on.
+  publicAPI.setDrawBundles = (bundles) => {
+    model.drawBundles = bundles;
+  };
+
+  // register pipeline callbacks from a mapper. The optional draw key
+  // function, given the pipeline, returns a value that stays the same only
+  // while the callback issues the same commands, or null.
+  publicAPI.registerDrawCallback = (
+    pipeline,
+    cb,
+    afterOpaque = false,
+    drawKey = null
+  ) => {
     // Emissive draws test opaque depth without writing depth themselves.
     const group = afterOpaque ? model.lateDrawCallbacks : model.drawCallbacks;
     // Source-over blending must preserve callback order across pipelines.
@@ -253,11 +431,12 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
     for (let i = start; i < group.length; i++) {
       if (group[i].pipeline === pipeline) {
         group[i].callbacks.push(cb);
+        group[i].drawKeys.push(drawKey);
         return;
       }
     }
 
-    group.push({ pipeline, callbacks: [cb] });
+    group.push({ pipeline, callbacks: [cb], drawKeys: [drawKey] });
   };
 }
 
@@ -340,6 +519,11 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.boundVertexBuffers = [];
   // bind group -> handle while end() replays the draw callbacks
   model.replayBindGroups = null;
+  // the render bundles for the next end(), and the draw keys after which
+  // a chunk of them ends
+  model.drawBundles = null;
+  model.chunkEnds = new WeakMap();
+  model.keyCount = 0;
 
   macro.get(publicAPI, model, ['boundPipeline', 'colorTextureViews']);
 

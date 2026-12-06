@@ -109,7 +109,12 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       return;
     }
     publicAPI.prepareToDraw(renderEncoder);
-    model.renderEncoder.registerDrawCallback(model.pipeline, publicAPI.draw);
+    model.renderEncoder.registerDrawCallback(
+      model.pipeline,
+      publicAPI.draw,
+      false,
+      getCurrentDrawRecord
+    );
     model.depthOnlyPass = false;
     model.selectionPass = false;
   };
@@ -1174,7 +1179,12 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
 
   publicAPI.registerPrepared = (renderEncoder) => {
     reusePrepared(model.pipelines.get(renderEncoder), renderEncoder);
-    renderEncoder.registerDrawCallback(model.pipeline, publicAPI.draw);
+    renderEncoder.registerDrawCallback(
+      model.pipeline,
+      publicAPI.draw,
+      false,
+      getCurrentDrawRecord
+    );
   };
 
   function reusePrepared(cached, renderEncoder) {
@@ -1295,9 +1305,9 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     return record;
   }
 
-  function isRecordCurrent(record, renderEncoder) {
+  function isRecordCurrent(record, pipeline) {
     if (
-      record.pipeline !== renderEncoder.getBoundPipeline() ||
+      record.pipeline !== pipeline ||
       record.bindableVersion !== model.bindableWatcher.getVersion()
     ) {
       return false;
@@ -1314,10 +1324,17 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     return true;
   }
 
+  // The draw record that the next draw with this pipeline replays. A draw
+  // from it issues the same commands for as long as it is current.
+  function getCurrentDrawRecord(pipeline) {
+    const record = model.drawRecord;
+    return record && isRecordCurrent(record, pipeline) ? record : null;
+  }
+
   const superDraw = publicAPI.draw;
   publicAPI.draw = (renderEncoder) => {
     const record = model.drawRecord;
-    if (!record || !isRecordCurrent(record, renderEncoder)) {
+    if (!record || !isRecordCurrent(record, renderEncoder.getBoundPipeline())) {
       superDraw(renderEncoder);
       model.drawRecord =
         model.drawRecordAllowed &&

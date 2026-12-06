@@ -397,6 +397,19 @@ function vtkWebGPURenderer(publicAPI, model) {
       );
   };
 
+  // The render bundles of the opaque draws of this renderer with this
+  // encoder. Draws bind the bind group of the renderer as well, so a new
+  // one records the bundles again.
+  function getDrawBundles(renderEncoder) {
+    let bundles = model.drawBundles.get(renderEncoder);
+    if (!bundles) {
+      bundles = { base: null, chunksBase: null, chunks: new Map() };
+      model.drawBundles.set(renderEncoder, bundles);
+    }
+    bundles.base = model.bindGroup.getBindGroup(model._parent.getDevice());
+    return bundles;
+  }
+
   publicAPI.bindUBO = (renderEncoder) => {
     renderEncoder.activateBindGroup(model.bindGroup);
   };
@@ -412,6 +425,9 @@ function vtkWebGPURenderer(publicAPI, model) {
       endDrawKeyPass();
       publicAPI.scissorAndViewport(model.renderEncoder);
       publicAPI.clear();
+      if (!model.selector) {
+        model.renderEncoder.setDrawBundles(getDrawBundles(model.renderEncoder));
+      }
       model.renderEncoder.end();
     }
   };
@@ -593,6 +609,7 @@ function vtkWebGPURenderer(publicAPI, model) {
     model.SSBO.releaseGraphicsResources?.();
     model.SSBOLightCount = null;
     model.renderEncoder = null;
+    model.drawBundles = new WeakMap();
     model.background.releaseGraphicsResources();
     model.backgroundTexLoaded = false;
   };
@@ -663,6 +680,8 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   // render encoder -> renderer wide draw inputs and their key
   model.drawKeys = new WeakMap();
+  // render encoder -> render bundle of the opaque pass
+  model.drawBundles = new WeakMap();
   // the number of lights the storage buffer was laid out for
   model.SSBOLightCount = null;
   // the encoder of the current pass and its draw key
