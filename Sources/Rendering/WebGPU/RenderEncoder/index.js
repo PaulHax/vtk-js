@@ -113,20 +113,9 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
       );
       return;
     }
+    // A layout mismatch is a WebGPU validation error at draw time, which the
+    // device reports, so the draw path does not compare layouts itself.
     model.handle.setBindGroup(midx, bg.getBindGroup(device));
-    // verify bind group layout matches
-    const bgl1 = device.getBindGroupLayoutDescription(
-      bg.getBindGroupLayout(device)
-    );
-    const bgl2 = device.getBindGroupLayoutDescription(
-      model.boundPipeline.getBindGroupLayout(midx)
-    );
-    if (bgl1 !== bgl2) {
-      console.log(
-        `renderEncoder ${model.pipelineHash} mismatched bind group layouts bind group has\n${bgl1}\n versus pipeline\n${bgl2}\n`
-      );
-      console.trace();
-    }
   };
 
   publicAPI.attachTextureViews = () => {
