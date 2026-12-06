@@ -22,7 +22,11 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
-      model.WebGPUActor = publicAPI.getFirstAncestorOfType('vtkWebGPUActor');
+      // View nodes keep their parent for life.
+      if (model.actorParent !== model._parent) {
+        model.WebGPUActor = publicAPI.getFirstAncestorOfType('vtkWebGPUActor');
+        model.actorParent = model._parent;
+      }
       if (!model.renderable.getStatic()) {
         model.renderable.update();
       }
@@ -48,6 +52,19 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
 
       publicAPI.updateCellArrayMappers(poly);
     }
+  };
+
+  // The cell array mappers are leaves, so the camera pass visits only those
+  // that answer it.
+  publicAPI.traverseCameraPass = (renderPass) => {
+    publicAPI.apply(renderPass, true);
+    for (let i = 0; i < model.children.length; i++) {
+      const child = model.children[i];
+      if (child.cameraPass || child.traverseCameraPass) {
+        child.traverse(renderPass);
+      }
+    }
+    publicAPI.apply(renderPass, false);
   };
 
   // The modified time of a data set, read once per frame for the input in
@@ -186,6 +203,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.colorInputs = [];
   model.input = null;
   model.inputMTime = undefined;
+  // the parent node the WebGPU actor was found from
+  model.actorParent = null;
 
   // Object methods
   vtkWebGPUPolyDataMapper(publicAPI, model);

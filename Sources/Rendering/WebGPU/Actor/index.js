@@ -22,15 +22,26 @@ function vtkWebGPUActor(publicAPI, model) {
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
-      const { renderer, renderWindow } = getWebGPUContext(publicAPI);
-      model.WebGPURenderer = renderer;
-      model.WebGPURenderWindow = renderWindow;
+      // View nodes keep their parent for life.
+      if (model.contextParent !== model._parent) {
+        const { renderer, renderWindow } = getWebGPUContext(publicAPI);
+        model.WebGPURenderer = renderer;
+        model.WebGPURenderWindow = renderWindow;
+        model.contextParent = model._parent;
+      }
       if (model.propID === undefined) {
         model.propID = model.WebGPURenderWindow.getUniquePropID();
       }
-      publicAPI.prepareNodes();
-      publicAPI.addMissingNode(model.renderable.getMapper());
-      publicAPI.removeUnusedNodes();
+      // The only child is the node of the mapper.
+      const mapper = model.renderable.getMapper();
+      if (
+        model.children.length !== 1 ||
+        model.children[0].getRenderable() !== mapper
+      ) {
+        publicAPI.prepareNodes();
+        publicAPI.addMissingNode(mapper);
+        publicAPI.removeUnusedNodes();
+      }
     } else if (model.renderable.getNestedVisibility()) {
       // After the mapper node built, so the input is up to date.
       updateBufferShift();
@@ -264,6 +275,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.bufferShift = [0, 0, 0, 0];
   // mapper, mapper mtime, input, input mtime of the current buffer shift
   model.boundsInputs = [];
+  // the parent node the WebGPU renderer and render window were found from
+  model.contextParent = null;
 
   // Object methods
   vtkWebGPUActor(publicAPI, model);

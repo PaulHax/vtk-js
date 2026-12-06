@@ -63,18 +63,23 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
       model.forceZValue = model.is2D;
-      const { parent, renderer, renderWindow, device } = getWebGPUContext(
-        publicAPI,
-        model.is2D ? 'vtkWebGPUActor2D' : 'vtkWebGPUActor'
-      );
-      model.WebGPUActor = parent;
+      // View nodes keep their parent for life, so the ancestors are found
+      // again only for a new parent.
+      if (model.contextParent !== model._parent) {
+        const { parent, renderer, renderWindow } = getWebGPUContext(
+          publicAPI,
+          model.is2D ? 'vtkWebGPUActor2D' : 'vtkWebGPUActor'
+        );
+        model.WebGPUActor = parent;
+        model.WebGPURenderer = renderer;
+        model.WebGPURenderWindow = renderWindow;
+        model.contextParent = model._parent;
+      }
       model.coordinateSystem =
         model.WebGPUActor.getRenderable().getCoordinateSystem();
       model.useRendererMatrix =
         model.coordinateSystem !== CoordinateSystem.DISPLAY;
-      model.WebGPURenderer = renderer;
-      model.WebGPURenderWindow = renderWindow;
-      model.device = device;
+      model.device = model.WebGPURenderWindow?.getDevice();
     }
   };
 
@@ -1360,6 +1365,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.sourceTextures = [];
   model.texturesPending = false;
   model.bufferInputs = null;
+  // the parent node the WebGPU actor, renderer and render window were found from
+  model.contextParent = null;
   // scratch list for reading the buffer or pipeline inputs of a frame
   model.nextInputs = [];
   model.inputMTime = undefined;
