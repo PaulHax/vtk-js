@@ -33,6 +33,9 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       if (model.actorParent !== model._parent) {
         model.WebGPUActor = publicAPI.getFirstAncestorOfType('vtkWebGPUActor');
         model.actorParent = model._parent;
+        model.watcher.setCounter(
+          model.WebGPUActor?.getSubtreeChanges?.() ?? null
+        );
       }
       const mapper = model.renderable;
       // A mapper that is not static updates its upstream pipeline in every
@@ -94,9 +97,9 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
         model.watching = true;
         readPolledTimes(poly, model.builtTimes);
       }
+      model.watcher.signal();
       model.builtVersion = model.watcher.getVersion();
       model.builtActorVersion = actorVersion;
-      model.buildCount++;
     }
   };
 
@@ -121,11 +124,31 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     }
   }
 
+  publicAPI.isPreparedFor = (renderEncoder) => {
+    for (let i = 0; i < model.children.length; i++) {
+      if (!model.children[i].isPreparedFor?.(renderEncoder)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  publicAPI.registerPrepared = (renderEncoder) => {
+    for (let i = 0; i < model.children.length; i++) {
+      model.children[i].registerPrepared(renderEncoder);
+    }
+  };
+
   // Changes whenever the mapper, its lookup table, its clipping planes or
   // its input is modified or replaced, or null when the mapper updates an
   // upstream pipeline in every frame.
   publicAPI.getChangeVersion = () =>
-    model.watchable ? model.watcher.getVersion() + model.buildCount : null;
+    model.watchable ? model.watcher.getVersion() : null;
+
+  // An upstream pipeline can give a static mapper a new input object
+  // without modifying the mapper.
+  publicAPI.isInputUnchanged = () =>
+    model.renderable.getInputData() === model.input;
 
   function releaseWatcher() {
     model.watcher.release();
@@ -315,7 +338,6 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.watchable = false;
   model.builtVersion = null;
   model.builtActorVersion = null;
-  model.buildCount = 0;
   // the modified times that the watchers replace, read when verifying
   model.builtTimes = [];
 

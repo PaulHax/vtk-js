@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPoints from 'vtk.js/Sources/Common/Core/Points';
+import vtkCubeSource from 'vtk.js/Sources/Filters/Sources/CubeSource';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
@@ -755,5 +756,25 @@ eachVerifyMode(
     } finally {
       gc.releaseResources();
     }
+  }
+);
+
+eachVerifyMode(
+  'WebGPU meshes follow a source that rebuilds its output in place for a static mapper',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const source = scene.gc.registerResource(
+        vtkCubeSource.newInstance({ xLength: 4, yLength: 4, zLength: 0.5 })
+      );
+      scene.mapper.setInputConnection(source.getOutputPort());
+      await expectFrames(scene, RED);
+      const output = source.getOutputData();
+
+      source.setCenter(10, 0, 0);
+      await expectFrames(scene, BACKGROUND);
+      source.setCenter(0, 0, 0);
+      await expectFrames(scene, RED);
+      expect(source.getOutputData()).toBe(output);
+    });
   }
 );

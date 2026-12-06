@@ -80,6 +80,9 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
         model.WebGPURenderer = renderer;
         model.WebGPURenderWindow = renderWindow;
         model.contextParent = model._parent;
+        model.subtreeChanges = parent?.getSubtreeChanges?.() ?? null;
+        model.textureWatcher.setCounter(model.subtreeChanges);
+        model.bindableWatcher.setCounter(model.subtreeChanges);
       }
       model.coordinateSystem =
         model.WebGPUActor.getRenderable().getCoordinateSystem();
@@ -1152,6 +1155,28 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     );
   }
 
+  // Whether the draw prepared for this encoder can be registered as it is,
+  // for a pass that neither draws depth only nor selects. Nothing that the
+  // actor counts changes for changed since the preparation was last found
+  // current.
+  publicAPI.isPreparedFor = (renderEncoder) => {
+    const cached = model.pipelines.get(renderEncoder);
+    return (
+      !!cached?.drawInputs &&
+      cached.changeVersion !== null &&
+      cached.subtreeVersion === model.subtreeChanges.version &&
+      cached.drawKey === model.WebGPURenderer.getDrawKey(renderEncoder) &&
+      !cached.depthOnlyPass &&
+      !cached.selectionPass &&
+      !getSkinningData(model.WebGPUActor.getRenderable())
+    );
+  };
+
+  publicAPI.registerPrepared = (renderEncoder) => {
+    reusePrepared(model.pipelines.get(renderEncoder), renderEncoder);
+    renderEncoder.registerDrawCallback(model.pipeline, publicAPI.draw);
+  };
+
   function reusePrepared(cached, renderEncoder) {
     model.renderEncoder = renderEncoder;
     model.pipelineHash = cached.pipelineHash;
@@ -1175,6 +1200,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       ) {
         throwMissedChange('What a mesh draws from');
       }
+      cached.subtreeVersion = model.subtreeChanges?.version ?? null;
       reusePrepared(cached, renderEncoder);
       return;
     }
@@ -1194,7 +1220,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     countSlowPath();
     model.drawRecord = null;
     superPrepareToDraw(renderEncoder);
-    model.textureWatcher.watch(model.sourceTextures);
+    model.textureWatcher.watch([...model.sourceTextures, publicAPI]);
     const entry = model.pipelines.get(renderEncoder);
     if (entry) {
       entry.drawInputs =
@@ -1210,6 +1236,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     entry.nodeMTime = publicAPI.getMTime();
     entry.depthOnlyPass = model.depthOnlyPass;
     entry.selectionPass = model.selectionPass;
+    entry.subtreeVersion = model.subtreeChanges?.version ?? null;
   }
 
   // The bind group, buffers and counts of the last draw, kept while
@@ -1569,8 +1596,9 @@ export function extend(publicAPI, model, initialValues = {}) {
   // the last draw, repeated while prepareToDraw reuses everything
   model.drawRecord = null;
   model.drawRecordAllowed = false;
-  // the source textures
+  // the source textures and this node
   model.textureWatcher = newChangeWatcher();
+  model.subtreeChanges = null;
   // the bind group and the bindables of the draw record
   model.bindableWatcher = newChangeWatcher();
   // render encoder -> { inputs, pipelineHash, pipeline }

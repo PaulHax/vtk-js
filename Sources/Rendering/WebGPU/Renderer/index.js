@@ -8,6 +8,11 @@ import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffe
 import vtkWebGPUUniformBuffer from 'vtk.js/Sources/Rendering/WebGPU/UniformBuffer';
 
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
+import {
+  getSlowPathCount,
+  isVerifyingChanges,
+  throwMissedChange,
+} from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ChangeWatcher';
 
 const { vtkDebugMacro } = macro;
 
@@ -32,6 +37,14 @@ function getLightTypeIndex(light) {
 
 // Draw keys are unique across renderers and encoders.
 let lastDrawKey = 0;
+
+// The passes in which an actor whose state is unchanged is not traversed.
+const RETAINED_OPERATIONS = new Set([
+  'buildPass',
+  'queryPass',
+  'cameraPass',
+  'opaquePass',
+]);
 
 function updateValue(values, index, value) {
   if (values[index] === value) {
@@ -61,15 +74,18 @@ function vtkWebGPURenderer(publicAPI, model) {
 
       model.renderable.updateLightGeometry();
       publicAPI.updateLights();
-      publicAPI.prepareNodes();
-      publicAPI.addMissingNode(model.camera);
-      // Translucent passes that composite in submission order follow the
-      // renderer's prop order.
-      publicAPI.addMissingNodes(
-        model.renderable.getViewPropsWithNestedProps(),
-        true
-      );
-      publicAPI.removeUnusedNodes();
+      if (!arePropsUnchanged()) {
+        updatePropNodes();
+      } else if (isVerifyingChanges()) {
+        const children = model.children.slice();
+        updatePropNodes();
+        if (
+          children.length !== model.children.length ||
+          children.some((child, i) => child !== model.children[i])
+        ) {
+          throwMissedChange('The props of a renderer');
+        }
+      }
 
       model.webgpuCamera = publicAPI.getViewNodeFor(
         model.camera,
@@ -77,6 +93,77 @@ function vtkWebGPURenderer(publicAPI, model) {
       );
       publicAPI.updateStabilizedMatrix();
     }
+  };
+
+  function updatePropNodes() {
+    publicAPI.prepareNodes();
+    publicAPI.addMissingNode(model.camera);
+    // Translucent passes that composite in submission order follow the
+    // renderer's prop order.
+    const props = model.renderable.getViewPropsWithNestedProps();
+    publicAPI.addMissingNodes(props, true);
+    publicAPI.removeUnusedNodes();
+    // Adding and removing props replaces the prop array or changes its
+    // length without modifying the renderer. Nested props and the layers
+    // of 2D actors change without either, so with those the nodes are
+    // updated in every frame.
+    const viewProps = model.renderable.getViewProps();
+    model.nodeProps = viewProps;
+    model.nodePropCount = viewProps.length;
+    model.nodeCamera = model.camera;
+    model.nodePropsFlat = props.length === viewProps.length;
+    for (let i = 0; i < viewProps.length && model.nodePropsFlat; i++) {
+      const actors2D = viewProps[i].getActors2D?.();
+      model.nodePropsFlat =
+        !viewProps[i].getNestedProps?.()?.length &&
+        !(actors2D && (!Array.isArray(actors2D) || actors2D.length));
+    }
+  }
+
+  function arePropsUnchanged() {
+    const viewProps = model.renderable.getViewProps();
+    return (
+      model.nodePropsFlat &&
+      viewProps === model.nodeProps &&
+      viewProps.length === model.nodePropCount &&
+      model.camera === model.nodeCamera
+    );
+  }
+
+  // Actors whose state is unchanged handle the retained passes themselves,
+  // without traversing their mapper nodes. When verifying, they are
+  // traversed anyway and must not rebuild anything.
+  publicAPI.traverse = (renderPass) => {
+    const traverseOperation = renderPass.getTraverseOperation();
+    const customTraverse = publicAPI[traverseOperation];
+    if (customTraverse) {
+      customTraverse(renderPass);
+      return;
+    }
+    const operation = renderPass.getOperation();
+    const retaining = RETAINED_OPERATIONS.has(operation) && !model.selector;
+    const verifying = isVerifyingChanges();
+    publicAPI.apply(renderPass, true);
+    const children = model.children;
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (!retaining || !child.traverseRetained) {
+        child.traverse(renderPass);
+      } else if (!verifying) {
+        if (!child.traverseRetained(renderPass, operation)) {
+          child.traverse(renderPass);
+        }
+      } else if (child.isRetained(renderPass, operation)) {
+        const slowPaths = getSlowPathCount();
+        child.traverse(renderPass);
+        if (getSlowPathCount() !== slowPaths) {
+          throwMissedChange('An actor drawn from its retained state');
+        }
+      } else {
+        child.traverse(renderPass);
+      }
+    }
+    publicAPI.apply(renderPass, false);
   };
 
   publicAPI.updateStabilizedMatrix = () => {
@@ -320,19 +407,35 @@ function vtkWebGPURenderer(publicAPI, model) {
       model.renderEncoder.begin(model._parent.getCommandEncoder());
       publicAPI.updateUBO();
       publicAPI.updateSSBO();
+      beginDrawKeyPass();
     } else {
+      endDrawKeyPass();
       publicAPI.scissorAndViewport(model.renderEncoder);
       publicAPI.clear();
       model.renderEncoder.end();
     }
   };
 
+  // Within one pass of the renderer nothing that the draw key reads
+  // changes, so it is read once for the encoder of the pass.
+  function beginDrawKeyPass() {
+    model.passEncoder = null;
+    model.passDrawKey = publicAPI.getDrawKey(model.renderEncoder);
+    model.passEncoder = model.renderEncoder;
+  }
+
+  function endDrawKeyPass() {
+    model.passEncoder = null;
+  }
+
   publicAPI.zBufferPass = (prepass) => {
     if (prepass) {
       model.renderEncoder.begin(model._parent.getCommandEncoder());
       publicAPI.updateUBO();
       publicAPI.updateSSBO();
+      beginDrawKeyPass();
     } else {
+      endDrawKeyPass();
       publicAPI.scissorAndViewport(model.renderEncoder);
       model.renderEncoder.end();
     }
@@ -350,7 +453,9 @@ function vtkWebGPURenderer(publicAPI, model) {
   publicAPI.translucentPass = (prepass) => {
     if (prepass) {
       model.renderEncoder.begin(model._parent.getCommandEncoder());
+      beginDrawKeyPass();
     } else {
+      endDrawKeyPass();
       publicAPI.scissorAndViewport(model.renderEncoder);
       model.renderEncoder.end();
     }
@@ -447,6 +552,9 @@ function vtkWebGPURenderer(publicAPI, model) {
   // stabilized center, the encoder configuration, the device, the opaque
   // color texture, the selector and the environment texture.
   publicAPI.getDrawKey = (renderEncoder) => {
+    if (renderEncoder === model.passEncoder) {
+      return model.passDrawKey;
+    }
     let entry = model.drawKeys.get(renderEncoder);
     if (!entry) {
       entry = { values: [], key: 0 };
@@ -557,6 +665,14 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.drawKeys = new WeakMap();
   // the number of lights the storage buffer was laid out for
   model.SSBOLightCount = null;
+  // the encoder of the current pass and its draw key
+  model.passEncoder = null;
+  model.passDrawKey = 0;
+  // the props and camera that the child nodes were last made for
+  model.nodeProps = null;
+  model.nodePropCount = 0;
+  model.nodeCamera = null;
+  model.nodePropsFlat = false;
 
   // Build VTK API
   macro.get(publicAPI, model, ['bindGroup', 'stabilizedTime']);

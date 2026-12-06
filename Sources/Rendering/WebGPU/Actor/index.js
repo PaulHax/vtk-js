@@ -9,11 +9,14 @@ import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Contex
 import {
   countSlowPath,
   isVerifyingChanges,
+  newChangeCounter,
   newChangeWatcher,
   throwMissedChange,
 } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ChangeWatcher';
 
 const { CoordinateSystem } = vtkProp;
+
+const QueryState = { UNKNOWN: 0, HIDDEN: 1, OPAQUE: 2, TRANSLUCENT: 3 };
 
 // ----------------------------------------------------------------------------
 // vtkWebGPUActor methods
@@ -49,18 +52,120 @@ function vtkWebGPUActor(publicAPI, model) {
         publicAPI.addMissingNode(mapper);
         publicAPI.removeUnusedNodes();
       }
-    } else if (model.renderable.getNestedVisibility()) {
-      // After the mapper node built, so the input is up to date.
-      const version = model.children[0]?.getChangeVersion?.() ?? null;
-      if (version === null || version !== model.shiftVersion) {
-        if (updateBufferShift()) {
-          countSlowPath();
-        }
-        model.shiftVersion = version;
-      } else if (isVerifyingChanges() && updateBufferShift()) {
-        throwMissedChange('The mapper or the input of an actor');
+    } else {
+      if (model.renderable.getNestedVisibility()) {
+        updateShiftIfChanged();
+      }
+      model.retainedVersion = isSubtreeWatched()
+        ? model.subtreeChanges.version
+        : null;
+      model.retainedVisibility = model.renderable.getNestedVisibility();
+    }
+  };
+
+  // After the mapper node built, so the input is up to date.
+  function updateShiftIfChanged() {
+    const version = model.children[0]?.getChangeVersion?.() ?? null;
+    if (version === null || version !== model.shiftVersion) {
+      if (updateBufferShift()) {
+        countSlowPath();
+      }
+      model.shiftVersion = version;
+    } else if (isVerifyingChanges() && updateBufferShift()) {
+      throwMissedChange('The mapper or the input of an actor');
+    }
+  }
+
+  // Whether this actor, its mapper node and its cell array mappers all
+  // count their changes on the counter of this actor.
+  function isSubtreeWatched() {
+    const mapperNode = model.children[0];
+    if (
+      publicAPI.getChangeVersion() === null ||
+      (mapperNode?.getChangeVersion?.() ?? null) === null
+    ) {
+      return false;
+    }
+    const cellMappers = mapperNode.getChildren();
+    for (let i = 0; i < cellMappers.length; i++) {
+      if (!cellMappers[i].isPreparedFor) {
+        return false;
       }
     }
+    return true;
+  }
+
+  // Every watcher of this actor and its mapper nodes counts its changes
+  // here as well.
+  publicAPI.getSubtreeChanges = () => model.subtreeChanges;
+
+  // Nothing that the build of this actor and its mapper nodes reads changed
+  // since they were last traversed. The nested visibility depends on parent
+  // props, which are not watched. Reading the input can run an upstream
+  // pipeline that edits its output in place, so the change count is compared
+  // after it.
+  function isUnchanged() {
+    const actor = model.renderable;
+    const mapperNode = model.children[0];
+    return (
+      model.retainedVersion !== null &&
+      model.children.length === 1 &&
+      mapperNode.getRenderable() === actor.getMapper() &&
+      mapperNode.isInputUnchanged() &&
+      model.subtreeChanges.version === model.retainedVersion &&
+      actor.getProperty() === model.watchedProperty &&
+      (actor.getBackfaceProperty?.() ?? null) ===
+        model.watchedBackfaceProperty &&
+      actor.getNestedVisibility() === model.retainedVisibility
+    );
+  }
+
+  // Whether this actor can do its part of a pass from what it kept: nothing
+  // to build, the opaque or translucent count of the query pass, and the
+  // prepared draws of its cell array mappers.
+  publicAPI.isRetained = (renderPass, operation) => {
+    if (operation === 'buildPass') {
+      model.retained = isUnchanged();
+      if (!model.retained) {
+        model.queryState = QueryState.UNKNOWN;
+      }
+      return model.retained;
+    }
+    if (!model.retained) {
+      return false;
+    }
+    if (operation === 'queryPass') {
+      return model.queryState !== QueryState.UNKNOWN;
+    }
+    if (operation === 'opaquePass') {
+      return (
+        !isDrawnOpaque() ||
+        model.children[0].isPreparedFor(model.WebGPURenderer.getRenderEncoder())
+      );
+    }
+    return true;
+  };
+
+  function isDrawnOpaque() {
+    return model.retainedVisibility && model.queryState === QueryState.OPAQUE;
+  }
+
+  publicAPI.traverseRetained = (renderPass, operation) => {
+    if (!publicAPI.isRetained(renderPass, operation)) {
+      return false;
+    }
+    if (operation === 'queryPass') {
+      if (model.queryState === QueryState.OPAQUE) {
+        renderPass.incrementOpaqueActorCount();
+      } else if (model.queryState === QueryState.TRANSLUCENT) {
+        renderPass.incrementTranslucentActorCount();
+      }
+    } else if (operation === 'opaquePass' && isDrawnOpaque()) {
+      model.children[0].registerPrepared(
+        model.WebGPURenderer.getRenderEncoder()
+      );
+    }
+    return true;
   };
 
   // Setting a property does not modify the actor, so the property objects
@@ -78,7 +183,7 @@ function vtkWebGPUActor(publicAPI, model) {
       model.watchedProperty = property;
       model.watchedBackfaceProperty = backfaceProperty;
       model.watching = true;
-      model.watchedVersion++;
+      model.watcher.signal();
     }
   }
 
@@ -87,7 +192,7 @@ function vtkWebGPUActor(publicAPI, model) {
   // more, such as the camera of a follower.
   publicAPI.getChangeVersion = () =>
     model.renderable.getClassName() === 'vtkActor'
-      ? model.watcher.getVersion() + model.watchedVersion
+      ? model.watcher.getVersion()
       : null;
 
   function releaseWatcher() {
@@ -194,12 +299,24 @@ function vtkWebGPUActor(publicAPI, model) {
 
   publicAPI.queryPass = (prepass, renderPass) => {
     if (prepass) {
-      if (!model.renderable || !model.renderable.getVisibility()) {
-        return;
+      let queryState = QueryState.HIDDEN;
+      if (model.renderable?.getVisibility()) {
+        queryState = model.renderable.getIsOpaque()
+          ? QueryState.OPAQUE
+          : QueryState.TRANSLUCENT;
       }
-      if (model.renderable.getIsOpaque()) {
+      if (
+        isVerifyingChanges() &&
+        model.retained &&
+        model.queryState !== QueryState.UNKNOWN &&
+        model.queryState !== queryState
+      ) {
+        throwMissedChange('The visibility or opacity of an actor');
+      }
+      model.queryState = queryState;
+      if (queryState === QueryState.OPAQUE) {
         renderPass.incrementOpaqueActorCount();
-      } else {
+      } else if (queryState === QueryState.TRANSLUCENT) {
         renderPass.incrementTranslucentActorCount();
       }
     }
@@ -342,9 +459,16 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.watching = false;
   model.watchedProperty = null;
   model.watchedBackfaceProperty = null;
-  model.watchedVersion = 0;
+  model.subtreeChanges = newChangeCounter();
+  model.watcher.setCounter(model.subtreeChanges);
   // the change version of the mapper node at the last buffer shift update
   model.shiftVersion = null;
+  // the subtree version and nested visibility after the last traversal,
+  // whether this frame does without traversing, and the last query result
+  model.retainedVersion = null;
+  model.retainedVisibility = false;
+  model.retained = false;
+  model.queryState = QueryState.UNKNOWN;
 
   // Object methods
   vtkWebGPUActor(publicAPI, model);

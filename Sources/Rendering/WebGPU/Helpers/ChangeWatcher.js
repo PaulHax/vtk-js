@@ -31,10 +31,19 @@ export function throwMissedChange(what) {
   throw new Error(`${what} changed without a modified event`);
 }
 
+// A counter that several watchers increase together, so that the view
+// nodes of one actor learn from one number that any of them saw a change.
+export function newChangeCounter() {
+  return { version: 0 };
+}
+
 export function newChangeWatcher() {
-  const state = { version: 0, subscriptions: new Map() };
+  const state = { version: 0, subscriptions: new Map(), counter: null };
   const onModified = () => {
     state.version++;
+    if (state.counter) {
+      state.counter.version++;
+    }
   };
 
   // Watches exactly the given objects, ignoring null entries. Objects that
@@ -64,11 +73,19 @@ export function newChangeWatcher() {
   function release() {
     state.subscriptions.forEach((subscription) => subscription?.unsubscribe());
     state.subscriptions.clear();
-    state.version++;
+    onModified();
+  }
+
+  // Also counts the changes on the given counter, or on none when null.
+  function setCounter(counter) {
+    state.counter = counter;
   }
 
   return {
     getVersion: () => state.version,
+    // Counts a change that no modified event signals.
+    signal: onModified,
+    setCounter,
     watch,
     release,
   };
@@ -108,6 +125,7 @@ export default {
   countSlowPath,
   getSlowPathCount,
   isVerifyingChanges,
+  newChangeCounter,
   newChangeWatcher,
   setVerifyChanges,
   throwMissedChange,
