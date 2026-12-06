@@ -1069,10 +1069,70 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     return inputs;
   }
 
+  // Everything prepareToDraw reads for one encoder, including the state it
+  // shares between encoders (buffers version, UBO send time), so that a
+  // preparation for another encoder in between does not go unnoticed.
+  function readDrawInputs(inputs, renderEncoder) {
+    readBufferInputs(inputs);
+    const actor = model.WebGPUActor.getRenderable();
+    inputs.push(
+      renderEncoder,
+      renderEncoder.getPipelineHash(),
+      model.depthOnlyPass,
+      model.selectionPass,
+      model.useRendererMatrix,
+      model.forceZValue,
+      actor.getBackfaceProperty?.(),
+      publicAPI.getMTime(),
+      model.renderable.getClippingPlanesMTime(),
+      model.WebGPURenderer.getStabilizedTime(),
+      model.WebGPURenderer,
+      model.SSBO,
+      model.additionalBindables,
+      model.buffersVersion,
+      model.UBO.getSendTime()
+    );
+    return inputs;
+  }
+
+  // Selection, skinning and textures still loading update every frame.
+  // Subclasses prepare from inputs of their own.
+  function canReuseDraw() {
+    return (
+      model.classHierarchy[model.classHierarchy.length - 1] ===
+        'vtkWebGPUCellArrayMapper' &&
+      !model.texturesPending &&
+      !model.WebGPURenderer.getSelector?.() &&
+      !getSkinningData(model.WebGPUActor.getRenderable())
+    );
+  }
+
+  // When nothing prepareToDraw reads changed since the last preparation for
+  // this encoder, the buffers, uniforms, bindings and pipeline are reused.
   const superPrepareToDraw = publicAPI.prepareToDraw;
   publicAPI.prepareToDraw = (renderEncoder) => {
     model.inputMTime = getInputMTime();
+    const cached = model.pipelines.get(renderEncoder);
+    const reusable = canReuseDraw();
+    if (
+      reusable &&
+      cached?.drawInputs &&
+      sameValues(
+        cached.drawInputs,
+        readDrawInputs(model.nextInputs, renderEncoder)
+      )
+    ) {
+      model.renderEncoder = renderEncoder;
+      model.pipelineHash = cached.pipelineHash;
+      model.pipeline = cached.pipeline;
+      return;
+    }
     superPrepareToDraw(renderEncoder);
+    const entry = model.pipelines.get(renderEncoder);
+    if (entry) {
+      entry.drawInputs =
+        reusable && canReuseDraw() ? readDrawInputs([], renderEncoder) : null;
+    }
   };
 
   function sameValues(a, b) {
