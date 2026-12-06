@@ -54,17 +54,33 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     }
   };
 
-  // The cell array mappers are leaves, so the camera pass visits only those
-  // that answer it.
-  publicAPI.traverseCameraPass = (renderPass) => {
-    publicAPI.apply(renderPass, true);
+  // The cell array mappers are leaves with the default traversal, which
+  // calls their handler of the pass before and after their (no) children,
+  // so the handler is called here directly.
+  publicAPI.traverse = (renderPass) => {
+    const traverseOperation = renderPass.getTraverseOperation();
+    const customTraverse = publicAPI[traverseOperation];
+    if (customTraverse) {
+      customTraverse(renderPass);
+      return;
+    }
+    const operation = renderPass.getOperation();
+    const handler = publicAPI[operation];
+    handler?.(true, renderPass);
     for (let i = 0; i < model.children.length; i++) {
       const child = model.children[i];
-      if (child.cameraPass || child.traverseCameraPass) {
-        child.traverse(renderPass);
+      const childTraverse = child[traverseOperation];
+      if (childTraverse) {
+        childTraverse(renderPass);
+      } else {
+        const childHandler = child[operation];
+        if (childHandler) {
+          childHandler(true, renderPass);
+          childHandler(false, renderPass);
+        }
       }
     }
-    publicAPI.apply(renderPass, false);
+    handler?.(false, renderPass);
   };
 
   // The modified time of a data set, read once per frame for the input in
