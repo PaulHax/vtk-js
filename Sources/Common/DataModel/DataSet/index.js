@@ -105,12 +105,16 @@ function vtkDataSet(publicAPI, model) {
   };
 
   const superGetMTime = publicAPI.getMTime;
-  publicAPI.getMTime = () =>
-    DATASET_FIELDS.reduce(
-      (mTime, fieldName) =>
-        Math.max(mTime, model[fieldName]?.getMTime() ?? mTime),
-      superGetMTime()
-    );
+  publicAPI.getMTime = () => {
+    let mtime = superGetMTime();
+    for (let i = 0; i < DATASET_FIELDS.length; i++) {
+      const fieldMTime = model[DATASET_FIELDS[i]]?.getMTime() ?? mtime;
+      if (fieldMTime > mtime) {
+        mtime = fieldMTime;
+      }
+    }
+    return mtime;
+  };
 
   publicAPI.initialize = () => {
     DATASET_FIELDS.forEach((fieldName) => model[fieldName]?.initialize());
