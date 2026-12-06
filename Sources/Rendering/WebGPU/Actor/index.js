@@ -31,8 +31,29 @@ function vtkWebGPUActor(publicAPI, model) {
       publicAPI.prepareNodes();
       publicAPI.addMissingNode(model.renderable.getMapper());
       publicAPI.removeUnusedNodes();
-      updateBufferShift();
+      if (model.renderable.getNestedVisibility()) {
+        updateBufferShift();
+      }
     }
+  };
+
+  // A hidden actor draws nothing, so its mapper nodes skip the passes that
+  // prepare drawing. They build again in the first frame the actor is shown.
+  function traverseMapperIfVisible(renderPass) {
+    publicAPI.apply(renderPass, true);
+    if (model.children[0] && model.renderable.getNestedVisibility()) {
+      model.children[0].traverse(renderPass);
+    }
+    publicAPI.apply(renderPass, false);
+  }
+
+  publicAPI.traverseBuildPass = traverseMapperIfVisible;
+  publicAPI.traverseCameraPass = traverseMapperIfVisible;
+
+  // Only the actor itself answers the query pass.
+  publicAPI.traverseQueryPass = (renderPass) => {
+    publicAPI.apply(renderPass, true);
+    publicAPI.apply(renderPass, false);
   };
 
   // render both opaque and translucent actors
@@ -124,7 +145,26 @@ function vtkWebGPUActor(publicAPI, model) {
   // so moving the camera or the actor never repacks vertices; the matrices
   // carry those changes.
   function updateBufferShift() {
-    const center = model.renderable.getMapper()?.getCenter?.() ?? [0, 0, 0];
+    // The center comes from the bounds, which change only with the mapper or
+    // its input.
+    const mapper = model.renderable.getMapper();
+    const input = mapper?.getInputData?.();
+    const boundsInputs = model.boundsInputs;
+    const mapperTime = mapper?.getMTime();
+    const inputTime = input?.getMTime?.();
+    if (
+      boundsInputs[0] === mapper &&
+      boundsInputs[1] === mapperTime &&
+      boundsInputs[2] === input &&
+      boundsInputs[3] === inputTime
+    ) {
+      return;
+    }
+    boundsInputs[0] = mapper;
+    boundsInputs[1] = mapperTime;
+    boundsInputs[2] = input;
+    boundsInputs[3] = inputTime;
+    const center = mapper?.getCenter?.() ?? [0, 0, 0];
     for (let axis = 0; axis < 3; axis++) {
       if (model.bufferShift[axis] !== -center[axis]) {
         model.bufferShift[axis] = -center[axis];
@@ -221,6 +261,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   macro.get(publicAPI, model, ['propID', 'keyMatricesTime']);
 
   model.bufferShift = [0, 0, 0, 0];
+  // mapper, mapper mtime, input, input mtime of the current buffer shift
+  model.boundsInputs = [];
 
   // Object methods
   vtkWebGPUActor(publicAPI, model);

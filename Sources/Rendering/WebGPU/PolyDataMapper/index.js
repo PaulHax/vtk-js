@@ -41,6 +41,25 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       return;
     }
 
+    // The cell array mappers depend on the cell arrays of the input and on
+    // the edge visibility only.
+    const edgeVisibility = model.WebGPUActor.getRenderable()
+      .getProperty()
+      .getEdgeVisibility();
+    const cellInputs = model.cellInputs;
+    if (
+      cellInputs[0] === poly &&
+      cellInputs[1] === poly.getMTime() &&
+      cellInputs[2] === edgeVisibility &&
+      cellInputs[3] === model.renderable
+    ) {
+      return;
+    }
+    cellInputs[0] = poly;
+    cellInputs[1] = poly.getMTime();
+    cellInputs[2] = edgeVisibility;
+    cellInputs[3] = model.renderable;
+
     const prims = [
       poly.getVerts(),
       poly.getLines(),
@@ -139,6 +158,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   vtkViewNode.extend(publicAPI, model, initialValues);
 
   model.primitives = [];
+  // input, input mtime, edge visibility, renderable of the cell mappers
+  model.cellInputs = [];
 
   // Object methods
   vtkWebGPUPolyDataMapper(publicAPI, model);
