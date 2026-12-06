@@ -28,12 +28,33 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       }
 
       const poly = model.renderable.getInputData();
+      model.input = poly;
+      model.inputMTime = poly?.getMTime();
 
-      model.renderable.mapScalars(poly, 1.0);
+      // The mapped colors depend only on the mapper, its lookup table and
+      // the input.
+      const mapperMTime = model.renderable.getMTime();
+      const colorInputs = model.colorInputs;
+      if (
+        colorInputs[0] !== poly ||
+        colorInputs[1] !== model.inputMTime ||
+        colorInputs[2] !== mapperMTime
+      ) {
+        model.renderable.mapScalars(poly, 1.0);
+        colorInputs[0] = poly;
+        colorInputs[1] = model.inputMTime;
+        colorInputs[2] = model.renderable.getMTime();
+      }
 
       publicAPI.updateCellArrayMappers(poly);
     }
   };
+
+  // The modified time of a data set, read once per frame for the input in
+  // the build pass. The passes that follow the build pass in the same
+  // render use it, as nothing modifies the input between them.
+  publicAPI.getDataSetMTime = (dataSet) =>
+    dataSet === model.input ? model.inputMTime : dataSet?.getMTime();
 
   publicAPI.updateCellArrayMappers = (poly) => {
     if (!poly) {
@@ -47,7 +68,7 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       .getProperty()
       .getEdgeVisibility();
     const cellInputs = model.cellInputs;
-    const polyMTime = poly.getMTime();
+    const polyMTime = publicAPI.getDataSetMTime(poly);
     if (
       cellInputs[0] === poly &&
       cellInputs[1] === polyMTime &&
@@ -161,6 +182,10 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.primitives = [];
   // input, input mtime, edge visibility, renderable of the cell mappers
   model.cellInputs = [];
+  // input, input mtime, mapper mtime of the mapped colors
+  model.colorInputs = [];
+  model.input = null;
+  model.inputMTime = undefined;
 
   // Object methods
   vtkWebGPUPolyDataMapper(publicAPI, model);

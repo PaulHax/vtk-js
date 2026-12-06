@@ -31,9 +31,9 @@ function vtkWebGPUActor(publicAPI, model) {
       publicAPI.prepareNodes();
       publicAPI.addMissingNode(model.renderable.getMapper());
       publicAPI.removeUnusedNodes();
-      if (model.renderable.getNestedVisibility()) {
-        updateBufferShift();
-      }
+    } else if (model.renderable.getNestedVisibility()) {
+      // After the mapper node built, so the input is up to date.
+      updateBufferShift();
     }
   };
 
@@ -135,10 +135,8 @@ function vtkWebGPUActor(publicAPI, model) {
     }
   };
 
-  publicAPI.getBufferShift = (wgpuRen) => {
-    publicAPI.getKeyMatrices(wgpuRen);
-    return model.bufferShift;
-  };
+  // The shift changes only in the build pass, never in getKeyMatrices.
+  publicAPI.getBufferShift = () => model.bufferShift;
 
   // Buffers store model coordinates relative to the center of the mapper's
   // bounds, updated once per frame. The shift depends only on the geometry,
@@ -151,7 +149,10 @@ function vtkWebGPUActor(publicAPI, model) {
     const input = mapper?.getInputData?.();
     const boundsInputs = model.boundsInputs;
     const mapperTime = mapper?.getMTime();
-    const inputTime = input?.getMTime?.();
+    const mapperNode = model.children[0];
+    const inputTime = mapperNode?.getDataSetMTime
+      ? mapperNode.getDataSetMTime(input)
+      : input?.getMTime?.();
     if (
       boundsInputs[0] === mapper &&
       boundsInputs[1] === mapperTime &&

@@ -129,12 +129,15 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     const utime = model.UBO.getSendTime();
     // Recentering changes the matrices without touching the actor.
     const keyMats = model.WebGPUActor.getKeyMatrices(model.WebGPURenderer);
+    // The actor mtime includes its property and backface property, but an
+    // actor does not count as modified when it is given a property object
+    // that it had before.
     const materialChanged =
       !!selector ||
+      model.uboProperty !== ppty ||
+      model.uboBackfaceProperty !== backfaceProperty ||
       publicAPI.getMTime() > utime ||
       actor.getMTime() > utime ||
-      ppty.getMTime() > utime ||
-      backfaceProperty.getMTime() > utime ||
       model.renderable.getMTime() > utime ||
       clippingPlanesMTime > utime;
     if (
@@ -158,6 +161,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     // A recentering or a new actor transform alone changes only the
     // matrices and the clipping planes.
     if (materialChanged) {
+      model.uboProperty = ppty;
+      model.uboBackfaceProperty = backfaceProperty;
       // Detect negative-determinant model matrix (odd reflections / negative scale)
       const mcwc = actor.getMatrix();
       const upper3x3 = mat3.fromMat4(mat3.create(), mcwc);
@@ -944,12 +949,22 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     model.pipelineHash = pipelineHash;
   };
 
+  // The deep modified time of the input. A poly data mapper that owns this
+  // mapper reads it once per frame for all its cell array mappers.
+  function getInputMTime() {
+    const owner = model._parent;
+    return owner?.getDataSetMTime
+      ? owner.getDataSetMTime(model.currentInput)
+      : model.currentInput?.getMTime();
+  }
+
   // Everything that the pipeline hash is computed from, for the current
   // render encoder. Subclasses compute their hash from the same inputs.
-  function getPipelineInputs() {
+  function readPipelineInputs(inputs) {
     const renderer = model.WebGPURenderer;
     const selector = renderer?.getSelector?.();
-    return [
+    inputs.length = 0;
+    inputs.push(
       model.device,
       model.renderEncoder.getPipelineHash(),
       model.depthOnlyPass,
@@ -957,23 +972,25 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       model.useRendererMatrix,
       model.forceZValue,
       model.buffersVersion,
-      model.currentInput?.getMTime(),
+      model.inputMTime,
       model.renderable.getMTime(),
       model.WebGPUActor?.getRenderable?.()?.getMTime(),
+      model.WebGPUActor?.getRenderable?.()?.getProperty?.(),
       model.SSBO,
       model._hasSkinning,
       model._skinJointCount,
       renderer?.getOpaqueColorTextureView?.(),
       selector,
-      selector?.getFieldAssociation(),
-    ];
+      selector?.getFieldAssociation()
+    );
+    return inputs;
   }
 
   // A mapper draws with one encoder per pass, so the pipeline of each
   // encoder is kept until its inputs change.
   const superUpdatePipeline = publicAPI.updatePipeline;
   publicAPI.updatePipeline = () => {
-    const inputs = getPipelineInputs();
+    const inputs = readPipelineInputs(model.nextInputs);
     const cached = model.pipelines.get(model.renderEncoder);
     if (cached && sameValues(cached.inputs, inputs)) {
       model.pipelineHash = cached.pipelineHash;
@@ -982,7 +999,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     }
     superUpdatePipeline();
     model.pipelines.set(model.renderEncoder, {
-      inputs,
+      inputs: inputs.slice(),
       pipelineHash: model.pipelineHash,
       pipeline: model.pipeline,
     });
@@ -1013,28 +1030,30 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   // Everything that the textures, the vertex input and the cell storage are
   // derived from. When none of it changed since they were built, they are
   // reused as they are.
-  function getBufferInputs() {
+  // The mapper mtime includes its lookup table.
+  function readBufferInputs(inputs) {
     const actor = model.WebGPUActor.getRenderable();
     const mapper = model.renderable;
     const renderer = model.WebGPURenderer;
     const shift = model.WebGPUActor.getBufferShift(renderer);
     const selector = renderer.getSelector?.();
     const opaqueView = renderer.getOpaqueColorTextureView?.();
-    const inputs = [
+    inputs.length = 0;
+    inputs.push(
       model.device,
       model.currentInput,
-      model.currentInput?.getMTime(),
+      model.inputMTime,
       model.cellArray,
       model.primitiveType,
       model.cellOffset,
       mapper,
       mapper.getMTime(),
-      mapper.getLookupTable?.()?.getMTime(),
       mapper.getColorMapColors?.(),
       mapper.getColorCoordinates?.(),
       mapper.getColorTextureMap?.(),
       actor,
       actor.getMTime(),
+      actor.getProperty(),
       renderer.getRenderable().getEnvironmentTexture?.(),
       selector,
       selector?.getFieldAssociation(),
@@ -1042,13 +1061,19 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       opaqueView?.getTexture(),
       shift[0],
       shift[1],
-      shift[2],
-    ];
+      shift[2]
+    );
     for (let i = 0; i < model.sourceTextures.length; i++) {
       inputs.push(model.sourceTextures[i], model.sourceTextures[i].getMTime());
     }
     return inputs;
   }
+
+  const superPrepareToDraw = publicAPI.prepareToDraw;
+  publicAPI.prepareToDraw = (renderEncoder) => {
+    model.inputMTime = getInputMTime();
+    superPrepareToDraw(renderEncoder);
+  };
 
   function sameValues(a, b) {
     if (!a || a.length !== b.length) {
@@ -1065,7 +1090,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   publicAPI.updateBuffers = () => {
     if (
       model.texturesPending ||
-      !sameValues(model.bufferInputs, getBufferInputs())
+      !sameValues(model.bufferInputs, readBufferInputs(model.nextInputs))
     ) {
       // handle textures if not edges
       if (
@@ -1089,7 +1114,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
         vbo.getSizeInBytes() / vbo.getStrideInBytes()
       );
       publicAPI.setTopology(publicAPI.getTopologyFromUsage(model.usage));
-      model.bufferInputs = getBufferInputs();
+      model.bufferInputs = readBufferInputs(model.bufferInputs ?? []);
       model.buffersVersion++;
     }
 
@@ -1275,6 +1300,12 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.sourceTextures = [];
   model.texturesPending = false;
   model.bufferInputs = null;
+  // scratch list for reading the buffer or pipeline inputs of a frame
+  model.nextInputs = [];
+  model.inputMTime = undefined;
+  // the properties the material values of the UBO come from
+  model.uboProperty = null;
+  model.uboBackfaceProperty = null;
   model.buffersVersion = 0;
   // render encoder -> { inputs, pipelineHash, pipeline }
   model.pipelines = new WeakMap();
