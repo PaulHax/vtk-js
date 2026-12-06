@@ -932,6 +932,57 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     model.pipelineHash = pipelineHash;
   };
 
+  // Everything that the pipeline hash is computed from, for the current
+  // render encoder. Subclasses compute their hash from the same inputs.
+  function getPipelineInputs() {
+    const renderer = model.WebGPURenderer;
+    const selector = renderer?.getSelector?.();
+    return [
+      model.device,
+      model.renderEncoder.getPipelineHash(),
+      model.depthOnlyPass,
+      model.selectionPass,
+      model.useRendererMatrix,
+      model.forceZValue,
+      model.buffersVersion,
+      model.currentInput?.getMTime(),
+      model.renderable.getMTime(),
+      model.WebGPUActor?.getRenderable?.()?.getMTime(),
+      model.SSBO,
+      model._hasSkinning,
+      model._skinJointCount,
+      renderer?.getOpaqueColorTextureView?.(),
+      selector,
+      selector?.getFieldAssociation(),
+    ];
+  }
+
+  // A mapper draws with one encoder per pass, so the pipeline of each
+  // encoder is kept until its inputs change.
+  const superUpdatePipeline = publicAPI.updatePipeline;
+  publicAPI.updatePipeline = () => {
+    const inputs = getPipelineInputs();
+    const cached = model.pipelines.get(model.renderEncoder);
+    if (cached && sameValues(cached.inputs, inputs)) {
+      model.pipelineHash = cached.pipelineHash;
+      model.pipeline = cached.pipeline;
+      return;
+    }
+    superUpdatePipeline();
+    model.pipelines.set(model.renderEncoder, {
+      inputs,
+      pipelineHash: model.pipelineHash,
+      pipeline: model.pipeline,
+    });
+  };
+
+  const superReleaseGraphicsResources = publicAPI.releaseGraphicsResources;
+  publicAPI.releaseGraphicsResources = () => {
+    model.bufferInputs = null;
+    model.pipelines = new WeakMap();
+    superReleaseGraphicsResources();
+  };
+
   // The IO structs are always replaced last, after all other replacements
   // (also those of subclasses) used vtkCellId() and input.colorTCoordVS.
   const superReplaceShaderIOStructs = publicAPI.replaceShaderIOStructs;
@@ -947,28 +998,90 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     ...model.activeCellStorage,
   ];
 
+  // Everything that the textures, the vertex input and the cell storage are
+  // derived from. When none of it changed since they were built, they are
+  // reused as they are.
+  function getBufferInputs() {
+    const actor = model.WebGPUActor.getRenderable();
+    const mapper = model.renderable;
+    const renderer = model.WebGPURenderer;
+    const shift = model.WebGPUActor.getBufferShift(renderer);
+    const selector = renderer.getSelector?.();
+    const opaqueView = renderer.getOpaqueColorTextureView?.();
+    const inputs = [
+      model.device,
+      model.currentInput,
+      model.currentInput?.getMTime(),
+      model.cellArray,
+      model.primitiveType,
+      model.cellOffset,
+      mapper,
+      mapper.getMTime(),
+      mapper.getLookupTable?.()?.getMTime(),
+      mapper.getColorMapColors?.(),
+      mapper.getColorCoordinates?.(),
+      mapper.getColorTextureMap?.(),
+      actor,
+      actor.getMTime(),
+      renderer.getRenderable().getEnvironmentTexture?.(),
+      selector,
+      selector?.getFieldAssociation(),
+      opaqueView,
+      opaqueView?.getTexture(),
+      shift[0],
+      shift[1],
+      shift[2],
+    ];
+    for (let i = 0; i < model.sourceTextures.length; i++) {
+      inputs.push(model.sourceTextures[i], model.sourceTextures[i].getMTime());
+    }
+    return inputs;
+  }
+
+  function sameValues(a, b) {
+    if (!a || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   publicAPI.updateBuffers = () => {
-    // handle textures if not edges
     if (
-      model.primitiveType !== PrimitiveTypes.TriangleEdges &&
-      model.primitiveType !== PrimitiveTypes.TriangleStripEdges
+      model.texturesPending ||
+      !sameValues(model.bufferInputs, getBufferInputs())
     ) {
-      publicAPI.updateTextures();
+      // handle textures if not edges
+      if (
+        model.primitiveType !== PrimitiveTypes.TriangleEdges &&
+        model.primitiveType !== PrimitiveTypes.TriangleStripEdges
+      ) {
+        publicAPI.updateTextures();
+      }
+
+      const rep = model.WebGPUActor.getRenderable()
+        .getProperty()
+        .getRepresentation();
+
+      // handle per primitive type
+      model.usage = publicAPI.getUsage(rep, model.primitiveType);
+      publicAPI.buildVertexInput();
+      publicAPI.updateCellScalarSSBO();
+
+      const vbo = model.vertexInput.getBuffer('vertexBC');
+      publicAPI.setNumberOfVertices(
+        vbo.getSizeInBytes() / vbo.getStrideInBytes()
+      );
+      publicAPI.setTopology(publicAPI.getTopologyFromUsage(model.usage));
+      model.bufferInputs = getBufferInputs();
+      model.buffersVersion++;
     }
 
     const actor = model.WebGPUActor.getRenderable();
-    const rep = actor.getProperty().getRepresentation();
-
-    // handle per primitive type
-    model.usage = publicAPI.getUsage(rep, model.primitiveType);
-    publicAPI.buildVertexInput();
-    publicAPI.updateCellScalarSSBO();
-
-    const vbo = model.vertexInput.getBuffer('vertexBC');
-    publicAPI.setNumberOfVertices(
-      vbo.getSizeInBytes() / vbo.getStrideInBytes()
-    );
-    publicAPI.setTopology(publicAPI.getTopologyFromUsage(model.usage));
     publicAPI.updateUBO();
     publicAPI.updateSkinSSBO();
     // The skin or cell color SSBO of this mapper. An SSBO that an other
@@ -1147,6 +1260,12 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.cellTCoordComponents = 0;
 
   model.textures = [];
+  model.sourceTextures = [];
+  model.texturesPending = false;
+  model.bufferInputs = null;
+  model.buffersVersion = 0;
+  // render encoder -> { inputs, pipelineHash, pipeline }
+  model.pipelines = new WeakMap();
   model.clipPlanes = Array.from({ length: MAX_CLIPPING_PLANES }, () => [
     0.0, 0.0, 0.0, 0.0,
   ]);
