@@ -10,6 +10,11 @@ import vtkProperty from 'vtk.js/Sources/Rendering/Core/Property';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
+import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
+import {
+  isVerifyingChanges,
+  setVerifyChanges,
+} from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ChangeWatcher';
 import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffer';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
@@ -59,7 +64,7 @@ function createTexture(gc, image, interpolate = false) {
 // A 4 x 4 plane at the origin in front of a parallel camera on a blue
 // background, drawn unlit, with a function that renders a frame and returns
 // the RGB at a point of the view given in fractions of its width and height.
-async function createScene(gc, { texture = true } = {}) {
+async function createScene(gc, { texture = true, polyData: input } = {}) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
   const renderer = gc.registerResource(
     vtkRenderer.newInstance({ background: [0, 0, 1] })
@@ -77,7 +82,7 @@ async function createScene(gc, { texture = true } = {}) {
     view.initialize();
   });
 
-  const polyData = createPlane(gc);
+  const polyData = input ?? createPlane(gc);
   const mapper = gc.registerResource(vtkMapper.newInstance());
   mapper.setInputData(polyData);
   mapper.setStatic(true);
@@ -570,5 +575,185 @@ webgpuIt(
         expect(dominant(await scene.rgbAt())).toBe('green');
       }
     });
+  }
+);
+
+// A plane drawn unlit in one color, a fifth of the view wide, centered at x
+// in world coordinates.
+function addPlaneActor(scene, polyData, rgb, x) {
+  const mapper = scene.gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputData(polyData);
+  mapper.setStatic(true);
+  const actor = scene.gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  actor.getProperty().setLighting(false);
+  actor.getProperty().setColor(...rgb.map((c) => c / 255));
+  actor.setScale(0.2, 0.2, 1);
+  actor.setPosition(x, 0, 1);
+  scene.renderer.addActor(actor);
+  return actor;
+}
+
+function movePoints(polyData, dx) {
+  const points = polyData.getPoints();
+  const values = points.getData();
+  for (let i = 0; i < values.length; i += 3) {
+    values[i] += dx;
+  }
+  points.modified();
+}
+
+// Runs a test once with the modified times polled as well and once without.
+function eachVerifyMode(name, body) {
+  [false, true].forEach((verify) => {
+    webgpuIt(`${name}${verify ? ', polling as well' : ''}`, async () => {
+      const previous = isVerifyingChanges();
+      setVerifyChanges(verify);
+      try {
+        await body();
+      } finally {
+        setVerifyChanges(previous);
+      }
+    });
+  });
+}
+
+// The left and right planes, at a quarter and three quarters of the view.
+async function expectLeftRight(scene, left, right) {
+  for (let i = 0; i < 2; i++) {
+    expectRGB(await scene.rgbAt(0.25), left);
+    expectRGB(await scene.rgbAt(0.75), right);
+  }
+}
+
+eachVerifyMode(
+  'WebGPU meshes follow edits of poly data, arrays and properties shared between actors',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      scene.renderer.removeActor(scene.actor);
+      const shared = createPlane(scene.gc);
+      const left = addPlaneActor(scene, shared, RED, -0.5);
+      const right = addPlaneActor(scene, shared, GREEN, 0.5);
+      await expectLeftRight(scene, RED, GREEN);
+
+      // One poly data edited in place
+      movePoints(shared, 10);
+      await expectLeftRight(scene, BACKGROUND, BACKGROUND);
+      movePoints(shared, -10);
+      await expectLeftRight(scene, RED, GREEN);
+
+      // One points array in two poly data
+      const other = createPlane(scene.gc);
+      other.setPoints(shared.getPoints());
+      right.getMapper().setInputData(other);
+      await expectLeftRight(scene, RED, GREEN);
+      movePoints(shared, 10);
+      await expectLeftRight(scene, BACKGROUND, BACKGROUND);
+      movePoints(other, -10);
+      await expectLeftRight(scene, RED, GREEN);
+
+      // One property for two actors
+      right.setProperty(left.getProperty());
+      await expectLeftRight(scene, RED, RED);
+      left.getProperty().setColor(1, 1, 0);
+      await expectLeftRight(scene, YELLOW, YELLOW);
+
+      // The same edits twice between two frames
+      left.getProperty().setColor(1, 1, 1);
+      left.getProperty().setColor(0, 1, 0);
+      movePoints(shared, 5);
+      movePoints(shared, 5);
+      await expectLeftRight(scene, BACKGROUND, BACKGROUND);
+      movePoints(shared, -5);
+      movePoints(shared, -5);
+      await expectLeftRight(scene, GREEN, GREEN);
+    });
+  }
+);
+
+eachVerifyMode(
+  'WebGPU meshes follow edits made while their actor is removed',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      await expectFrames(scene, RED);
+
+      // Removed, edited and added again
+      scene.renderer.removeActor(scene.actor);
+      await expectFrames(scene, BACKGROUND);
+      scene.actor.getProperty().setColor(0, 1, 0);
+      movePoints(scene.polyData, 10);
+      await expectFrames(scene, BACKGROUND);
+      scene.renderer.addActor(scene.actor);
+      await expectFrames(scene, BACKGROUND);
+      movePoints(scene.polyData, -10);
+      await expectFrames(scene, GREEN);
+
+      // Removed for good, then edited
+      scene.renderer.removeActor(scene.actor);
+      await expectFrames(scene, BACKGROUND);
+      scene.actor.getProperty().setColor(1, 1, 0);
+      movePoints(scene.polyData, 1);
+      scene.mapper.modified();
+      await expectFrames(scene, BACKGROUND);
+    });
+  }
+);
+
+eachVerifyMode(
+  'WebGPU meshes follow lookup tables edited in place',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const scalars = vtkDataArray.newInstance({
+        numberOfComponents: 1,
+        values: new Float32Array(scene.polyData.getNumberOfPoints()).fill(0.5),
+      });
+      scene.polyData.getPointData().setScalars(scalars);
+      const lut = vtkColorTransferFunction.newInstance();
+      lut.addRGBPoint(0, 0, 1, 0);
+      lut.addRGBPoint(1, 0, 1, 0);
+      scene.mapper.setLookupTable(lut);
+      scene.mapper.setUseLookupTableScalarRange(true);
+      scene.mapper.setScalarVisibility(true);
+      await expectFrames(scene, GREEN);
+
+      lut.removeAllPoints();
+      lut.addRGBPoint(0, 1, 1, 0);
+      lut.addRGBPoint(1, 1, 1, 0);
+      await expectFrames(scene, YELLOW);
+      lut.removeAllPoints();
+      lut.addRGBPoint(0, 1, 1, 1);
+      lut.addRGBPoint(1, 1, 1, 1);
+      await expectFrames(scene, WHITE);
+    });
+  }
+);
+
+eachVerifyMode(
+  'WebGPU meshes follow edits made between renders of two windows sharing data',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const first = await createScene(gc, { texture: false });
+      const second = await createScene(gc, {
+        texture: false,
+        polyData: first.polyData,
+      });
+      second.actor.setProperty(first.actor.getProperty());
+      await expectFrames(first, RED);
+      await expectFrames(second, RED);
+
+      movePoints(first.polyData, 10);
+      await expectFrames(second, BACKGROUND);
+      await expectFrames(first, BACKGROUND);
+      movePoints(first.polyData, -10);
+      first.actor.getProperty().setColor(0, 1, 0);
+      await expectFrames(first, GREEN);
+      await expectFrames(second, GREEN);
+      first.actor.getProperty().setColor(1, 1, 0);
+      expectRGB(await second.rgbAt(), YELLOW);
+      expectRGB(await first.rgbAt(), YELLOW);
+    } finally {
+      gc.releaseResources();
+    }
   }
 );

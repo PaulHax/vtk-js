@@ -30,6 +30,17 @@ function getLightTypeIndex(light) {
   return 1;
 }
 
+// Draw keys are unique across renderers and encoders.
+let lastDrawKey = 0;
+
+function updateValue(values, index, value) {
+  if (values[index] === value) {
+    return false;
+  }
+  values[index] = value;
+  return true;
+}
+
 // ----------------------------------------------------------------------------
 // vtkWebGPURenderer methods
 // ----------------------------------------------------------------------------
@@ -431,6 +442,38 @@ function vtkWebGPURenderer(publicAPI, model) {
 
   publicAPI.getStabilizedTime = () => model.stabilizedTime.getMTime();
 
+  // A number, for one render encoder, that changes whenever something
+  // renderer wide that a mapper prepares its draw from changes: the
+  // stabilized center, the encoder configuration, the device, the opaque
+  // color texture, the selector and the environment texture.
+  publicAPI.getDrawKey = (renderEncoder) => {
+    let entry = model.drawKeys.get(renderEncoder);
+    if (!entry) {
+      entry = { values: [], key: 0 };
+      model.drawKeys.set(renderEncoder, entry);
+    }
+    const values = entry.values;
+    const opaqueView = model.opaqueColorTextureView;
+    const selector = model.selector;
+    let changed = updateValue(values, 0, model.stabilizedTime.getMTime());
+    changed =
+      updateValue(values, 1, renderEncoder.getPipelineHash()) || changed;
+    changed = updateValue(values, 2, model._parent?.getDevice()) || changed;
+    changed = updateValue(values, 3, opaqueView) || changed;
+    changed = updateValue(values, 4, opaqueView?.getTexture()) || changed;
+    changed = updateValue(values, 5, selector) || changed;
+    changed =
+      updateValue(values, 6, selector?.getFieldAssociation()) || changed;
+    changed =
+      updateValue(values, 7, model.renderable.getEnvironmentTexture?.()) ||
+      changed;
+    if (changed) {
+      lastDrawKey++;
+      entry.key = lastDrawKey;
+    }
+    return entry.key;
+  };
+
   publicAPI.releaseGraphicsResources = () => {
     if (model.selector !== null) {
       model.selector.releaseGraphicsResources();
@@ -510,6 +553,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.stabilizedTime = {};
   macro.obj(model.stabilizedTime, { mtime: 0 });
 
+  // render encoder -> renderer wide draw inputs and their key
+  model.drawKeys = new WeakMap();
   // the number of lights the storage buffer was laid out for
   model.SSBOLightCount = null;
 

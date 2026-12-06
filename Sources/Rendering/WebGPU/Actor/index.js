@@ -6,6 +6,12 @@ import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
+import {
+  countSlowPath,
+  isVerifyingChanges,
+  newChangeWatcher,
+  throwMissedChange,
+} from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ChangeWatcher';
 
 const { CoordinateSystem } = vtkProp;
 
@@ -32,6 +38,7 @@ function vtkWebGPUActor(publicAPI, model) {
       if (model.propID === undefined) {
         model.propID = model.WebGPURenderWindow.getUniquePropID();
       }
+      watchActor();
       // The only child is the node of the mapper.
       const mapper = model.renderable.getMapper();
       if (
@@ -44,8 +51,60 @@ function vtkWebGPUActor(publicAPI, model) {
       }
     } else if (model.renderable.getNestedVisibility()) {
       // After the mapper node built, so the input is up to date.
-      updateBufferShift();
+      const version = model.children[0]?.getChangeVersion?.() ?? null;
+      if (version === null || version !== model.shiftVersion) {
+        if (updateBufferShift()) {
+          countSlowPath();
+        }
+        model.shiftVersion = version;
+      } else if (isVerifyingChanges() && updateBufferShift()) {
+        throwMissedChange('The mapper or the input of an actor');
+      }
     }
+  };
+
+  // Setting a property does not modify the actor, so the property objects
+  // are compared on every build.
+  function watchActor() {
+    const actor = model.renderable;
+    const property = actor.getProperty();
+    const backfaceProperty = actor.getBackfaceProperty?.() ?? null;
+    if (
+      !model.watching ||
+      property !== model.watchedProperty ||
+      backfaceProperty !== model.watchedBackfaceProperty
+    ) {
+      model.watcher.watch([actor, property, backfaceProperty]);
+      model.watchedProperty = property;
+      model.watchedBackfaceProperty = backfaceProperty;
+      model.watching = true;
+      model.watchedVersion++;
+    }
+  }
+
+  // Changes whenever the actor, its property or its backface property is
+  // modified or replaced. Null for subclasses, whose matrices can depend on
+  // more, such as the camera of a follower.
+  publicAPI.getChangeVersion = () =>
+    model.renderable.getClassName() === 'vtkActor'
+      ? model.watcher.getVersion() + model.watchedVersion
+      : null;
+
+  function releaseWatcher() {
+    model.watcher.release();
+    model.watching = false;
+    model.watchedProperty = null;
+    model.watchedBackfaceProperty = null;
+  }
+
+  publicAPI.releaseGraphicsResources = () => {
+    releaseWatcher();
+  };
+
+  const superDelete = publicAPI.delete;
+  publicAPI.delete = () => {
+    releaseWatcher();
+    superDelete();
   };
 
   // A hidden actor draws nothing, so its mapper nodes skip the passes that
@@ -170,7 +229,7 @@ function vtkWebGPUActor(publicAPI, model) {
       boundsInputs[2] === input &&
       boundsInputs[3] === inputTime
     ) {
-      return;
+      return false;
     }
     boundsInputs[0] = mapper;
     boundsInputs[1] = mapperTime;
@@ -183,6 +242,7 @@ function vtkWebGPUActor(publicAPI, model) {
         shiftChanged = true;
       }
     }
+    return true;
   }
 
   publicAPI.getKeyMatrices = (wgpuRen) => {
@@ -277,6 +337,14 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.boundsInputs = [];
   // the parent node the WebGPU renderer and render window were found from
   model.contextParent = null;
+  // the actor, its property and its backface property
+  model.watcher = newChangeWatcher();
+  model.watching = false;
+  model.watchedProperty = null;
+  model.watchedBackfaceProperty = null;
+  model.watchedVersion = 0;
+  // the change version of the mapper node at the last buffer shift update
+  model.shiftVersion = null;
 
   // Object methods
   vtkWebGPUActor(publicAPI, model);

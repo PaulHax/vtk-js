@@ -41,6 +41,12 @@ import replaceShaderColorHelper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayM
 import replaceShaderTCoordHelper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Replacements/TCoord';
 import replaceShaderSelectHelper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Replacements/Select';
 import replaceShaderAlphaHelper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Replacements/Alpha';
+import {
+  countSlowPath,
+  isVerifyingChanges,
+  newChangeWatcher,
+  throwMissedChange,
+} from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ChangeWatcher';
 
 const { Resolve } = CoincidentTopologyHelper;
 const { FieldAssociations } = vtkDataSet;
@@ -1015,7 +1021,16 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     model.bufferInputs = null;
     model.drawRecord = null;
     model.pipelines = new WeakMap();
+    model.textureWatcher.release();
+    model.bindableWatcher.release();
     superReleaseGraphicsResources();
+  };
+
+  const superDelete = publicAPI.delete;
+  publicAPI.delete = () => {
+    model.textureWatcher.release();
+    model.bindableWatcher.release();
+    superDelete();
   };
 
   // The IO structs are always replaced last, after all other replacements
@@ -1113,12 +1128,56 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     );
   }
 
+  // Changes whenever the actor, the poly data mapper or the textures of
+  // this mapper see a modified event. Null when one of them is not watched,
+  // and this mapper then polls the modified times instead.
+  function getChangeVersion() {
+    const actorVersion = model.WebGPUActor.getChangeVersion?.();
+    const mapperVersion = model._parent?.getChangeVersion?.();
+    if (actorVersion == null || mapperVersion == null) {
+      return null;
+    }
+    return actorVersion + mapperVersion + model.textureWatcher.getVersion();
+  }
+
+  function isUnchanged(cached, renderEncoder) {
+    return (
+      cached.changeVersion !== null &&
+      cached.changeVersion === getChangeVersion() &&
+      cached.drawKey === model.WebGPURenderer.getDrawKey(renderEncoder) &&
+      cached.nodeMTime === publicAPI.getMTime() &&
+      cached.depthOnlyPass === model.depthOnlyPass &&
+      cached.selectionPass === model.selectionPass &&
+      !getSkinningData(model.WebGPUActor.getRenderable())
+    );
+  }
+
+  function reusePrepared(cached, renderEncoder) {
+    model.renderEncoder = renderEncoder;
+    model.pipelineHash = cached.pipelineHash;
+    model.pipeline = cached.pipeline;
+  }
+
   // When nothing prepareToDraw reads changed since the last preparation for
   // this encoder, the buffers, uniforms, bindings and pipeline are reused.
+  // Watched mappers learn that from modified events, the others poll.
   const superPrepareToDraw = publicAPI.prepareToDraw;
   publicAPI.prepareToDraw = (renderEncoder) => {
     model.inputMTime = getInputMTime();
     const cached = model.pipelines.get(renderEncoder);
+    if (cached?.drawInputs && isUnchanged(cached, renderEncoder)) {
+      if (
+        isVerifyingChanges() &&
+        !sameValues(
+          cached.drawInputs,
+          readDrawInputs(model.nextInputs, renderEncoder)
+        )
+      ) {
+        throwMissedChange('What a mesh draws from');
+      }
+      reusePrepared(cached, renderEncoder);
+      return;
+    }
     const reusable = canReuseDraw();
     if (
       reusable &&
@@ -1128,20 +1187,30 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
         readDrawInputs(model.nextInputs, renderEncoder)
       )
     ) {
-      model.renderEncoder = renderEncoder;
-      model.pipelineHash = cached.pipelineHash;
-      model.pipeline = cached.pipeline;
+      reusePrepared(cached, renderEncoder);
+      recordChangeState(cached, renderEncoder);
       return;
     }
+    countSlowPath();
     model.drawRecord = null;
     superPrepareToDraw(renderEncoder);
+    model.textureWatcher.watch(model.sourceTextures);
     const entry = model.pipelines.get(renderEncoder);
     if (entry) {
       entry.drawInputs =
         reusable && canReuseDraw() ? readDrawInputs([], renderEncoder) : null;
+      recordChangeState(entry, renderEncoder);
     }
     model.drawRecordAllowed = !!entry?.drawInputs;
   };
+
+  function recordChangeState(entry, renderEncoder) {
+    entry.changeVersion = entry.drawInputs ? getChangeVersion() : null;
+    entry.drawKey = model.WebGPURenderer.getDrawKey(renderEncoder);
+    entry.nodeMTime = publicAPI.getMTime();
+    entry.depthOnlyPass = model.depthOnlyPass;
+    entry.selectionPass = model.selectionPass;
+  }
 
   // The bind group, buffers and counts of the last draw, kept while
   // prepareToDraw reuses everything. Bindables can be reallocated by their
@@ -1159,8 +1228,9 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       pipeline,
       bindGroupIndex,
       bindGroup: model.bindGroup.getBindGroup(pipeline.getDevice()),
-      bindGroupTime: model.bindGroup.getBindGroupTime().getMTime(),
-      bindables: publicAPI.getBindables(),
+      bindableVersion: 0,
+      textureViews: [],
+      textureHandles: [],
       vertexBuffers: [],
       indexBuffer: null,
       indexFormat: null,
@@ -1180,20 +1250,37 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       },
       model.vertexInput
     );
+    // Bindables modify their bind group time when reallocated, but a
+    // texture view finds out that its texture has a new handle only when
+    // asked, so those handles are compared as well.
+    const watched = [model.bindGroup, model.bindGroup.getBindGroupTime()];
+    const bindables = publicAPI.getBindables();
+    for (let i = 0; i < bindables.length; i++) {
+      const bindable = bindables[i];
+      watched.push(bindable.getBindGroupTime());
+      if (bindable.isA?.('vtkWebGPUTextureView')) {
+        record.textureViews.push(bindable);
+        record.textureHandles.push(bindable.getTexture()?.getHandle() ?? null);
+      }
+    }
+    model.bindableWatcher.watch(watched);
+    record.bindableVersion = model.bindableWatcher.getVersion();
     return record;
   }
 
   function isRecordCurrent(record, renderEncoder) {
     if (
       record.pipeline !== renderEncoder.getBoundPipeline() ||
-      model.bindGroup.getBindGroupTime().getMTime() !== record.bindGroupTime ||
-      model.bindGroup.getMTime() > record.bindGroupTime
+      record.bindableVersion !== model.bindableWatcher.getVersion()
     ) {
       return false;
     }
-    const bindables = record.bindables;
-    for (let i = 0; i < bindables.length; i++) {
-      if (bindables[i].getBindGroupTime().getMTime() > record.bindGroupTime) {
+    const views = record.textureViews;
+    for (let i = 0; i < views.length; i++) {
+      if (
+        (views[i].getTexture()?.getHandle() ?? null) !==
+        record.textureHandles[i]
+      ) {
         return false;
       }
     }
@@ -1212,6 +1299,13 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
           ? recordDraw(renderEncoder)
           : null;
       return;
+    }
+    if (
+      isVerifyingChanges() &&
+      model.bindGroup.getBindGroup(record.pipeline.getDevice()) !==
+        record.bindGroup
+    ) {
+      throwMissedChange('The bind group of a mesh');
     }
     renderEncoder.setBindGroup(record.bindGroupIndex, record.bindGroup);
     model.WebGPURenderer?.bindUBO(renderEncoder);
@@ -1475,6 +1569,10 @@ export function extend(publicAPI, model, initialValues = {}) {
   // the last draw, repeated while prepareToDraw reuses everything
   model.drawRecord = null;
   model.drawRecordAllowed = false;
+  // the source textures
+  model.textureWatcher = newChangeWatcher();
+  // the bind group and the bindables of the draw record
+  model.bindableWatcher = newChangeWatcher();
   // render encoder -> { inputs, pipelineHash, pipeline }
   model.pipelines = new WeakMap();
   model.clipPlanes = Array.from({ length: MAX_CLIPPING_PLANES }, () => [

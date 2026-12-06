@@ -4,6 +4,13 @@ import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayM
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
+import {
+  collectDataSetObjects,
+  countSlowPath,
+  isVerifyingChanges,
+  newChangeWatcher,
+  throwMissedChange,
+} from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ChangeWatcher';
 
 import { vtkErrorMacro } from 'vtk.js/Sources/macros';
 
@@ -27,11 +34,35 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
         model.WebGPUActor = publicAPI.getFirstAncestorOfType('vtkWebGPUActor');
         model.actorParent = model._parent;
       }
-      if (!model.renderable.getStatic()) {
-        model.renderable.update();
+      const mapper = model.renderable;
+      // A mapper that is not static updates its upstream pipeline in every
+      // frame, which can change its input without a modified event.
+      // Subclasses depend on more than what is watched here.
+      const actorVersion = model.WebGPUActor?.getChangeVersion?.() ?? null;
+      model.watchable =
+        actorVersion !== null &&
+        mapper.getClassName() === 'vtkMapper' &&
+        model.classHierarchy[model.classHierarchy.length - 1] ===
+          'vtkWebGPUPolyDataMapper' &&
+        (mapper.getStatic() || !mapper.getInputConnection(0));
+      if (!mapper.getStatic()) {
+        mapper.update();
       }
 
-      const poly = model.renderable.getInputData();
+      const poly = mapper.getInputData();
+      if (
+        model.watchable &&
+        model.watching &&
+        poly === model.input &&
+        model.builtVersion === model.watcher.getVersion() &&
+        model.builtActorVersion === actorVersion
+      ) {
+        if (isVerifyingChanges()) {
+          verifyUnchanged(poly);
+        }
+        return;
+      }
+      countSlowPath();
       model.input = poly;
       model.inputMTime = poly?.getMTime();
 
@@ -51,7 +82,64 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       }
 
       publicAPI.updateCellArrayMappers(poly);
+
+      if (model.watchable) {
+        model.watcher.watch(
+          collectDataSetObjects(poly, [
+            mapper,
+            mapper.getLookupTable(),
+            ...mapper.getClippingPlanes(),
+          ])
+        );
+        model.watching = true;
+        readPolledTimes(poly, model.builtTimes);
+      }
+      model.builtVersion = model.watcher.getVersion();
+      model.builtActorVersion = actorVersion;
+      model.buildCount++;
     }
+  };
+
+  function readPolledTimes(poly, times) {
+    const mapper = model.renderable;
+    times.length = 0;
+    times.push(
+      poly?.getMTime(),
+      mapper.getMTime(),
+      mapper.getLookupTable().getMTime(),
+      mapper.getClippingPlanesMTime(),
+      model.WebGPUActor.getRenderable().getProperty().getEdgeVisibility()
+    );
+    return times;
+  }
+
+  // Polls what the watchers replace and throws when it changed unseen.
+  function verifyUnchanged(poly) {
+    const times = readPolledTimes(poly, []);
+    if (times.some((time, i) => time !== model.builtTimes[i])) {
+      throwMissedChange('The input or the mapper of a poly data mapper');
+    }
+  }
+
+  // Changes whenever the mapper, its lookup table, its clipping planes or
+  // its input is modified or replaced, or null when the mapper updates an
+  // upstream pipeline in every frame.
+  publicAPI.getChangeVersion = () =>
+    model.watchable ? model.watcher.getVersion() + model.buildCount : null;
+
+  function releaseWatcher() {
+    model.watcher.release();
+    model.watching = false;
+  }
+
+  publicAPI.releaseGraphicsResources = () => {
+    releaseWatcher();
+  };
+
+  const superDelete = publicAPI.delete;
+  publicAPI.delete = () => {
+    releaseWatcher();
+    superDelete();
   };
 
   // The cell array mappers are leaves with the default traversal, which
@@ -221,6 +309,15 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.inputMTime = undefined;
   // the parent node the WebGPU actor was found from
   model.actorParent = null;
+  // the mapper, its lookup table and clipping planes, and the input
+  model.watcher = newChangeWatcher();
+  model.watching = false;
+  model.watchable = false;
+  model.builtVersion = null;
+  model.builtActorVersion = null;
+  model.buildCount = 0;
+  // the modified times that the watchers replace, read when verifying
+  model.builtTimes = [];
 
   // Object methods
   vtkWebGPUPolyDataMapper(publicAPI, model);
