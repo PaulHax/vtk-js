@@ -47,16 +47,17 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       .getProperty()
       .getEdgeVisibility();
     const cellInputs = model.cellInputs;
+    const polyMTime = poly.getMTime();
     if (
       cellInputs[0] === poly &&
-      cellInputs[1] === poly.getMTime() &&
+      cellInputs[1] === polyMTime &&
       cellInputs[2] === edgeVisibility &&
       cellInputs[3] === model.renderable
     ) {
       return;
     }
     cellInputs[0] = poly;
-    cellInputs[1] = poly.getMTime();
+    cellInputs[1] = polyMTime;
     cellInputs[2] = edgeVisibility;
     cellInputs[3] = model.renderable;
 

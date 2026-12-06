@@ -4,13 +4,7 @@ import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 const { vtkErrorMacro } = macro;
 
 // methods we forward to the handle
-const forwarded = [
-  'setBindGroup',
-  'setIndexBuffer',
-  'setVertexBuffer',
-  'draw',
-  'drawIndexed',
-];
+const forwarded = ['draw', 'drawIndexed'];
 
 // ----------------------------------------------------------------------------
 // vtkWebGPURenderEncoder methods
@@ -19,10 +13,55 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPURenderEncoder');
 
+  // The bind groups and buffers set on the pass. WebGPU keeps them across
+  // draws and pipeline changes, so setting the same one again is skipped.
+  function resetBoundState() {
+    model.boundBindGroups.length = 0;
+    model.boundVertexBuffers.length = 0;
+    model.boundIndexBuffer = null;
+    model.boundIndexFormat = null;
+  }
+
+  // Code that uses the pass handle directly can change any of that state.
+  publicAPI.getHandle = () => {
+    resetBoundState();
+    return model.handle;
+  };
+
+  publicAPI.setBindGroup = (index, bindGroup, ...offsets) => {
+    if (!offsets.length && model.boundBindGroups[index] === bindGroup) {
+      return;
+    }
+    model.handle.setBindGroup(index, bindGroup, ...offsets);
+    model.boundBindGroups[index] = offsets.length ? null : bindGroup;
+  };
+
+  publicAPI.setVertexBuffer = (slot, buffer, ...range) => {
+    if (!range.length && model.boundVertexBuffers[slot] === buffer) {
+      return;
+    }
+    model.handle.setVertexBuffer(slot, buffer, ...range);
+    model.boundVertexBuffers[slot] = range.length ? null : buffer;
+  };
+
+  publicAPI.setIndexBuffer = (buffer, format, ...range) => {
+    if (
+      !range.length &&
+      model.boundIndexBuffer === buffer &&
+      model.boundIndexFormat === format
+    ) {
+      return;
+    }
+    model.handle.setIndexBuffer(buffer, format, ...range);
+    model.boundIndexBuffer = range.length ? null : buffer;
+    model.boundIndexFormat = format;
+  };
+
   publicAPI.begin = (encoder) => {
     model.drawCallbacks = [];
     model.lateDrawCallbacks = [];
     model.handle = encoder.beginRenderPass(model.description);
+    resetBoundState();
     if (model.label) {
       model.handle.pushDebugGroup(model.label);
     }
@@ -115,7 +154,7 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
     }
     // A layout mismatch is a WebGPU validation error at draw time, which the
     // device reports, so the draw path does not compare layouts itself.
-    model.handle.setBindGroup(midx, bg.getBindGroup(device));
+    publicAPI.setBindGroup(midx, bg.getBindGroup(device));
   };
 
   publicAPI.attachTextureViews = () => {
@@ -241,6 +280,8 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   model.colorTextureViews = [];
   model.resolveTextureViews = [];
+  model.boundBindGroups = [];
+  model.boundVertexBuffers = [];
 
   macro.get(publicAPI, model, ['boundPipeline', 'colorTextureViews']);
 
