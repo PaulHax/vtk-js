@@ -247,7 +247,13 @@ export function obj(publicAPI = {}, model = {}) {
   // Ensure each instance as a unique ref of array
   safeArrays(model);
 
-  const callbacks = [];
+  // One record per subscription; unsubscribing nulls its callback. Once
+  // released records outnumber live ones the list is replaced by a filtered
+  // copy, never mutated in place, so a modified() round in progress keeps
+  // walking the array it started with and still skips nulled records.
+  let callbacks = [];
+  let released = 0;
+
   if (!Number.isInteger(model.mtime)) {
     model.mtime = ++globalMTime;
   }
@@ -262,13 +268,21 @@ export function obj(publicAPI = {}, model = {}) {
     model.classHierarchy = hierarchy;
   }
 
-  function off(index) {
-    callbacks[index] = null;
+  function off(record) {
+    if (!record.callback) {
+      return;
+    }
+    record.callback = null;
+    ++released;
+    if (released > callbacks.length - released) {
+      callbacks = callbacks.filter((entry) => entry.callback);
+      released = 0;
+    }
   }
 
-  function on(index) {
+  function on(record) {
     function unsubscribe() {
-      off(index);
+      off(record);
     }
 
     return Object.freeze({
@@ -289,7 +303,16 @@ export function obj(publicAPI = {}, model = {}) {
     }
 
     model.mtime = ++globalMTime;
-    callbacks.forEach((callback) => callback && callback(publicAPI));
+    // Callbacks subscribed during this round land past count, or in a newer
+    // array, and are skipped.
+    const current = callbacks;
+    const count = current.length;
+    for (let index = 0; index < count; ++index) {
+      const callback = current[index].callback;
+      if (callback) {
+        callback(publicAPI);
+      }
+    }
   };
 
   publicAPI.onModified = (callback) => {
@@ -298,9 +321,9 @@ export function obj(publicAPI = {}, model = {}) {
       return null;
     }
 
-    const index = callbacks.length;
-    callbacks.push(callback);
-    return on(index);
+    const record = { callback };
+    callbacks.push(record);
+    return on(record);
   };
 
   publicAPI.getMTime = () => model.mtime;
@@ -357,7 +380,12 @@ export function obj(publicAPI = {}, model = {}) {
 
   publicAPI.delete = () => {
     Object.keys(model).forEach((field) => delete model[field]);
-    callbacks.forEach((el, index) => off(index));
+    // Nulling the records stops a modified() round that is still iterating.
+    callbacks.forEach((record) => {
+      record.callback = null;
+    });
+    callbacks = [];
+    released = 0;
 
     // Flag the instance being deleted
     model.deleted = true;
