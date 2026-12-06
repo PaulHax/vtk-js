@@ -10,6 +10,7 @@ import vtkProperty from 'vtk.js/Sources/Rendering/Core/Property';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
+import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffer';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 32;
@@ -169,6 +170,16 @@ webgpuIt(
       await expectFrames(scene, RED);
 
       // New texture content
+      scene.texture.setJsImageData(solidImage(GREEN));
+      await expectFrames(scene, GREEN);
+
+      // New texture content of another size
+      const large = new ImageData(8, 8);
+      for (let i = 0; i < 64; i++) {
+        large.data.set([...WHITE, 255], 4 * i);
+      }
+      scene.texture.setJsImageData(large);
+      await expectFrames(scene, WHITE);
       scene.texture.setJsImageData(solidImage(GREEN));
       await expectFrames(scene, GREEN);
 
@@ -462,6 +473,102 @@ webgpuIt(
       expectRGB(await scene.rgbAt(0.9, 0.5), RED);
       scene.view.setSize(SIZE, SIZE);
       expectRGB(await scene.rgbAt(0.3, 0.5), RED);
+    });
+  }
+);
+
+// The cell array mappers of a mapper, drawing their fragments in the color
+// that the first entry of a storage buffer holds.
+function drawFromStorageBuffer(scene, storageBuffer) {
+  const label = storageBuffer.getLabel();
+  const cellMappers = scene.view.getViewNodeFor(scene.mapper).getChildren();
+  cellMappers.forEach((cellMapper) => {
+    const replacements = cellMapper.getShaderReplacements();
+    const replaceEncoder = replacements.get('replaceShaderRenderEncoder');
+    replacements.set('replaceShaderRenderEncoder', (hash, pipeline, input) => {
+      const fDesc = pipeline.getShaderDescription('fragment');
+      fDesc.setCode(
+        fDesc
+          .getCode()
+          .replace(
+            '//VTK::RenderEncoder::Impl',
+            `computedColor = ${label}.values[0].color;\n  //VTK::RenderEncoder::Impl`
+          )
+      );
+      replaceEncoder(hash, pipeline, input);
+    });
+    // A storage buffer puts its own key into the pipeline hash, so the
+    // pipeline with these shaders is not shared with mappers without one.
+    cellMapper.setSSBO(storageBuffer);
+  });
+}
+
+function fillStorageBuffer(storageBuffer, device, rgb, instances) {
+  storageBuffer.clearData();
+  storageBuffer.setNumberOfInstances(instances);
+  storageBuffer.addEntry('color', 'vec4<f32>');
+  for (let i = 0; i < instances; i++) {
+    storageBuffer.setArray('color', i, [...rgb.map((c) => c / 255), 1]);
+  }
+  storageBuffer.send(device);
+}
+
+webgpuIt(
+  'WebGPU meshes follow storage buffers and texture views reallocated by their owners',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      await expectFrames(scene, RED);
+
+      // A storage buffer owned outside of the mapper
+      const device = scene.view.getDevice();
+      const storageBuffer = vtkWebGPUStorageBuffer.newInstance({
+        label: 'colorSSBO',
+      });
+      fillStorageBuffer(storageBuffer, device, GREEN, 1);
+      drawFromStorageBuffer(scene, storageBuffer);
+      await expectFrames(scene, GREEN);
+
+      // New content written into the same GPU buffer
+      storageBuffer.setArray('color', 0, [1, 1, 0, 1]);
+      storageBuffer.send(device);
+      await expectFrames(scene, YELLOW);
+
+      // Refilling gives the storage buffer a new GPU buffer.
+      fillStorageBuffer(storageBuffer, device, WHITE, 4);
+      await expectFrames(scene, WHITE);
+      fillStorageBuffer(storageBuffer, device, GREEN, 1);
+      await expectFrames(scene, GREEN);
+      storageBuffer.releaseGraphicsResources();
+    });
+
+    // A transmissive plane in front of an opaque one samples the opaque
+    // pass, whose color texture gets a new handle when the view is resized.
+    await withScene({ texture: false }, async (scene) => {
+      const front = scene.gc.registerResource(vtkActor.newInstance());
+      const frontMapper = scene.gc.registerResource(vtkMapper.newInstance());
+      frontMapper.setInputData(createPlane(scene.gc));
+      frontMapper.setStatic(true);
+      front.setMapper(frontMapper);
+      front.setPosition(0, 0, 1);
+      const glass = front.getProperty();
+      glass.setInterpolationToPBR();
+      glass.setTransmissionFactor(1);
+      glass.setRoughness(0);
+      glass.setOpacity(0.5);
+      scene.renderer.addActor(front);
+
+      const dominant = (rgb) => (rgb[0] > rgb[1] ? 'red' : 'green');
+      const backProperty = scene.actor.getProperty();
+      const sizes = [SIZE, 2 * SIZE, SIZE];
+      for (let i = 0; i < sizes.length; i++) {
+        scene.view.setSize(sizes[i], sizes[i]);
+        backProperty.setColor(1, 0, 0);
+        expect(dominant(await scene.rgbAt())).toBe('red');
+        expect(dominant(await scene.rgbAt())).toBe('red');
+        backProperty.setColor(0, 1, 0);
+        expect(dominant(await scene.rgbAt())).toBe('green');
+        expect(dominant(await scene.rgbAt())).toBe('green');
+      }
     });
   }
 );

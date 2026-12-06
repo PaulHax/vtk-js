@@ -1013,6 +1013,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   const superReleaseGraphicsResources = publicAPI.releaseGraphicsResources;
   publicAPI.releaseGraphicsResources = () => {
     model.bufferInputs = null;
+    model.drawRecord = null;
     model.pipelines = new WeakMap();
     superReleaseGraphicsResources();
   };
@@ -1132,11 +1133,108 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       model.pipeline = cached.pipeline;
       return;
     }
+    model.drawRecord = null;
     superPrepareToDraw(renderEncoder);
     const entry = model.pipelines.get(renderEncoder);
     if (entry) {
       entry.drawInputs =
         reusable && canReuseDraw() ? readDrawInputs([], renderEncoder) : null;
+    }
+    model.drawRecordAllowed = !!entry?.drawInputs;
+  };
+
+  // The bind group, buffers and counts of the last draw, kept while
+  // prepareToDraw reuses everything. Bindables can be reallocated by their
+  // owners outside of prepareToDraw (a resized texture, a storage buffer
+  // sent with a new size), which gives them a new bind group time.
+  function recordDraw(renderEncoder) {
+    const pipeline = renderEncoder.getBoundPipeline();
+    const bindGroupIndex = pipeline.getBindGroupLayoutIndex(
+      model.bindGroup.getLabel()
+    );
+    if (bindGroupIndex < 0) {
+      return null;
+    }
+    const record = {
+      pipeline,
+      bindGroupIndex,
+      bindGroup: model.bindGroup.getBindGroup(pipeline.getDevice()),
+      bindGroupTime: model.bindGroup.getBindGroupTime().getMTime(),
+      bindables: publicAPI.getBindables(),
+      vertexBuffers: [],
+      indexBuffer: null,
+      indexFormat: null,
+      indexCount: model.vertexInput.getIndexBuffer()?.getIndexCount(),
+      numberOfVertices: model.numberOfVertices,
+      numberOfInstances: model.numberOfInstances,
+    };
+    pipeline.bindVertexInput(
+      {
+        setVertexBuffer: (slot, buffer) => {
+          record.vertexBuffers[slot] = buffer;
+        },
+        setIndexBuffer: (buffer, format) => {
+          record.indexBuffer = buffer;
+          record.indexFormat = format;
+        },
+      },
+      model.vertexInput
+    );
+    return record;
+  }
+
+  function isRecordCurrent(record, renderEncoder) {
+    if (
+      record.pipeline !== renderEncoder.getBoundPipeline() ||
+      model.bindGroup.getBindGroupTime().getMTime() !== record.bindGroupTime ||
+      model.bindGroup.getMTime() > record.bindGroupTime
+    ) {
+      return false;
+    }
+    const bindables = record.bindables;
+    for (let i = 0; i < bindables.length; i++) {
+      if (bindables[i].getBindGroupTime().getMTime() > record.bindGroupTime) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  const superDraw = publicAPI.draw;
+  publicAPI.draw = (renderEncoder) => {
+    const record = model.drawRecord;
+    if (!record || !isRecordCurrent(record, renderEncoder)) {
+      superDraw(renderEncoder);
+      model.drawRecord =
+        model.drawRecordAllowed &&
+        model.numberOfVertices > 0 &&
+        model.numberOfInstances > 0
+          ? recordDraw(renderEncoder)
+          : null;
+      return;
+    }
+    renderEncoder.setBindGroup(record.bindGroupIndex, record.bindGroup);
+    model.WebGPURenderer?.bindUBO(renderEncoder);
+    const vertexBuffers = record.vertexBuffers;
+    for (let i = 0; i < vertexBuffers.length; i++) {
+      renderEncoder.setVertexBuffer(i, vertexBuffers[i]);
+    }
+    if (record.indexBuffer) {
+      renderEncoder.setIndexBuffer(record.indexBuffer, record.indexFormat);
+      renderEncoder.drawIndexed(
+        record.indexCount,
+        record.numberOfInstances,
+        0,
+        0,
+        0
+      );
+    } else {
+      renderEncoder.draw(
+        record.numberOfVertices,
+        record.numberOfInstances,
+        0,
+        0
+      );
     }
   };
 
@@ -1374,6 +1472,9 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.uboProperty = null;
   model.uboBackfaceProperty = null;
   model.buffersVersion = 0;
+  // the last draw, repeated while prepareToDraw reuses everything
+  model.drawRecord = null;
+  model.drawRecordAllowed = false;
   // render encoder -> { inputs, pipelineHash, pipeline }
   model.pipelines = new WeakMap();
   model.clipPlanes = Array.from({ length: MAX_CLIPPING_PLANES }, () => [
