@@ -2,11 +2,17 @@
 
 import vtkWebGPUBuffer from 'vtk.js/Sources/Rendering/WebGPU/Buffer';
 
-import { BLOCK_SIZE, DIGITS, RADIX, code } from './depthSortShaders';
+import {
+  BLOCK_SIZE,
+  EXACT_PASSES,
+  RADIX,
+  code,
+  passDigit,
+} from './depthSortShaders';
 
 const DEFAULT_SCRATCH_LIMIT = 64 * 1024 * 1024;
 const pipelinesByDevice = new WeakMap();
-const entries = ['gather', 'histogram', 'scanBlocks', 'scatter', 'extract'];
+const entries = ['gather', 'histogram', 'scanBlocks', 'scatter'];
 
 // Validate resources before an invalid handle can reach the frame encoder.
 // Error scopes are only used on setup, never for a routine camera update.
@@ -66,7 +72,7 @@ function scratchSizes(count, rangeCount, pageCount, alignment) {
     rangeCount * 8,
     pageCount * 32,
     112, // sort parameters
-    DIGITS * alignment,
+    EXACT_PASSES * alignment,
   ];
 }
 
@@ -176,9 +182,14 @@ export function createDepthSorter(vtkDevice, onSettled) {
               label: names[i],
             });
             if (i === sizes.length - 1) {
+              // Digit parameters per pass: shift, key word, and whether it
+              // is last.
               const digits = new Uint32Array(sizes[i] / 4);
-              for (let radixPass = 0; radixPass < DIGITS; radixPass++) {
-                digits[(radixPass * alignment) / 4] = radixPass * 4;
+              for (let pass = 0; pass < EXACT_PASSES; pass++) {
+                digits.set(
+                  [...passDigit(pass), pass === EXACT_PASSES - 1 ? 1 : 0],
+                  (pass * alignment) / 4
+                );
               }
               buffer.createAndWrite(digits, usages[i]);
             } else {
@@ -229,7 +240,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
       checkedCreation(
         device,
         () => {
-          const [gather, histogram, scan, scatter, extract] = shared.pipelines;
+          const [gather, histogram, scan, scatter] = shared.pipelines;
           const bind = (pipeline, bindings) =>
             device.createBindGroup({
               layout: pipeline.getBindGroupLayout(0),
@@ -249,15 +260,10 @@ export function createDepthSorter(vtkDevice, onSettled) {
             [0, params],
             [6, offsets],
           ]);
-          bindings.extract = bind(extract, [
-            [0, params],
-            [4, a],
-            [8, order],
-          ]);
-          bindings.radix = Array.from({ length: DIGITS }, (_, i) => {
+          bindings.radix = Array.from({ length: EXACT_PASSES }, (_, i) => {
             const from = i % 2 ? b : a;
             const to = i % 2 ? a : b;
-            const digit = [7, digits, i * alignment, 4];
+            const digit = [7, digits, i * alignment, 16];
             return [
               bind(histogram, [[0, params], [4, from], [6, offsets], digit]),
               bind(scatter, [
@@ -266,6 +272,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
                 [5, to],
                 [6, offsets],
                 digit,
+                [8, order],
               ]),
             ];
           });
@@ -327,7 +334,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     }
     device.queue.writeBuffer(params, 0, parameters);
 
-    const [gather, histogram, scan, scatter, extract] = shared.pipelines;
+    const [gather, histogram, scan, scatter] = shared.pipelines;
     const pass = encoder.beginComputePass({ label: 'Gaussian distance sort' });
     const dispatch = (pipeline, group, groups = blocks) => {
       pass.setPipeline(pipeline);
@@ -341,7 +348,6 @@ export function createDepthSorter(vtkDevice, onSettled) {
       dispatch(scan, bindings.scan, RADIX);
       dispatch(scatter, scatterGroup);
     }
-    dispatch(extract, bindings.extract);
     pass.end();
     return state.buffers[2];
   }

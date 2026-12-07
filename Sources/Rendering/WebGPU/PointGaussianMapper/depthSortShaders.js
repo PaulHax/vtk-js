@@ -1,11 +1,28 @@
 /* eslint-disable no-undef, no-bitwise */
 
-// A global stable LSD radix sort over camera-relative distances. The gather
-// walks compact draw ranges in caller order, so equal keys retain that order
-// even when the ranges are in different workgroups or reversed in storage.
+// A global stable LSD radix sort over camera-relative distances, DIGIT_BITS
+// per pass. The gather walks compact draw ranges in caller order, so equal
+// keys retain that order even when the ranges are in different workgroups or
+// reversed in storage.
+//
+// Exact keys are 56 bits: the Float32 squared distance and 24 bits of its
+// residual.
+//
+// Four-bit digits keep the per-block histogram table at 1/16 of the item
+// count; with eight-bit digits and 256-item blocks the table is as large as
+// the items and each pass costs about three times as much.
 export const BLOCK_SIZE = 256;
-export const RADIX = 16;
-export const DIGITS = 14;
+export const DIGIT_BITS = 4;
+export const RADIX = 1 << DIGIT_BITS;
+const LOW_PASSES = 24 / DIGIT_BITS;
+export const EXACT_PASSES = LOW_PASSES + 32 / DIGIT_BITS;
+
+// Shift and key word (0 low, 1 high) of a pass.
+export function passDigit(pass) {
+  const high = pass >= LOW_PASSES;
+  return [(high ? pass - LOW_PASSES : pass) * DIGIT_BITS, high ? 1 : 0];
+}
+
 export const code = /* wgsl */ `
 struct SplatTuple {
   position: vec4f,
@@ -25,7 +42,9 @@ struct SortParameters {
 };
 struct Translation { hi: vec4f, lo: vec4f };
 struct SortItem { high: u32, low: u32, slot: u32 };
-struct RadixParameters { shift: u32 };
+// Bit shift within the key, word (0 low, 1 high) and whether the pass writes
+// the final draw order.
+struct RadixParameters { shift: u32, word: u32, last: u32 };
 @group(0) @binding(0) var<uniform> params: SortParameters;
 @group(0) @binding(1) var<storage, read> tuples: array<SplatTuple>;
 @group(0) @binding(2) var<storage, read> ranges: array<vec2u>;
@@ -114,9 +133,8 @@ fn gather(@builtin(global_invocation_id) invocation: vec3u) {
 }
 
 fn bucket(item: SortItem) -> u32 {
-  let key = select(item.low, item.high, digit.shift >= 24u);
-  let shift = select(digit.shift, digit.shift - 24u, digit.shift >= 24u);
-  return (key >> shift) & (BINS - 1u);
+  let key = select(item.low, item.high, digit.word == 1u);
+  return (key >> digit.shift) & (BINS - 1u);
 }
 fn address(bin: u32, block: u32) -> u32 {
   return bin * (params.sizes.y + 1u) + block;
@@ -138,6 +156,27 @@ fn histogram(@builtin(global_invocation_id) invocation: vec3u,
 }
 
 var<workgroup> scan: array<u32, ${BLOCK_SIZE}>;
+// Exclusive Blelloch scan of scan[0..BLOCK) by all lanes of a workgroup.
+fn scanWorkgroup(lane: u32) {
+  for (var stride = 1u; stride < BLOCK; stride *= 2u) {
+    let right = (lane + 1u) * stride * 2u - 1u;
+    if (right < BLOCK) { scan[right] += scan[right - stride]; }
+    workgroupBarrier();
+  }
+  if (lane == 0u) { scan[BLOCK - 1u] = 0u; }
+  workgroupBarrier();
+  for (var stride = BLOCK / 2u; stride > 0u; stride /= 2u) {
+    let right = (lane + 1u) * stride * 2u - 1u;
+    if (right < BLOCK) {
+      let left = scan[right - stride];
+      scan[right - stride] = scan[right];
+      scan[right] += left;
+    }
+    workgroupBarrier();
+  }
+}
+
+// One workgroup per bin: block offsets within the bin and the bin total.
 @compute @workgroup_size(${BLOCK_SIZE})
 fn scanBlocks(@builtin(local_invocation_index) lane: u32,
               @builtin(workgroup_id) group: vec3u) {
@@ -152,25 +191,9 @@ fn scanBlocks(@builtin(local_invocation_index) lane: u32,
   }
   scan[lane] = sum;
   workgroupBarrier();
-  // Exclusive Blelloch scan of segment sums.
-  for (var stride = 1u; stride < BLOCK; stride *= 2u) {
-    let right = (lane + 1u) * stride * 2u - 1u;
-    if (right < BLOCK) { scan[right] += scan[right - stride]; }
-    workgroupBarrier();
-  }
-  if (lane == 0u) {
-    offsets[address(bin, blocks)] = scan[BLOCK - 1u];
-    scan[BLOCK - 1u] = 0u;
-  }
-  workgroupBarrier();
-  for (var stride = BLOCK / 2u; stride > 0u; stride /= 2u) {
-    let right = (lane + 1u) * stride * 2u - 1u;
-    if (right < BLOCK) {
-      let left = scan[right - stride];
-      scan[right - stride] = scan[right];
-      scan[right] += left;
-    }
-    workgroupBarrier();
+  scanWorkgroup(lane);
+  if (lane == BLOCK - 1u) {
+    offsets[address(bin, blocks)] = scan[lane] + sum;
   }
   var prefix = scan[lane];
   for (var block = begin; block < end; block++) {
@@ -182,13 +205,12 @@ fn scanBlocks(@builtin(local_invocation_index) lane: u32,
 }
 
 var<workgroup> masks: array<atomic<u32>, ${RADIX * (BLOCK_SIZE / 32)}>;
-var<workgroup> starts: array<u32, ${RADIX}>;
 @compute @workgroup_size(${BLOCK_SIZE})
 fn scatter(@builtin(global_invocation_id) invocation: vec3u,
            @builtin(local_invocation_index) lane: u32,
            @builtin(workgroup_id) group: vec3u) {
   let live = invocation.x < params.sizes.x;
-  var item = SortItem(0u, 0u, 0u);
+  var item: SortItem;
   var bin = 0u;
   let word = lane / 32u;
   let bit = 1u << (lane % 32u);
@@ -197,27 +219,21 @@ fn scatter(@builtin(global_invocation_id) invocation: vec3u,
     bin = bucket(item);
     atomicOr(&masks[bin * WORDS + word], bit);
   }
-  if (lane < BINS) {
-    var base = offsets[address(lane, group.x)];
-    for (var preceding = 0u; preceding < lane; preceding++) {
-      base += offsets[address(preceding, params.sizes.y)];
-    }
-    starts[lane] = base;
-  }
+  // Each bin starts after the totals of all smaller bins.
+  scan[lane] = select(0u, offsets[address(min(lane, BINS - 1u), params.sizes.y)], lane < BINS);
   workgroupBarrier();
+  scanWorkgroup(lane);
+  let start = scan[bin] + offsets[address(bin, group.x)];
   if (live) {
     var rank = countOneBits(atomicLoad(&masks[bin * WORDS + word]) & (bit - 1u));
     for (var preceding = 0u; preceding < word; preceding++) {
       rank += countOneBits(atomicLoad(&masks[bin * WORDS + preceding]));
     }
-    destination[starts[bin] + rank] = item;
-  }
-}
-
-@compute @workgroup_size(${BLOCK_SIZE})
-fn extract(@builtin(global_invocation_id) invocation: vec3u) {
-  if (invocation.x < params.sizes.x) {
-    order[invocation.x] = source[invocation.x].slot;
+    if (digit.last != 0u) {
+      order[start + rank] = item.slot;
+    } else {
+      destination[start + rank] = item;
+    }
   }
 }
 `;
