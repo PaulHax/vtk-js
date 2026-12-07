@@ -74,6 +74,7 @@ struct RadixParameters { shift: u32, word: u32, last: u32 };
 @group(0) @binding(6) var<storage, read_write> offsets: array<u32>;
 @group(0) @binding(7) var<uniform> digit: RadixParameters;
 @group(0) @binding(8) var<storage, read_write> order: array<u32>;
+@group(0) @binding(9) var<storage, read_write> nearest: atomic<u32>;
 
 const BLOCK = ${BLOCK_SIZE}u;
 const BINS = ${RADIX}u;
@@ -115,54 +116,63 @@ fn square(value: vec2f) -> vec2f {
   return twoSum(base.x, base.y + 2.0 * value.x * value.y);
 }
 
+var<workgroup> groupNearest: atomic<u32>;
 @compute @workgroup_size(${BLOCK_SIZE})
-fn gather(@builtin(global_invocation_id) invocation: vec3u) {
+fn gather(@builtin(global_invocation_id) invocation: vec3u,
+          @builtin(local_invocation_index) lane: u32) {
   let index = invocation.x;
-  if (index >= params.sizes.x) { return; }
-  // Find the last range whose compact offset is <= index.
-  var lo = 0u;
-  var hi = params.sizes.z;
-  while (lo + 1u < hi) {
-    let mid = (lo + hi) / 2u;
-    if (ranges[mid].x <= index) { lo = mid; } else { hi = mid; }
-  }
-  let range = ranges[lo];
-  let slot = range.y + (index - range.x);
-  let p = tuples[slot].position.xyz;
-  let page = translations[slot / params.sizes.w];
-  let x = component(p, params.rowX, params.lowX, vec2f(page.hi.x, page.lo.x));
-  let y = component(p, params.rowY, params.lowY, vec2f(page.hi.y, page.lo.y));
-  let z = component(p, params.rowZ, params.lowZ, vec2f(page.hi.z, page.lo.z));
-  let distance = add(add(square(x), square(y)), square(z));
+  if (lane == 0u) { atomicStore(&groupNearest, 0x7f800000u); }
+  workgroupBarrier();
+  if (index < params.sizes.x) {
+    // Find the last range whose compact offset is <= index.
+    var lo = 0u;
+    var hi = params.sizes.z;
+    while (lo + 1u < hi) {
+      let mid = (lo + hi) / 2u;
+      if (ranges[mid].x <= index) { lo = mid; } else { hi = mid; }
+    }
+    let range = ranges[lo];
+    let slot = range.y + (index - range.x);
+    let p = tuples[slot].position.xyz;
+    let page = translations[slot / params.sizes.w];
+    let x = component(p, params.rowX, params.lowX, vec2f(page.hi.x, page.lo.x));
+    let y = component(p, params.rowY, params.lowY, vec2f(page.hi.y, page.lo.y));
+    let z = component(p, params.rowZ, params.lowZ, vec2f(page.hi.z, page.lo.z));
+    let distance = add(add(square(x), square(y)), square(z));
+    let bits = bitcast<u32>(max(distance.x, 0.0));
+    atomicMin(&groupNearest, bits);
 ${
   quantized
-    ? `  // Farthest first: larger distances map to smaller keys.
-  let q = params.quantization;
-  var mapped: f32;
-  if (q.w == 0.0) {
-    mapped = 0.5 * log(max(distance.x, 1e-30));
-  } else {
-    mapped = -inverseSqrt(max(distance.x, 1e-30));
-  }
-  let key = clamp(round((mapped - q.x) * q.y), 0.0, q.z);
-  destination[index] = SortItem(u32(q.z) - u32(key), slot);`
-    : `  let bits = bitcast<u32>(max(distance.x, 0.0));
-  let exponent = (bits >> 23u) & 255u;
-  if (exponent == 255u) {
-    destination[index] = SortItem(0xffffffffu, 0xffffffu, slot);
-    return;
-  }
-  // The high word is monotonic for nonnegative floats. Break ties with 24
-  // bits from the residual in units of that word's ULP, without changing the
-  // order of distinct high words. Tiny distances at the bottom of the range keep stable ties.
-  var suffix = 0u;
-  if (exponent >= 24u) {
-    let ulp = bitcast<f32>((exponent - 23u) << 23u);
-    let fraction = clamp(0.5 - distance.y / ulp, 0.0, 1.0);
-    suffix = u32(round(fraction * 16777215.0));
-  }
-  destination[index] = SortItem(~bits, suffix, slot);`
+    ? `    // Farthest first: larger distances map to smaller keys.
+    let q = params.quantization;
+    var mapped: f32;
+    if (q.w == 0.0) {
+      mapped = 0.5 * log(max(distance.x, 1e-30));
+    } else {
+      mapped = -inverseSqrt(max(distance.x, 1e-30));
+    }
+    let key = clamp(round((mapped - q.x) * q.y), 0.0, q.z);
+    destination[index] = SortItem(u32(q.z) - u32(key), slot);`
+    : `    let exponent = (bits >> 23u) & 255u;
+    if (exponent == 255u) {
+      destination[index] = SortItem(0xffffffffu, 0xffffffu, slot);
+    } else {
+      // The high word is monotonic for nonnegative floats. Break ties with 24
+      // bits from the residual in units of that word's ULP, without changing
+      // the order of distinct high words. Tiny distances at the bottom of the
+      // range keep stable ties.
+      var suffix = 0u;
+      if (exponent >= 24u) {
+        let ulp = bitcast<f32>((exponent - 23u) << 23u);
+        let fraction = clamp(0.5 - distance.y / ulp, 0.0, 1.0);
+        suffix = u32(round(fraction * 16777215.0));
+      }
+      destination[index] = SortItem(~bits, suffix, slot);
+    }`
 }
+  }
+  workgroupBarrier();
+  if (lane == 0u) { atomicMin(&nearest, atomicLoad(&groupNearest)); }
 }
 
 fn bucket(item: SortItem) -> u32 {

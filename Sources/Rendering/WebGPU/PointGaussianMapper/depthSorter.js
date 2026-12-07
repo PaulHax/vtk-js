@@ -88,6 +88,7 @@ function scratchSizes(count, rangeCount, pageCount, alignment, keyBits) {
     pageCount * 32,
     PARAMETER_BYTES,
     MAX_PASSES * alignment,
+    4, // nearest squared distance
   ];
 }
 
@@ -129,6 +130,9 @@ export function createDepthSorter(vtkDevice, onSettled) {
   let resources = null;
   let pending = null;
   let failure = null;
+  let nearest = null;
+  let readback = null;
+  let readbackBusy = false;
 
   function destroy(resourcesToFree) {
     resourcesToFree?.buffers.forEach((buffer) => buffer.getHandle().destroy());
@@ -139,6 +143,9 @@ export function createDepthSorter(vtkDevice, onSettled) {
     if (pending !== resources) destroy(pending);
     resources = null;
     pending = null;
+    readback?.destroy();
+    readback = null;
+    readbackBusy = false;
   }
 
   function fits(state, sizes, byteLimit, keyBits) {
@@ -167,7 +174,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
       Math.ceil(count / BLOCK_SIZE) > limits.maxComputeWorkgroupsPerDimension ||
       limits.maxComputeInvocationsPerWorkgroup < BLOCK_SIZE ||
       limits.maxComputeWorkgroupSizeX < BLOCK_SIZE ||
-      limits.maxStorageBuffersPerShaderStage < 4
+      limits.maxStorageBuffersPerShaderStage < 6
     ) {
       throw new Error(
         'Gaussian sort exceeds the WebGPU limits or scratch budget.'
@@ -211,6 +218,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
       'gaussianSortTranslations',
       'gaussianSortParams',
       'gaussianSortDigits',
+      'gaussianSortNearest',
     ];
     const usages = [
       GPUBufferUsage.STORAGE,
@@ -221,6 +229,9 @@ export function createDepthSorter(vtkDevice, onSettled) {
       GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      GPUBufferUsage.STORAGE |
+        GPUBufferUsage.COPY_DST |
+        GPUBufferUsage.COPY_SRC,
     ];
     const state = { sizes, bytes, buffers: [], keyBits };
     pending = state;
@@ -262,6 +273,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     const [a, b, order, offsets, rangeBuffer, translationBuffer, params] =
       state.buffers.map((buffer) => buffer.getHandle());
     const digits = state.buffers[7].getHandle();
+    const nearestBuffer = state.buffers[8].getHandle();
     const passes = passCount(state.keyBits);
     const bindings = { tuples: tupleBuffer };
     const check = {};
@@ -283,6 +295,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
           [2, rangeBuffer],
           [3, translationBuffer],
           [5, a],
+          [9, nearestBuffer],
         ]);
         bindings.scan = bind(scan, [
           [0, params],
@@ -353,6 +366,34 @@ export function createDepthSorter(vtkDevice, onSettled) {
   const sizes = new Uint32Array(parameters, 0, 4);
   const rows = new Float32Array(parameters, 16, 24);
   const quantization = new Float32Array(parameters, 112, 4);
+  const resetNearest = Uint32Array.of(0x7f800000);
+
+  function readNearest(state) {
+    if (readbackBusy) return;
+    readback ??= device.createBuffer({
+      size: 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+    const target = readback;
+    readbackBusy = true;
+    // Mapping must follow the frame's submission, which ends this task.
+    queueMicrotask(() => {
+      target.mapAsync(GPUMapMode.READ).then(
+        () => {
+          if (readback === target) {
+            const squared = new Float32Array(target.getMappedRange())[0];
+            nearest = Number.isFinite(squared) ? Math.sqrt(squared) : null;
+            target.unmap();
+            readbackBusy = false;
+          }
+        },
+        () => {
+          if (readback === target) readbackBusy = false;
+        }
+      );
+    });
+    return state.buffers[8].getHandle();
+  }
 
   function encode(
     encoder,
@@ -384,12 +425,14 @@ export function createDepthSorter(vtkDevice, onSettled) {
     const rangeBuffer = state.buffers[4].getHandle();
     const translationBuffer = state.buffers[5].getHandle();
     const params = state.buffers[6].getHandle();
+    const nearestBuffer = state.buffers[8].getHandle();
 
     if (state.ranges !== ranges) {
       device.queue.writeBuffer(rangeBuffer, 0, ranges);
       state.ranges = ranges;
     }
     device.queue.writeBuffer(translationBuffer, 0, translations);
+    device.queue.writeBuffer(nearestBuffer, 0, resetNearest);
     sizes.set([count, blocks, rangeCount, pageTuples]);
     for (let row = 0; row < 3; row++) {
       for (let column = 0; column < 4; column++) {
@@ -435,6 +478,9 @@ export function createDepthSorter(vtkDevice, onSettled) {
       dispatch(scatter, scatterGroup);
     }
     pass.end();
+    if (!readbackBusy) {
+      encoder.copyBufferToBuffer(readNearest(state), 0, readback, 0, 4);
+    }
     return state.buffers[2];
   }
 
@@ -464,5 +510,8 @@ export function createDepthSorter(vtkDevice, onSettled) {
     getScratchBytes: () =>
       (resources?.bytes ?? 0) +
       (pending && pending !== resources ? pending.bytes : 0),
+    // Distance from the eye to the nearest splat center at a recent sort, or
+    // null before the first readback completes.
+    getNearestDistance: () => nearest,
   };
 }

@@ -489,10 +489,10 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         compactRanges,
         gpuSort,
         distanceRange,
-        ...eye,
         ...actorMatrix,
       ];
       nextSortKey.distanceRange = distanceRange;
+      nextSortKey.eye = [...eye];
       const preparedSorter = gpuSort.preparedSorter;
       const sortFailure = (preparedSorter ?? depthSorter)?.getFailure();
       if (sortFailure) throw new Error(sortFailure);
@@ -506,8 +506,24 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         );
       }
       if (sameKey(nextSortKey, sortKey)) {
-        sortPrepared = prepared;
-        return;
+        const moved = Math.hypot(
+          eye[0] - sortKey.eye[0],
+          eye[1] - sortKey.eye[1],
+          eye[2] - sortKey.eye[2]
+        );
+        // Orders change only where distances cross, and two distances
+        // change by at most twice the eye's movement.
+        const nearest = (preparedSorter ?? depthSorter)?.getNearestDistance();
+        if (
+          moved === 0 ||
+          (gpuSort.resortDistance > 0 &&
+            nearest !== null &&
+            nearest !== undefined &&
+            moved <= gpuSort.resortDistance * nearest)
+        ) {
+          sortPrepared = prepared;
+          return;
+        }
       }
       const { entries, total } = compactRanges;
       if (!total) {

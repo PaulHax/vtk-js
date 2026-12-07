@@ -439,6 +439,12 @@ export type PreparedPointPages = {
      * eye. Default 'log'.
      */
     readonly keyMapping?: 'log' | 'reciprocal';
+    /**
+     * Keep the last order until the eye has moved by this fraction of the
+     * distance to the nearest splat measured at that sort. Default 0:
+     * re-sort on any eye translation.
+     */
+    readonly resortDistance?: number;
     /** Called on failure, when the mapper can use a caller-supplied CPU order. */
     readonly onFallback?: (reason: string) => void;
   };

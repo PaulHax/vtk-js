@@ -421,6 +421,45 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps the last order for eye moves below the re-sort distance',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+      const { storage, mapper, camera } = scene;
+      const page = storage.allocatePage();
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({ count: 2, positions: [0, 0, 0, 1, 0, 0] })
+      );
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(page, 0, 2),
+        gpuSort: { resortDistance: 0.01 },
+      });
+      // Slot 0 is farther while the eye is right of x = 0.5.
+      camera.setPosition(0.51, 0, 10);
+      camera.setFocalPoint(0.51, 0, 0);
+      expect(await readOrder(scene)).toEqual(Uint32Array.of(0, 1));
+      // Let the nearest distance (about 10) reach the CPU.
+      for (let i = 0; i < 3; i++) {
+        await scene.view.getDevice().getHandle().queue.onSubmittedWorkDone();
+        await new Promise(requestAnimationFrame);
+        scene.renderWindow.render();
+      }
+      // 0.02 is within 1% of 10: the order is kept although it is stale.
+      camera.setPosition(0.49, 0, 10);
+      expect(await readOrder(scene)).toEqual(Uint32Array.of(0, 1));
+      camera.setPosition(0.3, 0, 10);
+      expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'keeps drawing the last order while the sort workspace grows',
   async () => {
     const gc = testUtils.createGarbageCollector();

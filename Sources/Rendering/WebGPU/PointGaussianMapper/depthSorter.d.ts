@@ -37,6 +37,11 @@ export interface GaussianDepthSorter {
   ): vtkWebGPUBuffer | null;
   getFailure(): string | null | undefined;
   getScratchBytes(): number;
+  /**
+   * Distance from the eye to the nearest splat center at a recent sort, or
+   * null before the first readback completes.
+   */
+  getNearestDistance(): number | null;
   release(): void;
 }
 
