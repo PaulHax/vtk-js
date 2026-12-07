@@ -602,3 +602,46 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU pages grow on the GPU, keeping slots, contents and generation',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const { storage, mapper, view, a, b } = scene;
+      const before = await capture(scene);
+      const generation = storage.getGeneration();
+
+      const { result: grown, written } = await recordUploads(view, () =>
+        storage.grow(6)
+      );
+      expect(grown).toBe(true);
+      expect(written.gaussianPages ?? 0).toBe(0);
+      expect(storage.getPageCount()).toBe(6);
+      expect(storage.getGeneration()).toBe(generation);
+      expect(storage.getPageOrigin(b)).toEqual([0.75, 0, 0]);
+      expect((await capture(scene)).data).toEqual(before.data);
+
+      // New pages are allocated after the existing ones and draw with them.
+      storage.allocatePage();
+      storage.allocatePage();
+      const c = storage.allocatePage();
+      expect(c).toBe(4);
+      storage.setPageOrigin(c, [0, -0.75, 0]);
+      storage.writeTuples(c, 0, splats([[[0, 0, 0], 1, GREEN]]));
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(a, 0, 2, b, 0, 2, c, 0, 1),
+      });
+      const after = await capture(scene);
+      expect(near(rgbaAt(after, ...LEFT), rgbaAt(before, ...LEFT))).toBe(true);
+      const below = rgbaAt(after, CENTER, CENTER - 0.75 * PX);
+      expect(below[1]).toBeGreaterThan(200);
+      expect(() => storage.grow(5)).toThrow();
+      expect(storage.grow(6)).toBe(false);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

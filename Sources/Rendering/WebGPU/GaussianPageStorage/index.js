@@ -55,8 +55,8 @@ export function packGaussianTuples({
 function vtkWebGPUGaussianPageStorage(publicAPI, model) {
   model.classHierarchy.push('vtkWebGPUGaussianPageStorage');
 
-  const allocated = new Uint8Array(model.pageCount);
-  const origins = new Float64Array(model.pageCount * 3);
+  let allocated = new Uint8Array(model.pageCount);
+  let origins = new Float64Array(model.pageCount * 3);
   let buffer = null;
   let contentsRevision = 0;
 
@@ -130,7 +130,7 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
     /* eslint-disable no-undef */
     buffer.create(
       publicAPI.getByteLength(),
-      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
     );
     /* eslint-enable no-undef */
     model.device = device;
@@ -171,6 +171,69 @@ function vtkWebGPUGaussianPageStorage(publicAPI, model) {
       );
     contentsRevision++;
     return tuples.byteLength;
+  };
+
+  // Adds pages at the end. Existing slots, allocations and origins keep their
+  // numbers, and the GPU copies the existing pages into the larger buffer,
+  // so orders and ranges over the old pages stay valid and nothing is
+  // uploaded from the CPU. The generation is unchanged.
+  publicAPI.grow = (pageCount) => {
+    requireCount(pageCount, 'pageCount');
+    if (pageCount < model.pageCount) {
+      throw new Error('Gaussian page storage cannot shrink.');
+    }
+    if (pageCount === model.pageCount) return false;
+    const previousBytes = publicAPI.getByteLength();
+    if (buffer) {
+      const limits = model.device.getHandle().limits;
+      if (
+        pageCount * pageBytes >
+        Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)
+      ) {
+        throw new Error(
+          'Gaussian page storage exceeds the WebGPU buffer limit.'
+        );
+      }
+    }
+    const nextAllocated = new Uint8Array(pageCount);
+    nextAllocated.set(allocated);
+    const nextOrigins = new Float64Array(pageCount * 3);
+    nextOrigins.set(origins);
+    allocated = nextAllocated;
+    origins = nextOrigins;
+    model.pageCount = pageCount;
+    if (buffer) {
+      const next = vtkWebGPUBuffer.newInstance({
+        device: model.device,
+        label: model.label,
+      });
+      /* eslint-disable no-undef */
+      next.create(
+        publicAPI.getByteLength(),
+        GPUBufferUsage.STORAGE |
+          GPUBufferUsage.COPY_DST |
+          GPUBufferUsage.COPY_SRC
+      );
+      /* eslint-enable no-undef */
+      const device = model.device.getHandle();
+      const encoder = device.createCommandEncoder({
+        label: 'Gaussian page storage growth',
+      });
+      encoder.copyBufferToBuffer(
+        buffer.getHandle(),
+        0,
+        next.getHandle(),
+        0,
+        previousBytes
+      );
+      device.queue.submit([encoder.finish()]);
+      // Submitted copies and draws finish before the old buffer is freed.
+      buffer.getHandle().destroy();
+      buffer = next;
+      contentsRevision++;
+    }
+    publicAPI.modified();
+    return true;
   };
 
   // Page contents are lost; allocations and origins stay. The next attached
