@@ -46,6 +46,20 @@ render that still references it through ranges or an order is rejected, so
 republish those first. The mapper binds the buffer but never writes or
 destroys it.
 
+## Growing
+
+`grow(pageCount)` adds pages at the end and returns true, or returns false
+when the storage already has that many pages. It throws when asked to shrink
+or when the buffer would exceed the device's buffer limits. Existing pages
+keep their numbers, allocations, origins and contents, so ranges and orders
+over them stay valid and the generation does not change. With a device
+attached, the GPU copies the old buffer into a new, larger one and nothing
+is uploaded from the CPU; until that copy finishes, both buffers exist.
+`getBuffer()` then returns the new buffer, and mappers bind it on their next
+render. A GPU-sorted mapper sorts again because the contents revision
+changes. Without a device, only the page count grows and the next
+`attachDevice` creates a buffer of the new size.
+
 ## Camera-relative placement
 
 Each page has a double-precision model origin. Every frame the mapper maps
