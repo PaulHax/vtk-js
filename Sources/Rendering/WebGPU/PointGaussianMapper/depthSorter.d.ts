@@ -1,7 +1,12 @@
 import vtkWebGPUBuffer from '../Buffer';
 import vtkWebGPUDevice from '../Device';
 
-/** Device-owned workspace whose resources may be validated before publication. */
+/**
+ * Device-owned workspace whose resources may be validated before publication.
+ * maxScratchBytes bounds one workspace. While a workspace grows, the previous
+ * one stays alive until the new one has produced an order, so the transient
+ * total can reach the sum of the two.
+ */
 export interface GaussianDepthSorter {
   getDevice(): vtkWebGPUDevice;
   getDeviceGeneration(): number;
@@ -38,6 +43,7 @@ export interface GaussianDepthSorter {
     }
   ): vtkWebGPUBuffer | null;
   getFailure(): string | null | undefined;
+  /** Bytes of the live workspaces, both of them while one grows. */
   getScratchBytes(): number;
   /**
    * Distance from the eye to the nearest splat center at a recent sort that
@@ -51,6 +57,7 @@ export interface GaussianDepthSorter {
 /**
  * Sort workspace bytes for a count of splats, compact ranges and pages.
  * keyBits selects quantized keys (16 or 24) or exact keys (undefined).
+ * Hosts that prepare their own sorter use it to choose maxScratchBytes.
  */
 export function getDepthSortScratchBytes(
   device: vtkWebGPUDevice,

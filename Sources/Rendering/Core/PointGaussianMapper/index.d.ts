@@ -420,7 +420,12 @@ export type PreparedPointPages = {
    * the result for compositing. Replace this object to change its settings.
    */
   readonly gpuSort?: {
-    /** Maximum live sort-buffer bytes for this mapper. Default 64 MiB. */
+    /**
+     * Maximum bytes of one sort workspace for this mapper, including its
+     * output. Default 64 MiB. While a workspace grows, the previous one stays
+     * alive until the new one has produced an order, so the transient total
+     * can reach the sum of the two.
+     */
     readonly maxScratchBytes?: number;
     /** Borrowed, ready workspace. The caller owns and releases it. */
     readonly preparedSorter?: GaussianDepthSorter;
@@ -441,8 +446,10 @@ export type PreparedPointPages = {
     readonly keyMapping?: 'log' | 'reciprocal';
     /**
      * Keep the last order until the eye has moved by this fraction of the
-     * distance to the nearest splat measured at that sort. Default 0:
-     * re-sort on any eye translation.
+     * distance to the nearest splat measured at that sort. A positive value
+     * reads that distance back to the CPU after each sort. Changes to the
+     * ranges or pages always re-sort. Default 0: re-sort on any eye
+     * translation, without a readback.
      */
     readonly resortDistance?: number;
     /** Called on failure, when the mapper can use a caller-supplied CPU order. */

@@ -77,11 +77,57 @@ before they can draw again.
 The optional CPU `order` supplies the draw while compute initializes or when
 WebGPU limits, validation or allocation prevent a sort. The caller can
 produce a new CPU order after `onFallback`; when no CPU order is available,
-the mapper waits to draw. The scratch budget counts live buffers for this
-mapper, including the output, and defaults to 64 MiB. Caller-owned pages,
-other actors and resources retained by submitted work have separate costs.
+the mapper waits to draw.
+
+`maxScratchBytes` bounds one sort workspace for this mapper, including its
+output, and defaults to 64 MiB. When the ranges outgrow the workspace, the
+mapper allocates a larger one in the background. Meanwhile it keeps drawing
+the previous order if every slot that order covers is still in the current
+ranges, and otherwise draws the CPU `order` or nothing. The previous
+workspace stays alive until the new one has produced an order, so while a
+workspace grows the transient total can reach the sum of the two.
+Caller-owned pages, other actors and resources retained by submitted work
+have separate costs.
+
+### Quantized keys
+
+`keyBits: 16` or `keyBits: 24` sorts by that many bits of the eye distance
+instead of the exact key: four or six radix passes over 8-byte items instead
+of fourteen over 12-byte items. The keys cover the camera's view, from half
+the near clipping distance to twice the distance of the far plane's corners.
+That range is kept while it still covers the view and is at most 16 times
+wider than needed, so clipping range changes alone do not re-sort. Splats
+within one key step of each other keep their logical input order.
+`keyMapping: 'log'`, the default, gives every distance the same relative
+precision; `'reciprocal'` is finer near the eye.
+
+### Re-sort distance
+
+By default any eye translation re-sorts. A positive `resortDistance` keeps
+the last order until the eye has moved by that fraction of the distance from
+the eye to the nearest splat center, as measured at that sort. Two splats'
+distances change by at most twice the eye's movement, so with a small
+fraction only nearly tied splats can be drawn out of order. Measuring the nearest distance
+copies four bytes back to the CPU after each sort; with the default 0 there
+is no readback. Until the first measurement arrives, every eye translation
+re-sorts. A change to `ranges`, page allocation or contents, page origins,
+the actor matrix, the quantization range or the `gpuSort` object always
+re-sorts.
+
+### Diagnostics and prepared workspaces
 
 The WebGPU view node's `getDepthSortResult()` exposes the last encoded eye,
 instance count and borrowed output buffer for diagnostics.
-`getDepthSortScratchBytes()` reports the mapper's live sort allocation.
-Routine rendering binds the output directly and performs no CPU readback.
+The view node's `getDepthSortScratchBytes()` reports the bytes of the
+mapper's live sort workspaces, both of them while one grows. Apart from the
+optional nearest-distance readback, routine rendering binds the output
+directly and performs no CPU readback.
+
+A host that publishes `preparedSorter` creates it with `createDepthSorter`
+from `depthSorter.js` and prepares it with the counts and `keyBits` it will
+publish. The exported `getDepthSortScratchBytes(device, count, rangeCount,
+pageCount, keyBits)` from the same module returns the bytes such a workspace
+needs without allocating anything, so the host can choose `maxScratchBytes`
+or check whether a set of ranges fits before preparing. The mapper does not
+call it. When the budget allows, a growing workspace adds headroom beyond
+this size.
