@@ -25,6 +25,7 @@ export type IPointGaussianMapperInitialValues = IMapperInitialValues & {
   anisotropic?: boolean;
   rotationArray?: Nullable<string>;
   lowpassMatrix?: Vector3;
+  alphaCutoff?: number;
   pointOrder?: Nullable<vtkDataArray>;
   directColorArray?: Nullable<string>;
   coordinateShiftAndScaleEnabled?: boolean;
@@ -386,6 +387,20 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * @param {Vector3} lowpassMatrix
    */
   setLowpassMatrixFrom(lowpassMatrix: Vector3): boolean;
+
+  /** Get the alpha below which WebGPU splat fragments are discarded. */
+  getAlphaCutoff(): number;
+
+  /**
+   * Discard WebGPU splat fragments whose alpha is below this value, and
+   * shrink each splat's quad to the radius where its alpha reaches it, never
+   * beyond the bound scale. Splats whose peak alpha is below the cutoff draw
+   * nothing. 1 / 255 matches the precision of 8-bit output. Default is 0,
+   * which keeps the bound scale for every splat. Has no effect on point
+   * sprites or OpenGL.
+   * @param {Number} alphaCutoff
+   */
+  setAlphaCutoff(alphaCutoff: number): boolean;
 
   /**
    * Point Gaussians always colour each point from a single colour, so they

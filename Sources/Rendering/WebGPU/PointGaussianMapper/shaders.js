@@ -57,7 +57,11 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   }
   output.offset = vec2f(0.0);
 
-  if (!(center.w > 0.0) || center.z < 0.0 || center.z > center.w) {
+  // A splat whose peak alpha is below the cutoff draws no fragment.
+  let cutoff = splatUBO.AlphaCutoff;
+  let cutByAlpha = !usePowerOpacity && splatUBO.ScaleFactor != 0.0 &&
+    cutoff > 0.0 && output.color.a < cutoff;
+  if (!(center.w > 0.0) || center.z < 0.0 || center.z > center.w || cutByAlpha) {
     output.Position = vec4f(0.0, 0.0, 2.0, 1.0);
     return output;
   }
@@ -88,6 +92,9 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
     var bound = splatUBO.BoundScale;
     if (usePowerOpacity) {
       bound = powerOpacityRadius(output.color.a);
+    } else if (cutoff > 0.0) {
+      // Past this radius, in standard deviations, alpha is below the cutoff.
+      bound = min(bound, sqrt(2.0 * log(output.color.a / cutoff)));
     }
 
     let clearance = abs(ndc) - vec2f(1.0001);
