@@ -113,10 +113,17 @@ function vtkWebGPUOpaquePass(publicAPI, model) {
     }
 
     model.renderEncoder.attachTextureViews();
+    if (sampleCount > 1 && model.preserveMultisampledColor) {
+      model.renderEncoder.getDescription().colorAttachments[0].storeOp =
+        'store';
+    }
     publicAPI.setCurrentOperation('opaquePass');
     renNode.setRenderEncoder(model.renderEncoder);
     renNode.traverse(publicAPI);
   };
+
+  publicAPI.getColorAttachmentTextureView = () =>
+    model.renderEncoder.getColorTextureViews()[0];
 
   // When MSAA is active, downstream passes must sample from the resolved
   // (1-sample) texture, not the multisampled one
@@ -124,7 +131,7 @@ function vtkWebGPUOpaquePass(publicAPI, model) {
     if (model._resolveColorTextureView) {
       return model._resolveColorTextureView;
     }
-    return model.renderEncoder.getColorTextureViews()[0];
+    return publicAPI.getColorAttachmentTextureView();
   };
 
   publicAPI.getDepthTextureView = () =>
@@ -161,6 +168,7 @@ const DEFAULT_VALUES = {
   colorTexture: null,
   depthTexture: null,
   resolveColorTexture: null,
+  preserveMultisampledColor: false,
 };
 
 // ----------------------------------------------------------------------------
@@ -176,6 +184,8 @@ export function extend(publicAPI, model, initialValues = {}) {
     'depthTexture',
     'resolveColorTexture',
   ]);
+
+  macro.set(publicAPI, model, ['preserveMultisampledColor']);
 
   // Object methods
   vtkWebGPUOpaquePass(publicAPI, model);

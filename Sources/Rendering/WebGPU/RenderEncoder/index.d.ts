@@ -19,6 +19,7 @@ export interface IWebGPURenderEncoderInitialValues {
   handle?: Nullable<GPURenderPassEncoder>;
   boundPipeline?: Nullable<vtkWebGPUPipeline>;
   pipelineHash?: Nullable<string>;
+  preserveDrawOrder?: boolean;
   pipelineSettings?: IWebGPUPipelineSettings;
   replaceShaderCodeFunction?: Nullable<(pipeline: vtkWebGPUPipeline) => void>;
   depthTextureView?: Nullable<vtkWebGPUTextureView>;
@@ -85,7 +86,8 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
    */
   registerDrawCallback(
     pipeline: vtkWebGPUPipeline,
-    cb: WebGPUDrawCallback
+    cb: WebGPUDrawCallback,
+    afterOpaque?: boolean
   ): void;
 
   /**

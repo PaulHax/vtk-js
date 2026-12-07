@@ -21,6 +21,7 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
 
   publicAPI.begin = (encoder) => {
     model.drawCallbacks = [];
+    model.lateDrawCallbacks = [];
     model.handle = encoder.beginRenderPass(model.description);
     if (model.label) {
       model.handle.pushDebugGroup(model.label);
@@ -28,15 +29,10 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   };
 
   publicAPI.end = () => {
-    // loop over registered pipelines and their callbacks
-    for (let i = 0; i < model.drawCallbacks.length; i++) {
-      const pStruct = model.drawCallbacks[i];
-      const pl = pStruct.pipeline;
-
-      publicAPI.setPipeline(pl);
-
-      for (let cb = 0; cb < pStruct.callbacks.length; cb++) {
-        pStruct.callbacks[cb](publicAPI);
+    for (const group of [model.drawCallbacks, model.lateDrawCallbacks]) {
+      for (const { pipeline, callbacks } of group) {
+        publicAPI.setPipeline(pipeline);
+        for (const callback of callbacks) callback(publicAPI);
       }
     }
     if (model.label) {
@@ -160,16 +156,19 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   };
 
   // register pipeline callbacks from a mapper
-  publicAPI.registerDrawCallback = (pipeline, cb) => {
-    // if there is a matching pipeline just add the cb
-    for (let i = 0; i < model.drawCallbacks.length; i++) {
-      if (model.drawCallbacks[i].pipeline === pipeline) {
-        model.drawCallbacks[i].callbacks.push(cb);
+  publicAPI.registerDrawCallback = (pipeline, cb, afterOpaque = false) => {
+    // Emissive draws test opaque depth without writing depth themselves.
+    const group = afterOpaque ? model.lateDrawCallbacks : model.drawCallbacks;
+    // Source-over blending must preserve callback order across pipelines.
+    const start = model.preserveDrawOrder ? Math.max(0, group.length - 1) : 0;
+    for (let i = start; i < group.length; i++) {
+      if (group[i].pipeline === pipeline) {
+        group[i].callbacks.push(cb);
         return;
       }
     }
 
-    model.drawCallbacks.push({ pipeline, callbacks: [cb] });
+    group.push({ pipeline, callbacks: [cb] });
   };
 
   // simple forwarders
@@ -188,6 +187,7 @@ const DEFAULT_VALUES = {
   pipelineHash: null,
   pipelineSettings: null,
   replaceShaderCodeFunction: null,
+  preserveDrawOrder: false,
   depthTextureView: null,
   label: null,
 };
