@@ -68,6 +68,10 @@
     {
       "ref": "webgpu-gaussian-footprint-options",
       "revision": "c382d528fa8ee2c18c79249c71786a88784cc8bb"
+    },
+    {
+      "ref": "webgpu-point-pages",
+      "revision": "99bd5ce31f294300a4f9c45b15e61598d8d6eab4"
     }
   ],
   "retainedTopics": [
