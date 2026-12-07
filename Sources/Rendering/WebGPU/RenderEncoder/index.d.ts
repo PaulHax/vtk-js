@@ -29,7 +29,9 @@ export interface IWebGPURenderEncoderInitialValues {
 export interface vtkWebGPURenderEncoder extends vtkObject {
   /**
    * Begin the render pass on a command encoder, clearing the draw callbacks
-   * registered for the previous pass.
+   * registered for the previous pass. When the command encoder records a
+   * frame timed by vtkWebGPUFrameTimer, the pass writes timestamps and is
+   * reported under the label of this render encoder.
    * @param {GPUCommandEncoder} encoder
    */
   begin(encoder: GPUCommandEncoder): void;

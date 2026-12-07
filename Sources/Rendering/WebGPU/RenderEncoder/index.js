@@ -1,5 +1,6 @@
 import * as macro from 'vtk.js/Sources/macros';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
+import { getTimestampWrites } from 'vtk.js/Sources/Rendering/WebGPU/FrameTimer';
 
 const { vtkErrorMacro } = macro;
 
@@ -105,7 +106,12 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   publicAPI.begin = (encoder) => {
     model.drawCallbacks = [];
     model.lateDrawCallbacks = [];
-    model.handle = encoder.beginRenderPass(model.description);
+    const timestampWrites = getTimestampWrites(encoder, model.label);
+    model.handle = encoder.beginRenderPass(
+      timestampWrites
+        ? { ...model.description, timestampWrites }
+        : model.description
+    );
     resetBoundState();
     if (model.label) {
       model.handle.pushDebugGroup(model.label);
