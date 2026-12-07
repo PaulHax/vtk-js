@@ -82,11 +82,14 @@ export interface vtkWebGPUFrameTimer extends vtkObject {
 
   /**
    * Get the number of frames that were rendered while the timer was enabled
-   * on a supported device but were not timed. This happens when every
-   * readback buffer still waits for the results of earlier frames, because
-   * rendering never waits for them. It also happens once when a frame has
-   * more render passes than the timer can hold; the timer then grows for the
-   * following frames.
+   * on a supported device and whose times will never be delivered. This
+   * happens when every readback buffer still waits for the results of
+   * earlier frames, because rendering never waits for them. It also happens
+   * once when a frame has more render passes than the timer can hold; the
+   * timer then grows for the following frames, which loses the frames still
+   * in flight. Frames in flight are lost the same way when the timer is
+   * disabled, when its resources are released and when the device changes.
+   * A frame that begins no render pass counts too.
    */
   getDroppedFrameCount(): number;
 

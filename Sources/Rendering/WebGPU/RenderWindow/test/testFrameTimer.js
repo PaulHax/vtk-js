@@ -116,6 +116,14 @@ function recordDeliveries(timer) {
   return deliveries;
 }
 
+// Runs the renders inside a validation error scope and expects no error.
+async function renderChecked({ view }, render) {
+  const device = view.getDevice().getHandle();
+  device.pushErrorScope('validation');
+  render();
+  expect(await device.popErrorScope()).toBeNull();
+}
+
 function expectValidFrameTimes(frameTimes) {
   expect(frameTimes.passes.length).toBeGreaterThan(0);
   frameTimes.passes.forEach(({ label, ms }) => {
@@ -237,11 +245,11 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 
     const firstFrame = timer.getFrameId() + 1;
     const frameCount = 50;
-    expect(() => {
+    await renderChecked(scene, () => {
       for (let i = 0; i < frameCount; i++) {
         renderWindow.render();
       }
-    }).not.toThrow();
+    });
     expect(timer.getFrameId()).toBe(firstFrame + frameCount - 1);
     const dropped = timer.getDroppedFrameCount();
     expect(dropped).toBeGreaterThan(0);
@@ -252,6 +260,34 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       ({ frameId }) => frameId >= firstFrame + frameCount
     );
     expectValidFrameTimes(next);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'grows for frames with many passes and counts the frames that growing loses',
+  async (context) => {
+    const scene = await createTimedScene(context);
+    const { renderWindow, timer } = scene;
+    timer.setEnabled(true);
+
+    // Without a pause between them, no render below can have its times
+    // read back before the next one begins.
+    await renderChecked(scene, () => {
+      renderWindow.render();
+      renderWindow.render();
+      for (let i = 0; i < 19; i++) {
+        renderWindow.addRenderer(vtkRenderer.newInstance());
+      }
+      // The first frame with twenty renderers has too many passes, and the
+      // next one replaces the buffers the first two still wait on.
+      renderWindow.render();
+      renderWindow.render();
+    });
+    expect(timer.getDroppedFrameCount()).toBe(3);
+
+    const grown = await renderUntilDelivered(scene);
+    expectValidFrameTimes(grown);
+    expect(grown.passes.length).toBeGreaterThanOrEqual(20);
   }
 );
 
@@ -268,11 +304,11 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     expect(timer.isSupported()).toBe(false);
 
     expect(timer.setEnabled(true)).toBe(true);
-    expect(() => {
+    await renderChecked(scene, () => {
       for (let i = 0; i < 5; i++) {
         renderWindow.render();
       }
-    }).not.toThrow();
+    });
     await view.getDevice().onSubmittedWorkDone();
 
     expect(timer.getFrameId()).toBeGreaterThanOrEqual(5);

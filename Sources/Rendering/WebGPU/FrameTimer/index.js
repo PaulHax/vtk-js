@@ -102,6 +102,11 @@ function vtkWebGPUFrameTimer(publicAPI, model) {
     if (!resources) {
       return;
     }
+    // Submitted frames that still wait for their readback are never
+    // delivered. The frame being recorded is counted when it ends.
+    const recording = model.frame?.resources === resources ? 1 : 0;
+    model.droppedFrameCount +=
+      READBACK_RING_SIZE - resources.idleReadbacks.length - recording;
     // A frame being recorded refers to the query set until it is submitted.
     if (model.frame?.resources === resources && model.device) {
       model.device.afterNextSubmit(() => destroyResources(resources));
@@ -163,6 +168,7 @@ function vtkWebGPUFrameTimer(publicAPI, model) {
   }
 
   function abandonFrame(frame) {
+    model.droppedFrameCount += 1;
     if (frame.resources === model.resources) {
       frame.resources.idleReadbacks.push(frame.readback);
     }
@@ -214,7 +220,6 @@ function vtkWebGPUFrameTimer(publicAPI, model) {
     }
     const overflowed = frame.passCount > frame.resources.passCapacity;
     if (overflowed) {
-      model.droppedFrameCount += 1;
       model.passCapacity = Math.max(
         model.passCapacity,
         nextPowerOfTwo(frame.passCount)
