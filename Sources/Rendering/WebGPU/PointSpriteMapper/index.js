@@ -20,6 +20,11 @@ const NO_ROWS = new Float32Array(4);
 // dropped, so they cost no draw. Rows are looked up by page in the shader, so
 // ranges that share a page must share their row.
 function pageRowsFromRanges(storage, ranges, rangeAttributes) {
+  if (!(ranges instanceof Uint32Array) || ranges.length % 3) {
+    throw new Error(
+      'Prepared page ranges require Uint32 [page, first, count].'
+    );
+  }
   if (
     !(rangeAttributes instanceof Float32Array) ||
     rangeAttributes.length !== (ranges.length / 3) * ROW_FLOATS

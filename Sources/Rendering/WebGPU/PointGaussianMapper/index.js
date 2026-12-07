@@ -726,10 +726,12 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       drawRanges = null;
     };
     if (
-      gpuSort &&
+      (gpuSort || compactSprites) &&
       (storage.getDevice() !== model.device || !storage.getBuffer())
     ) {
-      // A replacement device needs the caller to repopulate the pages.
+      // A replacement device needs the caller to repopulate the pages. Zeroed
+      // Gaussian tuples draw nothing, but a zeroed point tuple is a black
+      // point, so point pages wait for the caller as sorted pages do.
       drawNothing();
       return;
     }

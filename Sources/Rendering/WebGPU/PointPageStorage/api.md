@@ -64,7 +64,9 @@ Moving the eye, recentering, or moving a tile's origin never rewrites tuples.
 `grow` adds pages at the end and copies the existing pages into a larger
 buffer on the GPU, so slots, origins and contents stay valid. `attachDevice`
 creates the buffer on a device; each new buffer starts a generation with
-zeroed pages while allocations and origins carry over. A mapper attaches its
-own device before drawing, so after device replacement or
-`releaseGraphicsResources` the generation changes and the caller rewrites its
-resident pages. The buffer lives on one device at a time.
+zeroed pages while allocations and origins carry over. A zeroed point tuple
+is a black point at its page origin, so a mapper never attaches a point page
+storage itself: while the storage has no buffer on the mapper's device, its
+ranges draw nothing. After device replacement or `releaseGraphicsResources`,
+attach the storage, rewrite the resident pages and publish their ranges
+again. The buffer lives on one device at a time.
