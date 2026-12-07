@@ -34,6 +34,7 @@ function pageRowsFromRanges(storage, ranges, rangeAttributes) {
   const drawn = [];
   let maximumPointSize = 0;
   let worldSized = false;
+  let dithered = false;
   for (let range = 0; range < ranges.length / 3; range++) {
     const page = ranges[range * 3];
     const count = ranges[range * 3 + 2];
@@ -44,10 +45,10 @@ function pageRowsFromRanges(storage, ranges, rangeAttributes) {
     if (
       !(pointSize >= 0 && pointSize < Infinity) ||
       !(worldSize >= 0 && worldSize < Infinity) ||
-      (fade !== 0 && fade !== 1)
+      !(fade >= -1 && fade <= 1)
     ) {
       throw new Error(
-        'Range attributes require finite non-negative sizes and a fade of 0 or 1.'
+        'Range attributes require finite non-negative sizes and a fade in [-1, 1].'
       );
     }
     if (count && fade !== 0) {
@@ -68,13 +69,14 @@ function pageRowsFromRanges(storage, ranges, rangeAttributes) {
       drawn.push(range);
       maximumPointSize = Math.max(maximumPointSize, pointSize);
       worldSized ||= worldSize > 0;
+      dithered ||= Math.abs(fade) < 1;
     }
   }
   const drawnRanges = new Uint32Array(drawn.length * 3);
   drawn.forEach((range, index) =>
     drawnRanges.set(ranges.subarray(range * 3, range * 3 + 3), index * 3)
   );
-  return { rows, drawnRanges, maximumPointSize, worldSized };
+  return { rows, drawnRanges, maximumPointSize, worldSized, dithered };
 }
 
 // ----------------------------------------------------------------------------
@@ -96,6 +98,8 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
   // from the actor and mapper.
   const activeRows = () =>
     model.renderable.getPreparedPointPages()?.rangeAttributes ? rowState : null;
+  // Whether a drawn range has a fade strictly between -1 and 1.
+  const isDithered = () => activeRows()?.dithered === true;
 
   publicAPI.getNumberOfDrawnPoints = () => {
     const uploaded = superClass.getNumberOfDrawnPoints();
@@ -112,7 +116,7 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     if (!storage.isA('vtkWebGPUPointPageStorage')) {
       throw new Error('Range attributes require point page storage.');
     }
-    const { rows, drawnRanges, maximumPointSize, worldSized } =
+    const { rows, drawnRanges, maximumPointSize, worldSized, dithered } =
       pageRowsFromRanges(storage, ranges, rangeAttributes);
     const resolved = superClass.resolvePageRanges(
       storage,
@@ -123,7 +127,7 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
       setStorageArrayData(model.device, pageRows, rows);
       uploadedRows = rows;
     }
-    rowState = { maximumPointSize, worldSized };
+    rowState = { maximumPointSize, worldSized, dithered };
     return resolved;
   };
 
@@ -152,6 +156,8 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
   model.shaderReplacements.set('replaceShaderPointSize', (hash, pipeline) => {
     const vertex = pipeline.getShaderDescription('vertex');
     vertex.addOutput('vec2<f32>', 'pointCoord');
+    const dithered = isDithered();
+    if (dithered) vertex.addOutput('f32', 'fade', 'flat');
     vertex.setCode(
       vtkWebGPUShaderCache.substitute(
         vertex.getCode(),
@@ -162,6 +168,7 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
           '      let row = pageRows[index / splatUBO.PageTuples];',
           '      pointSize = row.x;',
           '      worldSize = row.y;',
+          ...(dithered ? ['      output.fade = row.z;'] : []),
           '    }',
           '    pointSize = pointSize * splatUBO.PointSizeScale;',
           '    if (worldSize > 0.0) {',
@@ -175,19 +182,36 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     );
   });
 
-  // Only round points discard fragments, so square opaque points keep early
-  // depth rejection.
+  // Only round points and fading ranges discard fragments, so square opaque
+  // points at full fade keep early depth rejection.
+  //
+  // A fade f in (0, 1) keeps the pixels whose 4x4 ordered-dither threshold,
+  // anchored to the framebuffer, is below f; a fade in (-1, 0) keeps those
+  // whose threshold is at least 1 + f. Ranges at f and f - 1 therefore cover
+  // complementary pixels, so a node fading in over one fading out leaves
+  // neither holes nor overlaps, and both stay opaque and write depth.
   model.shaderReplacements.set('replaceShaderPointShape', (hash, pipeline) => {
     const fragment = pipeline.getShaderDescription('fragment');
+    const code = [];
+    if (model.renderable.getCircle()) {
+      code.push(
+        '  if (dot(input.pointCoord, input.pointCoord) > 1.0) { discard; }'
+      );
+    }
+    if (isDithered()) {
+      fragment.addBuiltinInput('vec4<f32>', '@builtin(position) fragPos');
+      code.push(
+        '  var bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);',
+        '  let cell = vec2u(input.fragPos.xy) % vec2u(4u);',
+        '  let threshold = (f32(bayer[cell.y * 4u + cell.x]) + 0.5) / 16.0;',
+        '  if (select(threshold >= input.fade, threshold < 1.0 + input.fade, input.fade < 0.0)) { discard; }'
+      );
+    }
     fragment.setCode(
       vtkWebGPUShaderCache.substitute(
         fragment.getCode(),
         '//VTK::PointShape::Impl',
-        model.renderable.getCircle()
-          ? [
-              '  if (dot(input.pointCoord, input.pointCoord) > 1.0) { discard; }',
-            ]
-          : []
+        code
       ).result
     );
   });
@@ -214,6 +238,7 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     superClass.computePipelineHash();
     model.pipelineHash = `point-sprite-${model.pipelineHash}`;
     if (model.renderable.getCircle()) model.pipelineHash += '-circle';
+    if (isDithered()) model.pipelineHash += '-dither';
   };
 
   publicAPI.updateBuffers = () => {

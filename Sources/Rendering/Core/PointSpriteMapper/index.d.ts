@@ -20,9 +20,13 @@ export type PreparedPointSpritePages = {
    * Optional Float32 rows of [pointSize, worldSize, fade], one per range.
    * pointSize is in pixels and replaces the actor point size; worldSize is
    * in model units and replaces the mapper worldSize (0 sizes in pixels);
-   * fade is 1 to draw the range and 0 to skip it. pointSizeScale applies to
-   * both sizes. The rows are looked up by page, so ranges that share a page
-   * need the same row. Replace the array to change it: that uploads 16 bytes
+   * fade in [-1, 1] is the fraction of pixels drawn, by 4x4 ordered
+   * dithering in the opaque pass: 1 or -1 draws the range, 0 skips it, f in
+   * (0, 1) keeps the pixels whose dither threshold is below f and f in
+   * (-1, 0) those whose threshold is at least 1 + f, so ranges at f and
+   * f - 1 cover complementary pixels. pointSizeScale applies to both sizes.
+   * The rows are looked up by page, so ranges that share a page need the
+   * same row. Replace the array to change it: that uploads 16 bytes
    * per storage page and no tuples. Without rows, every range uses the actor
    * point size and the mapper worldSize.
    */

@@ -411,3 +411,105 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+// Pixels in the 24 by 24 window around the center, which 32-pixel points at
+// the origin cover, counted by colour. The window is aligned to the 4 by 4
+// dither cells in both row orders.
+function windowColours(image) {
+  const counts = {};
+  for (let y = 36; y < 60; y++) {
+    for (let x = 36; x < 60; x++) {
+      const key = rgbaAt(image, x, y).slice(0, 3).join(',');
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+  }
+  return counts;
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU fading ranges dither in the opaque pass, complement each other and write depth',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      const storage = gc.registerResource(
+        vtkWebGPUPointPageStorage.newInstance({
+          pageTupleCount: 4,
+          pageCount: 2,
+        })
+      );
+      storage.attachDevice(scene.view.getDevice());
+      const red = storage.allocatePage();
+      const blue = storage.allocatePage();
+      const point = (page, z, rgb) =>
+        storage.writeTuples(
+          page,
+          0,
+          packPointTuples({
+            count: 1,
+            positions: [0, 0, z],
+            colors: rgb,
+            colorComponents: 3,
+          })
+        );
+      point(red, 0, [255, 0, 0]);
+      point(blue, 0, [0, 0, 255]);
+      const { mapper } = addPagedActor(gc, scene.renderer);
+      const show = (...rows) =>
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Uint32Array.from(rows.flatMap(([page]) => [page, 0, 1])),
+          rangeAttributes: Float32Array.from(
+            rows.flatMap(([, fade]) => [32, 0, fade])
+          ),
+        });
+
+      show([red, 1]);
+      const full = await captureChecked(scene);
+      expect(windowColours(full.image)).toEqual({ '255,0,0': 576 });
+
+      show([red, 0.5]);
+      const half = await captureChecked(scene);
+      expect(windowColours(half.image)).toEqual({
+        '255,0,0': 288,
+        '0,0,0': 288,
+      });
+      expect(half.written.pointPages ?? 0).toBe(0);
+
+      // A range fading in at 0.25 and one fading out at 0.25 - 1 at the same
+      // place share no pixel and leave none uncovered.
+      show([red, 0.25], [blue, -0.75]);
+      expect(windowColours((await captureChecked(scene)).image)).toEqual({
+        '255,0,0': 144,
+        '0,0,255': 432,
+      });
+
+      // The faded red points write depth: the blue points behind them, drawn
+      // afterwards, show only through the dither holes.
+      point(blue, -0.5, [0, 0, 255]);
+      show([red, 0.5], [blue, 1]);
+      expect(windowColours((await captureChecked(scene)).image)).toEqual({
+        '255,0,0': 288,
+        '0,0,255': 288,
+      });
+
+      // Back at full fade the mapper draws exactly what it drew before.
+      show([red, 1]);
+      expect((await captureChecked(scene)).image.data).toEqual(full.image.data);
+
+      const errors = [];
+      macro.setLoggerFunction('error', (...args) =>
+        errors.push(args.join(' '))
+      );
+      try {
+        show([red, 1.5]);
+        await captureChecked(scene);
+        expect(errors.join()).toContain('fade in [-1, 1]');
+      } finally {
+        macro.setLoggerFunction('error', console.error);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
