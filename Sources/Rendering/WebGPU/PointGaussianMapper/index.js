@@ -87,6 +87,22 @@ function resolveRanges(storage, ranges) {
   return { resolved, total };
 }
 
+// Whether every [firstSlot, count] interval of slots lies inside the union of
+// the intervals of within.
+function slotsWithin(slots, within) {
+  const merged = [];
+  [...within]
+    .sort((left, right) => left[0] - right[0])
+    .forEach(([slot, count]) => {
+      const last = merged.at(-1);
+      if (last && slot <= last[1]) last[1] = Math.max(last[1], slot + count);
+      else merged.push([slot, slot + count]);
+    });
+  return slots.every(([slot, count]) =>
+    merged.some(([start, end]) => slot >= start && slot + count <= end)
+  );
+}
+
 function validateOrder(device, storage, order) {
   const slots = order.getData();
   if (!(slots instanceof Uint32Array) || order.getNumberOfComponents() !== 1) {
@@ -109,6 +125,32 @@ function validateOrder(device, storage, order) {
       throw new Error('Prepared page order must reference allocated pages.');
     }
   }
+}
+
+// The eye distances that quantized sort keys cover: from half the near
+// clipping distance to twice the farthest point of the far plane. A range
+// that still covers the view, and is not more than 16 times wider than
+// needed, is kept so that clipping range changes alone do not re-sort.
+function quantizationRange(camera, previous) {
+  const [near, far] = camera.getClippingRangeByReference();
+  let reach;
+  if (camera.getParallelProjection()) {
+    reach = Math.hypot(far, 3 * camera.getParallelScale());
+  } else {
+    const slope = Math.tan((camera.getViewAngle() * Math.PI) / 360);
+    // Allow for aspect ratios up to two.
+    reach = far * Math.sqrt(1 + 5 * slope * slope);
+  }
+  const lowest = Math.max(near, far * 1e-7, Number.MIN_VALUE);
+  if (
+    previous &&
+    lowest >= previous[0] &&
+    reach <= previous[1] &&
+    previous[1] / previous[0] <= (16 * reach) / lowest
+  ) {
+    return previous;
+  }
+  return [lowest / 2, reach * 2];
 }
 
 function vtkWebGPUPointGaussianMapper(publicAPI, model) {
@@ -150,11 +192,14 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let fallbackReason = null;
   let fallbackConfig = null;
   let sortPrepared = null;
+  // The [firstSlot, count] intervals that the current sort result orders.
+  let sortedSlots = null;
 
   function dropSortResult() {
     if (gpuOrderBound) splatOrder.setBuffer(null);
     gpuOrderBound = false;
     sortResult = null;
+    sortedSlots = null;
     sortKey = null;
     sortPrepared = null;
   }
@@ -446,7 +491,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           entries.set([start, slot], index * 2);
           start += length;
         });
-        compactRanges = { entries, total };
+        compactRanges = { entries, total, resolved };
         compactRangesKey = nextRangesKey;
       }
 
@@ -454,14 +499,19 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       const actorMatrix = actor.getMatrix();
       const camera = model.WebGPURenderer.getRenderable().getActiveCamera();
       const eye = camera.getPositionByReference();
+      const distanceRange = gpuSort.keyBits
+        ? quantizationRange(camera, sortKey?.distanceRange)
+        : null;
       const nextSortKey = [
         storage.getBuffer(),
         storage.getContentsRevision(),
         compactRanges,
         gpuSort,
-        ...eye,
+        distanceRange,
         ...actorMatrix,
       ];
+      nextSortKey.distanceRange = distanceRange;
+      nextSortKey.eye = [...eye];
       const preparedSorter = gpuSort.preparedSorter;
       const sortFailure = (preparedSorter ?? depthSorter)?.getFailure();
       if (sortFailure) throw new Error(sortFailure);
@@ -475,14 +525,31 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         );
       }
       if (sameKey(nextSortKey, sortKey)) {
-        sortPrepared = prepared;
-        return;
+        const moved = Math.hypot(
+          eye[0] - sortKey.eye[0],
+          eye[1] - sortKey.eye[1],
+          eye[2] - sortKey.eye[2]
+        );
+        // Orders change only where distances cross, and two distances
+        // change by at most twice the eye's movement.
+        const nearest = (preparedSorter ?? depthSorter)?.getNearestDistance();
+        if (
+          moved === 0 ||
+          (gpuSort.resortDistance > 0 &&
+            nearest !== null &&
+            nearest !== undefined &&
+            moved <= gpuSort.resortDistance * nearest)
+        ) {
+          sortPrepared = prepared;
+          return;
+        }
       }
       const { entries, total } = compactRanges;
       if (!total) {
         dropSortResult();
         depthSorter?.release();
         sortResult = { buffer: null, count: 0, eye: [...eye] };
+        sortedSlots = [];
         sortKey = nextSortKey;
         sortPrepared = prepared;
         return;
@@ -550,15 +617,30 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         sortTranslations,
         actorMatrix,
         anchorFromEye,
-        gpuSort
+        {
+          ...gpuSort,
+          distanceRange,
+          readNearest: gpuSort.resortDistance > 0,
+        }
       );
       if (!buffer) {
         if (preparedSorter)
           throw new Error('Published Gaussian sort is not ready.');
-        dropSortResult();
+        // While the workspace grows, keep drawing the last order if all of
+        // its slots are still in the current ranges.
+        if (
+          sortResult &&
+          sortPrepared?.storage === storage &&
+          slotsWithin(sortedSlots, compactRanges.resolved)
+        ) {
+          sortPrepared = prepared;
+        } else {
+          dropSortResult();
+        }
         return;
       }
       sortResult = { buffer, count: total, eye: [...eye] };
+      sortedSlots = compactRanges.resolved;
       sortKey = nextSortKey;
       sortPrepared = prepared;
       fallbackReason = null;

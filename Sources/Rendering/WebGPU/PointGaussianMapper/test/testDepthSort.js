@@ -65,29 +65,49 @@ async function waitForOrder(scene) {
   return result;
 }
 
-async function readOrder(scene) {
-  const device = scene.view.getDevice().getHandle();
+// Copies count slots of a sort output to the CPU, expecting no validation
+// error.
+async function readSlots(device, buffer, count) {
   device.pushErrorScope('validation');
-  const result = await waitForOrder(scene);
   const readback = device.createBuffer({
-    size: result.count * 4,
+    size: count * 4,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
   });
   try {
     const encoder = device.createCommandEncoder();
-    encoder.copyBufferToBuffer(
-      result.buffer.getHandle(),
-      0,
-      readback,
-      0,
-      result.count * 4
-    );
+    encoder.copyBufferToBuffer(buffer.getHandle(), 0, readback, 0, count * 4);
     device.queue.submit([encoder.finish()]);
     await readback.mapAsync(GPUMapMode.READ);
     return new Uint32Array(readback.getMappedRange().slice(0));
   } finally {
     readback.destroy();
     expect(await device.popErrorScope()).toBeNull();
+  }
+}
+
+async function readOrder(scene) {
+  const result = await waitForOrder(scene);
+  return readSlots(
+    scene.view.getDevice().getHandle(),
+    result.buffer,
+    result.count
+  );
+}
+
+// A sorter whose workspace for these sizes is prepared and validated.
+async function createReadySorter(view, storage, sizes, maxScratchBytes) {
+  let wake;
+  const sorter = createDepthSorter(view.getDevice(), () => wake?.());
+  while (true) {
+    const progressed = new Promise((resolve) => {
+      wake = resolve;
+    });
+    if (
+      sorter.prepare(storage.getBuffer().getHandle(), ...sizes, maxScratchBytes)
+    ) {
+      return sorter;
+    }
+    await progressed;
   }
 }
 
@@ -337,37 +357,326 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         0,
         packGaussianTuples({ count: 2, positions: [0, 0, 0.25, 0, 0, -0.25] })
       );
-      let wake;
-      const sorter = createDepthSorter(view.getDevice(), () => wake?.());
+      const maxScratchBytes = 16 * 1024;
+      // Test the same asynchronous, readiness-driven preparation that hosts
+      // can run while displaying different prepared pages.
+      const sorter = await createReadySorter(
+        view,
+        storage,
+        [2, 1, 1],
+        maxScratchBytes
+      );
       try {
-        const maxScratchBytes = 16 * 1024;
-        // Test the same asynchronous, readiness-driven preparation that hosts
-        // can run while displaying different prepared pages.
-        while (true) {
-          const progressed = new Promise((resolve) => {
-            wake = resolve;
-          });
-          if (
-            sorter.prepare(
-              storage.getBuffer().getHandle(),
-              2,
-              1,
-              1,
-              maxScratchBytes
-            )
-          )
-            break;
-          await progressed;
-        }
         mapper.setPreparedPointPages({
           storage,
           ranges: Uint32Array.of(0, 0, 2),
           gpuSort: { preparedSorter: sorter, maxScratchBytes },
         });
         expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
+        // Without resortDistance the nearest distance is not read back.
+        await view.getDevice().getHandle().queue.onSubmittedWorkDone();
+        expect(sorter.getNearestDistance()).toBeNull();
       } finally {
         sorter.release();
       }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'quantized keys keep farthest-first order and stable ties',
+  async () => {
+    // Repeated heights make ties, which keep their caller order.
+    const zs = Array.from({ length: 400 }, (_, i) => ((i * 71) % 37) - 18);
+    const cpu = (eye) =>
+      Uint32Array.from(
+        zs
+          .map((z, slot) => [slot, (eye - z) ** 2])
+          .sort((l, r) => r[1] - l[1])
+          .map(([slot]) => slot)
+      );
+    for (const keyBits of [16, 24]) {
+      for (const keyMapping of ['log', 'reciprocal']) {
+        const gc = testUtils.createGarbageCollector();
+        try {
+          const scene = await setup(gc, { pageCount: 1, pageTupleCount: 400 });
+          const { storage, mapper, camera } = scene;
+          const page = storage.allocatePage();
+          storage.writeTuples(
+            page,
+            0,
+            packGaussianTuples({
+              count: zs.length,
+              positions: zs.flatMap((z) => [0, 0, z]),
+              opacities: zs.map(() => 0),
+            })
+          );
+          camera.setClippingRange(1, 100);
+          mapper.setPreparedPointPages({
+            storage,
+            ranges: Uint32Array.of(page, 0, zs.length),
+            gpuSort: { keyBits, keyMapping },
+          });
+          for (const eye of [50, -30]) {
+            camera.setPosition(0, 0, eye);
+            expect(await readOrder(scene)).toEqual(cpu(eye));
+          }
+        } finally {
+          gc.releaseResources();
+        }
+      }
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps the last order for eye moves below the re-sort distance',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+      const { storage, mapper, camera, view } = scene;
+      const page = storage.allocatePage();
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({ count: 2, positions: [0, 0, 0, 1, 0, 0] })
+      );
+      // A caller-owned sorter makes the nearest distance observable.
+      const maxScratchBytes = 16 * 1024;
+      const sorter = await createReadySorter(
+        view,
+        storage,
+        [2, 1, 1],
+        maxScratchBytes
+      );
+      try {
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Uint32Array.of(page, 0, 2),
+          gpuSort: {
+            preparedSorter: sorter,
+            maxScratchBytes,
+            resortDistance: 0.01,
+          },
+        });
+        // Slot 0 is farther while the eye is right of x = 0.5.
+        camera.setPosition(0.51, 0, 10);
+        camera.setFocalPoint(0.51, 0, 0);
+        expect(await readOrder(scene)).toEqual(Uint32Array.of(0, 1));
+        const { queue } = view.getDevice().getHandle();
+        while (sorter.getNearestDistance() === null) {
+          scene.renderWindow.render();
+          await queue.onSubmittedWorkDone();
+        }
+        expect(sorter.getNearestDistance()).toBeCloseTo(Math.hypot(0.49, 10));
+        // 0.02 is within 1% of 10: the order is kept although it is stale.
+        camera.setPosition(0.49, 0, 10);
+        expect(await readOrder(scene)).toEqual(Uint32Array.of(0, 1));
+        camera.setPosition(0.3, 0, 10);
+        expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps drawing the last order while the sort workspace grows',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 2, pageTupleCount: 1000 });
+      const { storage, mapper } = scene;
+      const a = storage.allocatePage();
+      const b = storage.allocatePage();
+      const tuples = (count, z) =>
+        packGaussianTuples({
+          count,
+          positions: Array.from({ length: count }, () => [0, 0, z]).flat(),
+          scales: Array.from({ length: count * 3 }, () => 0.3),
+          opacities: Array.from({ length: count }, () => 0.05),
+        });
+      storage.writeTuples(a, 0, tuples(10, 0));
+      storage.writeTuples(b, 0, tuples(1000, -0.5));
+      const gpuSort = {};
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(a, 0, 10),
+        gpuSort,
+      });
+      await waitForOrder(scene);
+      const pixel = async () => {
+        scene.renderWindow.render();
+        const {
+          colorValues: data,
+          width,
+          height,
+        } = await scene.view.getPixelsAsync();
+        return rgbaAt({ data, width, height }, 32, 32);
+      };
+      const lit = await pixel();
+      expect(lit[0]).toBeGreaterThan(60);
+
+      // Ten times more splats than the workspace holds: the first frame
+      // draws the previous order instead of nothing.
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(a, 0, 10, b, 0, 1000),
+        gpuSort,
+      });
+      expect(await pixel()).toEqual(lit);
+      while (scene.viewMapper().getDepthSortResult().count !== 1010) {
+        await new Promise(requestAnimationFrame);
+        scene.renderWindow.render();
+      }
+      expect((await pixel())[0]).toBeGreaterThan(lit[0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps the drawn order alive while the workspace grows twice',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 1000 });
+      const { storage, view } = scene;
+      const page = storage.allocatePage();
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({
+          count: 1000,
+          positions: Array.from({ length: 1000 }, (_, i) => [0, 0, i]).flat(),
+        })
+      );
+      const device = view.getDevice().getHandle();
+      let wake;
+      const settled = () =>
+        new Promise((resolve) => {
+          wake = resolve;
+        });
+      const sorter = createDepthSorter(view.getDevice(), () => wake?.());
+      const maxScratchBytes = 1024 * 1024;
+      const encode = (count) => {
+        const encoder = device.createCommandEncoder();
+        const order = sorter.encode(
+          encoder,
+          storage.getBuffer().getHandle(),
+          count,
+          1000,
+          Uint32Array.of(0, page * 1000),
+          new Float32Array(8),
+          [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+          [0, 0, -2000],
+          { maxScratchBytes }
+        );
+        device.queue.submit([encoder.finish()]);
+        return order;
+      };
+      try {
+        let first = null;
+        while (!first) {
+          const progressed = settled();
+          first = encode(10);
+          if (!first) await progressed;
+        }
+        // The eye is beyond the last splat, so slot 0 is the farthest.
+        const farthestFirst = Uint32Array.from({ length: 10 }, (_, i) => i);
+        expect(await readSlots(device, first, 10)).toEqual(farthestFirst);
+
+        // The first replacement validates without writing an order, and the
+        // second growth starts before any frame could use it.
+        const validated = settled();
+        expect(encode(100)).toBeNull();
+        await validated;
+        expect(encode(1000)).toBeNull();
+        expect(await readSlots(device, first, 10)).toEqual(farthestFirst);
+        expect(sorter.getScratchBytes()).toBeLessThanOrEqual(
+          2 * maxScratchBytes
+        );
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'never draws a kept order over slots outside the current ranges',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 2, pageTupleCount: 1000 });
+      const { storage, mapper } = scene;
+      const a = storage.allocatePage();
+      const b = storage.allocatePage();
+      const tuples = (count, x, opacity) =>
+        packGaussianTuples({
+          count,
+          positions: Array.from({ length: count }, () => [x, 0, 0]).flat(),
+          scales: Array.from({ length: count * 3 }, () => 0.05),
+          opacities: Array.from({ length: count }, () => opacity),
+        });
+      storage.writeTuples(a, 0, tuples(10, 0, 0.5));
+      storage.writeTuples(b, 0, tuples(500, 0.7, 0.05));
+      storage.writeTuples(b, 500, tuples(500, -0.7, 0.05));
+      // A view of 65 pixels across two units: x = 0, 0.7 and -0.7 fall on
+      // columns 32, 55 and 9.
+      const lit = async () => {
+        scene.renderWindow.render();
+        const {
+          colorValues: data,
+          width,
+          height,
+        } = await scene.view.getPixelsAsync();
+        return [32, 55, 9].map(
+          (x) => rgbaAt({ data, width, height }, x, 32)[0] > 60
+        );
+      };
+      // A kept order must not outlive a ranges change at any re-sort
+      // distance, even though the eye does not move.
+      const gpuSort = { resortDistance: 1 };
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(a, 0, 10),
+        gpuSort,
+      });
+      await waitForOrder(scene);
+      expect(await lit()).toEqual([true, false, false]);
+
+      // More splats than the workspace holds, none of them in page a: the
+      // previous order cannot be drawn while the workspace grows.
+      storage.releasePage(a);
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(b, 0, 1000),
+        gpuSort,
+      });
+      expect(await lit()).toEqual([false, false, false]);
+      while (scene.viewMapper().getDepthSortResult()?.count !== 1000) {
+        await new Promise(requestAnimationFrame);
+        scene.renderWindow.render();
+      }
+      expect(await lit()).toEqual([false, true, true]);
+
+      // A shrunk range re-sorts at once.
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(b, 0, 500),
+        gpuSort,
+      });
+      expect(await lit()).toEqual([false, true, false]);
     } finally {
       gc.releaseResources();
     }
