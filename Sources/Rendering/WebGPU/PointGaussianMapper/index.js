@@ -723,6 +723,10 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       'DilationCompensation',
       Number(mapper.getScreenDilationCompensation())
     );
+    model.UBO.setValue(
+      'MinimumPixelRadius',
+      splats ? mapper.getMinimumPixelRadius() : 0
+    );
     model.UBO.setArray('Color', [...property.getColor(), 1]);
     model.UBO.setArray('Lowpass', [...mapper.getLowpassMatrixByReference(), 0]);
     model.UBO.setValue(
@@ -858,6 +862,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('AlphaCutoff', 'f32');
   model.UBO.addEntry('Dilation', 'f32');
   model.UBO.addEntry('DilationCompensation', 'u32');
+  model.UBO.addEntry('MinimumPixelRadius', 'f32');
   vtkWebGPUPointGaussianMapper(publicAPI, model);
 }
 

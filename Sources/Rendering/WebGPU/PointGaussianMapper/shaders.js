@@ -157,6 +157,17 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
       let axis = normalize(vec2f(major - cov[1].y, cov[0].y));
       transform = mat2x2f(sqrt(max(major, 0.0)) * axis, sqrt(minor) * vec2f(-axis.y, axis.x));
     }
+    if (splatUBO.MinimumPixelRadius > 0.0) {
+      let halfViewport = 0.5 * rendererUBO.viewportSize;
+      let pixelRadius = bound * max(
+        length(transform[0] * halfViewport),
+        length(transform[1] * halfViewport)
+      );
+      if (pixelRadius < splatUBO.MinimumPixelRadius) {
+        output.Position = vec4f(0.0, 0.0, 2.0, 1.0);
+        return output;
+      }
+    }
     output.offset = bound * corner;
     quadOffset = transform * output.offset;
   }

@@ -156,3 +156,38 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a minimum pixel radius skips small splats and keeps larger ones',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      // Drawn half extents of 24 and 1.8 pixels at the bound scale of 6.
+      const scene = await createScene(gc, [
+        [-20, 0, 4, 0.6],
+        [20.5, 0.5, 0.3, 1],
+      ]);
+      const windowSum = (values, x) => {
+        let total = 0;
+        for (let y = 44; y < 53; y++) {
+          for (let dx = -4; dx <= 4; dx++) {
+            total += values[y * SIZE + x + dx];
+          }
+        }
+        return total;
+      };
+      const full = red(await capture(scene));
+      expect(windowSum(full, 68)).toBeGreaterThan(100);
+
+      scene.mapper.setMinimumPixelRadius(2);
+      const culled = red(await capture(scene));
+      expect(windowSum(culled, 68)).toBe(0);
+      expect(windowSum(culled, 28)).toBe(windowSum(full, 28));
+
+      scene.mapper.setMinimumPixelRadius(1.5);
+      expect(red(await capture(scene))).toEqual(full);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

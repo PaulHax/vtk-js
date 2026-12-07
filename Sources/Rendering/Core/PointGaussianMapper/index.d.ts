@@ -28,6 +28,7 @@ export type IPointGaussianMapperInitialValues = IMapperInitialValues & {
   alphaCutoff?: number;
   screenDilation?: number;
   screenDilationCompensation?: boolean;
+  minimumPixelRadius?: number;
   pointOrder?: Nullable<vtkDataArray>;
   directColorArray?: Nullable<string>;
   coordinateShiftAndScaleEnabled?: boolean;
@@ -427,6 +428,16 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * @param {Boolean} screenDilationCompensation
    */
   setScreenDilationCompensation(screenDilationCompensation: boolean): boolean;
+
+  /** Get the projected radius, in pixels, below which splats are skipped. */
+  getMinimumPixelRadius(): number;
+
+  /**
+   * Skip WebGPU splats whose drawn quad has a half extent smaller than this
+   * many pixels. Default is 0.
+   * @param {Number} minimumPixelRadius
+   */
+  setMinimumPixelRadius(minimumPixelRadius: number): boolean;
 
   /**
    * Point Gaussians always colour each point from a single colour, so they
