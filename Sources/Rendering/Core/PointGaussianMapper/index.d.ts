@@ -25,6 +25,10 @@ export type IPointGaussianMapperInitialValues = IMapperInitialValues & {
   anisotropic?: boolean;
   rotationArray?: Nullable<string>;
   lowpassMatrix?: Vector3;
+  alphaCutoff?: number;
+  screenDilation?: number;
+  screenDilationCompensation?: boolean;
+  minimumPixelRadius?: number;
   pointOrder?: Nullable<vtkDataArray>;
   directColorArray?: Nullable<string>;
   coordinateShiftAndScaleEnabled?: boolean;
@@ -386,6 +390,54 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * @param {Vector3} lowpassMatrix
    */
   setLowpassMatrixFrom(lowpassMatrix: Vector3): boolean;
+
+  /** Get the alpha below which WebGPU splat fragments are discarded. */
+  getAlphaCutoff(): number;
+
+  /**
+   * Discard WebGPU splat fragments whose alpha is below this value, and
+   * shrink each splat's quad to the radius where its alpha reaches it, never
+   * beyond the bound scale. Splats whose peak alpha is below the cutoff draw
+   * nothing. 1 / 255 matches the precision of 8-bit output. Default is 0,
+   * which keeps the bound scale for every splat. Has no effect on point
+   * sprites or OpenGL.
+   * @param {Number} alphaCutoff
+   */
+  setAlphaCutoff(alphaCutoff: number): boolean;
+
+  /** Get the screen-space variance added to WebGPU splats, in square pixels. */
+  getScreenDilation(): number;
+
+  /**
+   * Add a variance, in square pixels, to each WebGPU splat's projected
+   * covariance, so splats smaller than a pixel are filtered rather than
+   * aliased. 0.3 is the usual value. Default is 0. Has no effect on point
+   * sprites or OpenGL.
+   * @param {Number} screenDilation
+   */
+  setScreenDilation(screenDilation: number): boolean;
+
+  /** Get whether screen dilation preserves each splat's integrated opacity. */
+  getScreenDilationCompensation(): boolean;
+
+  /**
+   * Scale each splat's opacity by the ratio of its projected footprint area
+   * before and after screen dilation, so dilation filters small splats
+   * instead of thickening them. Does not apply to power opacity. Default is
+   * true.
+   * @param {Boolean} screenDilationCompensation
+   */
+  setScreenDilationCompensation(screenDilationCompensation: boolean): boolean;
+
+  /** Get the projected radius, in pixels, below which splats are skipped. */
+  getMinimumPixelRadius(): number;
+
+  /**
+   * Skip WebGPU splats whose drawn quad has a half extent smaller than this
+   * many pixels. Default is 0.
+   * @param {Number} minimumPixelRadius
+   */
+  setMinimumPixelRadius(minimumPixelRadius: number): boolean;
 
   /**
    * Point Gaussians always colour each point from a single colour, so they

@@ -40,6 +40,33 @@ bound check and can save orientation and covariance work on offscreen
 splats. The same number of instances is submitted, so the check does not
 reduce sorting, uploads, or draw instance counts.
 
+## Splat footprint options
+
+These mapper settings apply to WebGPU splats with a nonzero `scaleFactor`.
+They have no effect on point sprites or OpenGL, and their defaults leave
+rendering unchanged.
+
+`alphaCutoff` discards splat fragments whose alpha is below it. Without
+power opacity, each quad also shrinks to the radius where the Gaussian
+falloff reaches the cutoff, never beyond `boundScale`, and a splat whose peak
+alpha is below the cutoff draws nothing. 1 / 255 matches the precision of
+8-bit output. The default 0 keeps `boundScale` for every splat.
+
+`screenDilation` adds a variance, in square pixels, to each splat's projected
+covariance, so splats smaller than a pixel are filtered instead of aliased;
+0.3 is the usual value. With `screenDilationCompensation`, the default,
+the splat's opacity is scaled by the ratio of its projected footprint area
+before and after dilation, so the widened splat keeps its integrated opacity
+instead of thickening. Compensation does not apply to power opacity, and a
+compensated alpha below `alphaCutoff` skips the splat. A positive dilation
+disables the offscreen footprint rejection described above. The default 0
+adds nothing.
+
+`minimumPixelRadius` skips splats whose drawn quad, after the bound and any
+dilation, has a half extent along its major axis smaller than that many
+pixels. Skipped splats still count as instances and are still sorted. The
+default 0 skips none.
+
 ## GPU sorting for prepared pages
 
 With a WebGPU ForwardPass and the source-over translucent pass, set
