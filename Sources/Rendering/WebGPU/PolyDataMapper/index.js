@@ -83,9 +83,8 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     handler?.(false, renderPass);
   };
 
-  // The modified time of a data set, read once per frame for the input in
-  // the build pass. The passes that follow the build pass in the same
-  // render use it, as nothing modifies the input between them.
+  // The modified time of a data set, read once for the input in the build
+  // pass and shared by everything the build pass derives from the input.
   publicAPI.getDataSetMTime = (dataSet) =>
     dataSet === model.input ? model.inputMTime : dataSet?.getMTime();
 

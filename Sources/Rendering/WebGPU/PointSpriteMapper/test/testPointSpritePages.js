@@ -93,6 +93,19 @@ function addNodeActors(gc, renderer) {
   });
 }
 
+function writeNode(storage, page, { positions, colors }) {
+  storage.writeTuples(
+    page,
+    0,
+    packPointTuples({
+      count: NODE_POINTS,
+      positions,
+      colors,
+      colorComponents: 3,
+    })
+  );
+}
+
 // Every node in its own page of one point page storage.
 function createStorage(gc, view) {
   const storage = gc.registerResource(
@@ -102,19 +115,10 @@ function createStorage(gc, view) {
     })
   );
   storage.attachDevice(view.getDevice());
-  const pages = NODES.map(({ origin, positions, colors }) => {
+  const pages = NODES.map((node) => {
     const page = storage.allocatePage();
-    storage.setPageOrigin(page, origin);
-    storage.writeTuples(
-      page,
-      0,
-      packPointTuples({
-        count: NODE_POINTS,
-        positions,
-        colors,
-        colorComponents: 3,
-      })
-    );
+    storage.setPageOrigin(page, node.origin);
+    writeNode(storage, page, node);
     return page;
   });
   return { storage, pages };
@@ -244,7 +248,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'WebGPU paged one-pixel sprites match point-list actors, and two mappers share a storage',
+  'WebGPU paged one-pixel sprites match one actor per range, and two mappers share a storage',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
@@ -403,6 +407,53 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         const conflict = await captureChecked(scene);
         expect(errors.join()).toContain('share a page');
         expect(isGreen(upper(conflict.image))).toBe(true);
+      } finally {
+        macro.setLoggerFunction('error', console.error);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU point pages without a buffer draw nothing until they are rewritten',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      // Points of a page that was never written would be black.
+      scene.renderer.setBackground(0.25, 0.5, 0.75);
+      const empty = (await captureChecked(scene)).image;
+      const { storage, pages } = createStorage(gc, scene.view);
+      const { mapper } = addPagedActor(gc, scene.renderer);
+      mapper.setPreparedPointPages(pagesFor(storage, pages, PIXEL_SIZES));
+      const drawn = (await captureChecked(scene)).image;
+      expect(drawn.data).not.toEqual(empty.data);
+
+      storage.releaseGraphicsResources();
+      const released = await captureChecked(scene);
+      expect(released.image.data).toEqual(empty.data);
+      expect(released.created).not.toContain('pointPages');
+
+      storage.attachDevice(scene.view.getDevice());
+      NODES.forEach((node, index) => writeNode(storage, pages[index], node));
+      mapper.setPreparedPointPages(pagesFor(storage, pages, PIXEL_SIZES));
+      expect((await captureChecked(scene)).image.data).toEqual(drawn.data);
+
+      const errors = [];
+      macro.setLoggerFunction('error', (...args) =>
+        errors.push(args.join(' '))
+      );
+      try {
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Float32Array.of(pages[0], 0, NODE_POINTS),
+          rangeAttributes: Float32Array.of(2, 0, 1),
+        });
+        const rejected = await captureChecked(scene);
+        expect(errors.join()).toContain('require Uint32');
+        expect(rejected.image.data).toEqual(empty.data);
       } finally {
         macro.setLoggerFunction('error', console.error);
       }

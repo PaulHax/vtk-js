@@ -3,12 +3,17 @@ import { expect, it } from 'vitest';
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPoints from 'vtk.js/Sources/Common/Core/Points';
+import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
+import vtkGlyph3DMapper from 'vtk.js/Sources/Rendering/Core/Glyph3DMapper';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkProperty from 'vtk.js/Sources/Rendering/Core/Property';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkScalarBarActor from 'vtk.js/Sources/Rendering/Core/ScalarBarActor';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffer';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
@@ -569,6 +574,105 @@ webgpuIt(
         expect(dominant(await scene.rgbAt())).toBe('green');
         expect(dominant(await scene.rgbAt())).toBe('green');
       }
+    });
+  }
+);
+
+webgpuIt(
+  'WebGPU meshes follow image data edited in place under a texture',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const { gc, actor } = scene;
+      actor.getProperty().setColor(1, 1, 1);
+      const scalars = vtkDataArray.newInstance({
+        numberOfComponents: 4,
+        values: new Uint8Array(64),
+      });
+      fill(scalars, [...RED, 255]);
+      const image = gc.registerResource(vtkImageData.newInstance());
+      image.setDimensions(4, 4, 1);
+      image.getPointData().setScalars(scalars);
+      const texture = gc.registerResource(vtkTexture.newInstance());
+      texture.setInputData(image);
+      actor.addTexture(texture);
+      await expectFrames(scene, RED);
+
+      fill(scalars, [...GREEN, 255]);
+      await expectFrames(scene, GREEN);
+    });
+  }
+);
+
+webgpuIt(
+  'WebGPU glyphs follow instance colors that appear after the first frame',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const { gc, renderer } = scene;
+      scene.actor.setVisibility(false);
+      const points = gc.registerResource(vtkPolyData.newInstance());
+      points.getPoints().setData(Float32Array.of(-0.5, 0, 0, 0.5, 0, 0), 3);
+      const square = gc.registerResource(
+        vtkPlaneSource.newInstance({
+          origin: [-0.25, -0.25, 0],
+          point1: [0.25, -0.25, 0],
+          point2: [-0.25, 0.25, 0],
+        })
+      );
+      const mapper = gc.registerResource(vtkGlyph3DMapper.newInstance());
+      mapper.setInputData(points, 0);
+      mapper.setInputConnection(square.getOutputPort(), 1);
+      mapper.setScaling(false);
+      const glyphs = gc.registerResource(vtkActor.newInstance());
+      glyphs.setMapper(mapper);
+      glyphs.getProperty().setLighting(false);
+      renderer.addActor(glyphs);
+      const expectGlyphs = async (left, right) => {
+        for (let i = 0; i < 2; i++) {
+          expectRGB(await scene.rgbAt(0.25, 0.5), left);
+          expectRGB(await scene.rgbAt(0.75, 0.5), right);
+        }
+      };
+      await expectGlyphs(WHITE, WHITE);
+
+      points.getPointData().setScalars(
+        vtkDataArray.newInstance({
+          name: 'colors',
+          numberOfComponents: 3,
+          values: Uint8Array.of(...RED, ...GREEN),
+        })
+      );
+      points.modified();
+      await expectGlyphs(RED, GREEN);
+    });
+  }
+);
+
+webgpuIt(
+  'WebGPU scalar bars draw a moved bar in the first frame after the move',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const { gc, view, renderer } = scene;
+      scene.actor.setVisibility(false);
+      view.setSize(200, 200);
+      const colors = gc.registerResource(
+        vtkColorTransferFunction.newInstance()
+      );
+      colors.addRGBPoint(0, 1, 0, 0);
+      colors.addRGBPoint(1, 0, 1, 0);
+      const bar = gc.registerResource(vtkScalarBarActor.newInstance());
+      bar.setScalarsToColors(colors);
+      bar.setAutomated(false);
+      bar.setBoxSize([1, 0.3]);
+      bar.setBoxPosition([-0.5, -0.9]);
+      renderer.addActor(bar);
+      await scene.renderImage();
+      const before = await scene.renderImage();
+
+      bar.setBoxPosition([-0.9, -0.9]);
+      const first = await scene.renderImage();
+      const second = await scene.renderImage();
+      expect(first.data).not.toEqual(before.data);
+      expect(first.data).toEqual(second.data);
     });
   }
 );

@@ -954,17 +954,9 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     model.pipelineHash = pipelineHash;
   };
 
-  // The deep modified time of the input. A poly data mapper that owns this
-  // mapper reads it once per frame for all its cell array mappers.
-  function getInputMTime() {
-    const owner = model._parent;
-    return owner?.getDataSetMTime
-      ? owner.getDataSetMTime(model.currentInput)
-      : model.currentInput?.getMTime();
-  }
-
   // Everything that the pipeline hash is computed from, for the current
-  // render encoder. Subclasses compute their hash from the same inputs.
+  // render encoder. The entries of a storage buffer are part of the shader,
+  // and a buffer that was laid out again has a new bind group time.
   function readPipelineInputs(inputs) {
     const renderer = model.WebGPURenderer;
     const selector = renderer?.getSelector?.();
@@ -982,6 +974,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       model.WebGPUActor?.getRenderable?.()?.getMTime(),
       model.WebGPUActor?.getRenderable?.()?.getProperty?.(),
       model.SSBO,
+      model.SSBO?.getBindGroupTime?.().getMTime(),
       model._hasSkinning,
       model._skinJointCount,
       renderer?.getOpaqueColorTextureView?.(),
@@ -1069,8 +1062,14 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       shift[1],
       shift[2]
     );
+    // Image data that feeds a texture changes without the texture.
     for (let i = 0; i < model.sourceTextures.length; i++) {
-      inputs.push(model.sourceTextures[i], model.sourceTextures[i].getMTime());
+      const texture = model.sourceTextures[i];
+      inputs.push(
+        texture,
+        texture.getMTime(),
+        texture.getInputData?.()?.getMTime()
+      );
     }
     return inputs;
   }
@@ -1117,7 +1116,9 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   // this encoder, the buffers, uniforms, bindings and pipeline are reused.
   const superPrepareToDraw = publicAPI.prepareToDraw;
   publicAPI.prepareToDraw = (renderEncoder) => {
-    model.inputMTime = getInputMTime();
+    // Read here and not in the build pass: a composite actor can rewrite
+    // the geometry of its helper actors when a later pass begins.
+    model.inputMTime = model.currentInput?.getMTime();
     const cached = model.pipelines.get(renderEncoder);
     const reusable = canReuseDraw();
     if (

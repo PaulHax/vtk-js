@@ -135,6 +135,9 @@ export function createDepthSorter(vtkDevice, onSettled) {
   let pending = null;
   let failure = null;
   let nearest = null;
+  // Counts the times the nearest distance was forgotten, so that a readback
+  // started before then is not taken for a current measurement.
+  let nearestEpoch = 0;
   let readback = null;
   let readbackBusy = false;
 
@@ -383,6 +386,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
     const target = readback;
+    const epoch = nearestEpoch;
     readbackBusy = true;
     // Mapping must follow the frame's submission, which ends this task.
     queueMicrotask(() => {
@@ -390,7 +394,9 @@ export function createDepthSorter(vtkDevice, onSettled) {
         () => {
           if (readback === target) {
             const squared = new Float32Array(target.getMappedRange())[0];
-            nearest = Number.isFinite(squared) ? Math.sqrt(squared) : null;
+            if (epoch === nearestEpoch) {
+              nearest = Number.isFinite(squared) ? Math.sqrt(squared) : null;
+            }
             target.unmap();
             readbackBusy = false;
           }
@@ -418,8 +424,13 @@ export function createDepthSorter(vtkDevice, onSettled) {
       keyMapping = 'log',
       distanceRange = null,
       readNearest = false,
+      forgetNearest = false,
     } = {}
   ) {
+    if (forgetNearest) {
+      nearest = null;
+      nearestEpoch++;
+    }
     const rangeCount = ranges.length / 2;
     const blocks = Math.ceil(count / BLOCK_SIZE);
     const state = prepareBindings(

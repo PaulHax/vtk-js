@@ -2,6 +2,7 @@
 
 import { expect, it, vi } from 'vitest';
 
+import macro from 'vtk.js/Sources/macros';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper';
@@ -531,9 +532,9 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         gpuSort,
       });
       expect(await pixel()).toEqual(lit);
+      // The mapper asks for the frame that draws the larger order.
       while (scene.viewMapper().getDepthSortResult().count !== 1010) {
         await new Promise(requestAnimationFrame);
-        scene.renderWindow.render();
       }
       expect((await pixel())[0]).toBeGreaterThan(lit[0]);
     } finally {
@@ -666,7 +667,6 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(await lit()).toEqual([false, false, false]);
       while (scene.viewMapper().getDepthSortResult()?.count !== 1000) {
         await new Promise(requestAnimationFrame);
-        scene.renderWindow.render();
       }
       expect(await lit()).toEqual([false, true, true]);
 
@@ -677,6 +677,262 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         gpuSort,
       });
       expect(await lit()).toEqual([false, true, false]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'draws the CPU order whenever the compute order is missing',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 10 });
+      const { storage, mapper } = scene;
+      const page = storage.allocatePage();
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({
+          count: 10,
+          positions: Array.from({ length: 10 }, () => [0, 0, 0]).flat(),
+          scales: Array.from({ length: 30 }, () => 0.3),
+          opacities: Array.from({ length: 10 }, () => 0.05),
+        })
+      );
+      const ranges = Uint32Array.of(page, 0, 10);
+      const order = gc.registerResource(
+        vtkDataArray.newInstance({
+          values: Uint32Array.from({ length: 10 }, (_, slot) => slot),
+        })
+      );
+      const pixel = async () => {
+        scene.renderWindow.render();
+        const {
+          colorValues: data,
+          width,
+          height,
+        } = await scene.view.getPixelsAsync();
+        return rgbaAt({ data, width, height }, 32, 32);
+      };
+      mapper.setPreparedPointPages({ storage, order });
+      const shown = await pixel();
+      expect(shown[0]).toBeGreaterThan(60);
+
+      // A sort that cannot run waits for a CPU order, then draws the one it
+      // drew before.
+      const unsortable = { maxScratchBytes: 0, onFallback: () => {} };
+      mapper.setPreparedPointPages({ storage, ranges, gpuSort: unsortable });
+      expect((await pixel()).slice(0, 3)).toEqual([0, 0, 0]);
+      mapper.setPreparedPointPages({
+        storage,
+        ranges,
+        order,
+        gpuSort: unsortable,
+      });
+      expect(await pixel()).toEqual(shown);
+
+      // After an empty sorted set, the first frame of a larger one draws the
+      // CPU order while its workspace is created.
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(page, 0, 0),
+        gpuSort: {},
+      });
+      expect((await waitForOrder(scene)).count).toBe(0);
+      expect((await pixel()).slice(0, 3)).toEqual([0, 0, 0]);
+      mapper.setPreparedPointPages({ storage, ranges, order, gpuSort: {} });
+      expect(await pixel()).toEqual(shown);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'measures the nearest distance again after the ranges change',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 2, pageTupleCount: 2 });
+      const { storage, mapper, camera, view } = scene;
+      const far = storage.allocatePage();
+      const near = storage.allocatePage();
+      storage.writeTuples(
+        far,
+        0,
+        packGaussianTuples({ count: 2, positions: [0, 0, -990, 1, 0, -990] })
+      );
+      storage.writeTuples(
+        near,
+        0,
+        packGaussianTuples({ count: 2, positions: [0, 0, 0, 1, 0, 0] })
+      );
+      const maxScratchBytes = 16 * 1024;
+      const sorter = await createReadySorter(
+        view,
+        storage,
+        [2, 1, 2],
+        maxScratchBytes
+      );
+      try {
+        const gpuSort = {
+          preparedSorter: sorter,
+          maxScratchBytes,
+          resortDistance: 0.01,
+        };
+        camera.setPosition(0.51, 0, 10);
+        camera.setFocalPoint(0.51, 0, 0);
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Uint32Array.of(far, 0, 2),
+          gpuSort,
+        });
+        await readOrder(scene);
+        const { queue } = view.getDevice().getHandle();
+        while (sorter.getNearestDistance() === null) {
+          scene.renderWindow.render();
+          await queue.onSubmittedWorkDone();
+        }
+        expect(sorter.getNearestDistance()).toBeGreaterThan(999);
+
+        // The splats now drawn are a hundred times nearer. Until their
+        // distance is measured, an eye move that the far splats would have
+        // tolerated re-sorts.
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Uint32Array.of(near, 0, 2),
+          gpuSort,
+        });
+        scene.renderWindow.render();
+        camera.setPosition(0.3, 0, 10);
+        scene.renderWindow.render();
+        expect(await readOrder(scene)).toEqual(
+          Uint32Array.of(near * 2 + 1, near * 2)
+        );
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'starts a new workspace for a new gpuSort after a failed one',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+      const { storage, mapper, view } = scene;
+      const page = storage.allocatePage();
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({ count: 2, positions: [0, 0, 0.25, 0, 0, -0.25] })
+      );
+      const ranges = Uint32Array.of(page, 0, 2);
+      const device = view.getDevice().getHandle();
+      const createBuffer = device.createBuffer.bind(device);
+      // A storage buffer cannot also be mapped for reading, so the first
+      // workspace fails validation.
+      const invalid = vi
+        .spyOn(device, 'createBuffer')
+        .mockImplementation((descriptor) =>
+          createBuffer(
+            descriptor.label === 'gaussianKeysA'
+              ? {
+                  ...descriptor,
+                  usage: GPUBufferUsage.STORAGE | GPUBufferUsage.MAP_READ,
+                }
+              : descriptor
+          )
+        );
+      try {
+        const reason = new Promise((resolve) => {
+          mapper.setPreparedPointPages({
+            storage,
+            ranges,
+            gpuSort: { onFallback: resolve },
+          });
+        });
+        scene.renderWindow.render();
+        expect(typeof (await reason)).toBe('string');
+      } finally {
+        invalid.mockRestore();
+      }
+      mapper.setPreparedPointPages({ storage, ranges, gpuSort: {} });
+      expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'quantized keys cover an explicit distance range',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const zs = Array.from({ length: 64 }, (_, i) => ((i * 23) % 64) - 32);
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 64 });
+      const { storage, mapper, camera } = scene;
+      const page = storage.allocatePage();
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({
+          count: zs.length,
+          positions: zs.flatMap((z) => [0, 0, z]),
+          opacities: zs.map(() => 0),
+        })
+      );
+      // A clipping range that reaches none of the splats, as a host with
+      // its own projection matrix may set.
+      camera.setPosition(0, 0, 50);
+      camera.setClippingRange(0.001, 0.002);
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(page, 0, zs.length),
+        gpuSort: { keyBits: 16, distanceRange: [1, 200] },
+      });
+      const farthestFirst = Uint32Array.from(
+        zs
+          .map((z, slot) => [slot, z])
+          .sort((left, right) => left[1] - right[1])
+          .map(([slot]) => slot)
+      );
+      expect(await readOrder(scene)).toEqual(farthestFirst);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'reports prepared pages without a storage instead of throwing',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+      const errors = [];
+      macro.setLoggerFunction('error', (...args) =>
+        errors.push(args.join(' '))
+      );
+      macro.setLoggerFunction('warn', () => {});
+      try {
+        scene.mapper.setPreparedPointPages({
+          ranges: Uint32Array.of(0, 0, 1),
+          gpuSort: {},
+        });
+        expect(() => scene.renderWindow.render()).not.toThrow();
+        expect(errors.join()).toContain('require a page storage');
+      } finally {
+        macro.setLoggerFunction('error', console.error);
+        macro.setLoggerFunction('warn', console.warn);
+      }
     } finally {
       gc.releaseResources();
     }

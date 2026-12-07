@@ -491,6 +491,13 @@ export type PreparedPointPages = {
      */
     readonly keyBits?: 16 | 24;
     /**
+     * The nearest and farthest eye distances that quantized keys cover,
+     * instead of the range derived from the camera's clipping range. For a
+     * camera with an explicit projection matrix, whose clipping range does
+     * not describe the view. Splats outside it share its first or last key.
+     */
+    readonly distanceRange?: [number, number];
+    /**
      * How quantized keys divide the distance range: 'log' gives every
      * distance the same relative precision, 'reciprocal' is finer near the
      * eye. Default 'log'.
@@ -504,7 +511,11 @@ export type PreparedPointPages = {
      * translation, without a readback.
      */
     readonly resortDistance?: number;
-    /** Called on failure, when the mapper can use a caller-supplied CPU order. */
+    /**
+     * Called on failure, when the mapper can use a caller-supplied CPU order.
+     * A failed sort workspace stays failed for this object; publish a new
+     * gpuSort object to start a new one.
+     */
     readonly onFallback?: (reason: string) => void;
   };
   /**
