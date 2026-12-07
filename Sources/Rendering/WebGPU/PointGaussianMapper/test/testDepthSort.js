@@ -872,6 +872,46 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'quantized keys cover an explicit distance range',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const zs = Array.from({ length: 64 }, (_, i) => ((i * 23) % 64) - 32);
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 64 });
+      const { storage, mapper, camera } = scene;
+      const page = storage.allocatePage();
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({
+          count: zs.length,
+          positions: zs.flatMap((z) => [0, 0, z]),
+          opacities: zs.map(() => 0),
+        })
+      );
+      // A clipping range that reaches none of the splats, as a host with
+      // its own projection matrix may set.
+      camera.setPosition(0, 0, 50);
+      camera.setClippingRange(0.001, 0.002);
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(page, 0, zs.length),
+        gpuSort: { keyBits: 16, distanceRange: [1, 200] },
+      });
+      const farthestFirst = Uint32Array.from(
+        zs
+          .map((z, slot) => [slot, z])
+          .sort((left, right) => left[1] - right[1])
+          .map(([slot]) => slot)
+      );
+      expect(await readOrder(scene)).toEqual(farthestFirst);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'reports prepared pages without a storage instead of throwing',
   async () => {
     const gc = testUtils.createGarbageCollector();

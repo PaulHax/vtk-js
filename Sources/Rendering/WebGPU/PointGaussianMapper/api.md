@@ -127,8 +127,12 @@ instead of the exact key: four or six radix passes over 8-byte items instead
 of fourteen over 12-byte items. The keys cover the camera's view, from half
 the near clipping distance to twice the distance of the far plane's corners.
 That range is kept while it still covers the view and is at most 16 times
-wider than needed, so clipping range changes alone do not re-sort. Splats
-within one key step of each other keep their logical input order.
+wider than needed, so clipping range changes alone do not re-sort. A host
+that renders with an explicit projection matrix, whose clipping range does
+not describe the view, sets `distanceRange: [nearest, farthest]` to the eye
+distances the keys cover instead. Splats outside the covered distances share
+its first or last key. Splats within one key step of each other keep their
+logical input order.
 `keyMapping: 'log'`, the default, gives every distance the same relative
 precision; `'reciprocal'` is finer near the eye.
 

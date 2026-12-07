@@ -104,6 +104,21 @@ function validateOrder(device, storage, order) {
   }
 }
 
+function requireDistanceRange(range) {
+  if (
+    range.length !== 2 ||
+    !Number.isFinite(range[0]) ||
+    !Number.isFinite(range[1]) ||
+    range[0] <= 0 ||
+    range[1] <= range[0]
+  ) {
+    throw new Error(
+      'Gaussian sort distanceRange requires two increasing positive distances.'
+    );
+  }
+  return range;
+}
+
 // The eye distances that quantized sort keys cover: from half the near
 // clipping distance to twice the farthest point of the far plane. A range
 // that still covers the view, and is not more than 16 times wider than
@@ -516,9 +531,12 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       const actorMatrix = actor.getMatrix();
       const camera = model.WebGPURenderer.getRenderable().getActiveCamera();
       const eye = camera.getPositionByReference();
-      const distanceRange = gpuSort.keyBits
-        ? quantizationRange(camera, sortKey?.distanceRange)
-        : null;
+      let distanceRange = null;
+      if (gpuSort.keyBits) {
+        distanceRange = gpuSort.distanceRange
+          ? requireDistanceRange(gpuSort.distanceRange)
+          : quantizationRange(camera, sortKey?.distanceRange);
+      }
       const nextSortKey = [
         storage.getBuffer(),
         storage.getContentsRevision(),
