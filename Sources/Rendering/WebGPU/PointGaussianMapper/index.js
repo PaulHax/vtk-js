@@ -176,6 +176,12 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let sortPrepared = null;
   // The [firstSlot, count] intervals that the current sort result orders.
   let sortedSlots = null;
+  // The sorter has not returned an order for the current sort inputs, so
+  // the drawn order, if any, is an older one.
+  let awaitingSort = false;
+  // The gpuSort whose sorter failure was reported. Another gpuSort starts a
+  // new sorter.
+  let failedSort = null;
 
   function dropSortResult() {
     if (gpuOrderBound) splatOrder.setBuffer(null);
@@ -184,6 +190,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     sortedSlots = null;
     sortKey = null;
     sortPrepared = null;
+    awaitingSort = false;
   }
 
   function clearDepthSort() {
@@ -213,6 +220,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   publicAPI.releaseGraphicsResources = () => {
     clearDepthSort();
     depthSorter = null;
+    failedSort = null;
     fallbackReason = null;
     detachPages();
     releaseStorage(splatData);
@@ -262,7 +270,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     );
     if (
       !prepared?.gpuSort ||
-      prepared.storage.isA('vtkWebGPUPointPageStorage') ||
+      !prepared.storage?.isA?.('vtkWebGPUGaussianPageStorage') ||
       !actor?.getNestedVisibility()
     ) {
       clearDepthSort();
@@ -522,6 +530,11 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       nextSortKey.distanceRange = distanceRange;
       nextSortKey.eye = [...eye];
       const preparedSorter = gpuSort.preparedSorter;
+      if (failedSort && failedSort !== gpuSort && depthSorter?.getFailure()) {
+        depthSorter.release();
+        depthSorter = null;
+        failedSort = null;
+      }
       const sortFailure = (preparedSorter ?? depthSorter)?.getFailure();
       if (sortFailure) throw new Error(sortFailure);
       if (
@@ -533,7 +546,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           'Prepared Gaussian sort belongs to another WebGPU device.'
         );
       }
-      if (sameKey(nextSortKey, sortKey)) {
+      const sameInputs = sameKey(nextSortKey, sortKey);
+      if (sameInputs) {
         const moved = Math.hypot(
           eye[0] - sortKey.eye[0],
           eye[1] - sortKey.eye[1],
@@ -561,6 +575,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         sortedSlots = [];
         sortKey = nextSortKey;
         sortPrepared = prepared;
+        awaitingSort = false;
         return;
       }
 
@@ -609,7 +624,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           requestAnimationFrame(() => {
             if (
               !publicAPI.isDeleted() &&
-              !sortResult &&
+              awaitingSort &&
               renderWindow.getDevice() === device &&
               model.renderable?.getPreparedPointPages()?.gpuSort
             ) {
@@ -630,15 +645,18 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           ...gpuSort,
           distanceRange,
           readNearest: gpuSort.resortDistance > 0,
+          // An eye movement alone keeps earlier nearest distances usable.
+          forgetNearest: !sameInputs,
         }
       );
       if (!buffer) {
         if (preparedSorter)
           throw new Error('Published Gaussian sort is not ready.');
         // While the workspace grows, keep drawing the last order if all of
-        // its slots are still in the current ranges.
+        // its slots are still in the current ranges. An empty order is not
+        // kept, so that the caller's CPU order draws meanwhile.
         if (
-          sortResult &&
+          sortResult?.count &&
           sortPrepared?.storage === storage &&
           slotsWithin(sortedSlots, compactRanges.resolved)
         ) {
@@ -646,8 +664,10 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         } else {
           dropSortResult();
         }
+        awaitingSort = true;
         return;
       }
+      awaitingSort = false;
       sortResult = { buffer, count: total, eye: [...eye] };
       sortedSlots = compactRanges.resolved;
       sortKey = nextSortKey;
@@ -657,6 +677,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     } catch (error) {
       dropSortResult();
       depthSorter?.release();
+      if (depthSorter?.getFailure()) failedSort = gpuSort;
       const reason = error.message;
       const notify = () => {
         if (fallbackReason === reason && fallbackConfig === gpuSort) return;
@@ -677,12 +698,21 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
   function updatePages(prepared, actor) {
     const { storage, order = null, ranges = null, gpuSort } = prepared;
+    // Nothing drawn also forgets what was counted, so that the same order or
+    // ranges are counted again when they next draw.
+    const drawNothing = () => {
+      drawCount = 0;
+      orderKey = null;
+      checkedOrderKey = null;
+      rangesKey = null;
+      drawRanges = null;
+    };
     if (
       gpuSort &&
       (storage.getDevice() !== model.device || !storage.getBuffer())
     ) {
       // A replacement device needs the caller to repopulate the pages.
-      drawCount = 0;
+      drawNothing();
       return;
     }
     if (pageStorage !== storage) {
@@ -733,7 +763,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       useOrder = true;
     } else if (gpuSort) {
       // Without a valid sort, wait for the caller's CPU order.
-      drawCount = 0;
+      drawNothing();
     } else {
       // Ranges are replaced, never edited, so they resolve once per
       // allocation state.
@@ -852,7 +882,14 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   function update(mapper) {
     const prepared = mapper.getPreparedPointPages();
     if (prepared) {
-      const pointPages = prepared.storage.isA('vtkWebGPUPointPageStorage');
+      const pointPages =
+        prepared.storage?.isA?.('vtkWebGPUPointPageStorage') === true;
+      if (
+        !pointPages &&
+        !prepared.storage?.isA?.('vtkWebGPUGaussianPageStorage')
+      ) {
+        throw new Error('Prepared point pages require a page storage.');
+      }
       if (
         pointPages &&
         (!mapper.isA('vtkPointSpriteMapper') ||

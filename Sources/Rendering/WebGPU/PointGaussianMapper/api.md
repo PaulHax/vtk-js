@@ -106,7 +106,9 @@ before they can draw again.
 The optional CPU `order` supplies the draw while compute initializes or when
 WebGPU limits, validation or allocation prevent a sort. The caller can
 produce a new CPU order after `onFallback`; when no CPU order is available,
-the mapper waits to draw.
+the mapper waits to draw. A workspace that failed validation or allocation
+stays failed for the `gpuSort` object it was reported to. Publishing a new
+`gpuSort` object starts a new workspace.
 
 `maxScratchBytes` bounds one sort workspace for this mapper, including its
 output, and defaults to 64 MiB. When the ranges outgrow the workspace, the
@@ -141,7 +143,7 @@ copies four bytes back to the CPU after each sort; with the default 0 there
 is no readback. Until the first measurement arrives, every eye translation
 re-sorts. A change to `ranges`, page allocation or contents, page origins,
 the actor matrix, the quantization range or the `gpuSort` object always
-re-sorts.
+re-sorts and discards the measured distance.
 
 ### Diagnostics and prepared workspaces
 

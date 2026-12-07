@@ -504,7 +504,11 @@ export type PreparedPointPages = {
      * translation, without a readback.
      */
     readonly resortDistance?: number;
-    /** Called on failure, when the mapper can use a caller-supplied CPU order. */
+    /**
+     * Called on failure, when the mapper can use a caller-supplied CPU order.
+     * A failed sort workspace stays failed for this object; publish a new
+     * gpuSort object to start a new one.
+     */
     readonly onFallback?: (reason: string) => void;
   };
   /**
