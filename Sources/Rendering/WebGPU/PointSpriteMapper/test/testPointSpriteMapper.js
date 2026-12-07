@@ -354,3 +354,45 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU opaque square sprites cover whole pixels and respect opaque depth',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      // A 7 by 7 grid about 4 px apart around the center.
+      const coordinates = [];
+      for (let y = -3; y <= 3; y++) {
+        for (let x = -3; x <= 3; x++) {
+          coordinates.push(x / 9, y / 9, 0);
+        }
+      }
+      const scene = await createScene(gc, coordinates);
+      scene.actor.setForceOpaque(true);
+      scene.actor.getProperty().setPointSize(1);
+      const single = await capture(scene);
+      expect(redPixels(single)).toBe(49);
+      // Each point is one full-color pixel, not blended with the background.
+      let pure = 0;
+      for (let y = 0; y < SIZE; y++) {
+        for (let x = 0; x < SIZE; x++) {
+          const [r, g, b] = rgbaAt(single, x, y);
+          if (r === 255 && g === 0 && b === 0) pure++;
+        }
+      }
+      expect(pure).toBe(49);
+
+      scene.actor.getProperty().setPointSize(2);
+      expect(redPixels(await capture(scene))).toBe(4 * 49);
+      scene.mapper.setPointSizeScale(0.5);
+      expect(redPixels(await capture(scene))).toBe(49);
+
+      const occluder = addPlane(gc, scene.renderer, 1, 0.5);
+      expect(redPixels(await capture(scene))).toBe(0);
+      occluder.setPosition(0, 0, -2);
+      expect(redPixels(await capture(scene))).toBe(49);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

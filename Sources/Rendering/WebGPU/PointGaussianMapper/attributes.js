@@ -147,6 +147,8 @@ export function packCompactSprites(mapper, poly, attributes) {
   }
   const data = new Uint32Array(count * COMPACT_SPRITE_TUPLE_LENGTH);
   const xyz = new Float32Array(data.buffer);
+  // Bitwise AND of all alphas: 255 when every color is opaque.
+  let alphas = 255;
   for (
     let id = 0, point = 0, offset = 0;
     id < count;
@@ -161,9 +163,16 @@ export function packCompactSprites(mapper, poly, attributes) {
         (rgba[offset + 1] << 8) |
         (rgba[offset + 2] << 16) |
         (rgba[offset + 3] << 24);
+      alphas &= rgba[offset + 3];
     }
   }
-  return { data, shift, hasColors: !!colors, hasOpacity: false };
+  return {
+    data,
+    shift,
+    hasColors: !!colors,
+    hasOpacity: false,
+    opaqueColors: alphas === 255,
+  };
 }
 
 export function packAttributes(mapper, poly, attributes) {

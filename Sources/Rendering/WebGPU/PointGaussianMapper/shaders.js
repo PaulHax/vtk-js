@@ -36,7 +36,8 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
 //VTK::IOStructs::Output
 {
   var output: vertexOutput;
-  var index = input.instanceId;
+  // Point primitives draw one vertex per sprite without instancing.
+  var index = select(input.instanceId, input.cornerId, pointPrimitive);
   if (splatUBO.UseOrder != 0u) { index = splatOrder[index]; }
   //VTK::Splat::Read
   // Prepared pages store page-local positions; each page's translation to
@@ -61,7 +62,8 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
     return output;
   }
 
-  let corner = vec2f(f32(input.cornerId & 1u), f32(input.cornerId >> 1u)) * 2.0 - 1.0;
+  var corner = vec2f(f32(input.cornerId & 1u), f32(input.cornerId >> 1u)) * 2.0 - 1.0;
+  if (pointPrimitive) { corner = vec2f(0.0); }
   let ndc = center.xy / center.w;
   var quadOffset: vec2f;
   if (splatUBO.ScaleFactor == 0.0) {
@@ -167,7 +169,7 @@ ${powerOpacitySupport}
   } else {
     computedColor.a = computedColor.a * exp(-0.5 * radiusSquared);
   }
-  if (computedColor.a <= 0.0) { discard; }
+  //VTK::Splat::Discard
   //VTK::RenderEncoder::Impl
   return output;
 }

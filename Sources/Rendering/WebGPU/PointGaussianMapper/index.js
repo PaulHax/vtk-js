@@ -172,6 +172,11 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let additive = false;
   let compactSprites = false;
   let compactInput = false;
+  // Compact sprites drawn in the opaque pass whose colors are all opaque: no
+  // blending and, without round points, no fragment discard.
+  let opaqueSprites = false;
+  // One point primitive per sprite instead of an instanced quad.
+  let pointPrimitive = false;
   // Prepared pages bind caller-owned tuple storage; the mapper never writes
   // or destroys it.
   let pageStorage = null;
@@ -307,6 +312,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         : 'struct SplatTuple { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };',
 
       `const usePowerOpacity = ${usesPowerOpacity()};`,
+      `const pointPrimitive = ${pointPrimitive};`,
     ];
     vertex.setCode(
       vtkWebGPUShaderCache.substitute(
@@ -318,6 +324,14 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
               '  let tuple = SpriteValues(vec4f(point.position, 1.0), vec4f(1.0), vec4f(1.0, 0.0, 0.0, 0.0), unpack4x8unorm(point.rgba));',
             ]
           : 'let tuple = splatData[index];'
+      ).result
+    );
+    const fragment = pipeline.getShaderDescription('fragment');
+    fragment.setCode(
+      vtkWebGPUShaderCache.substitute(
+        fragment.getCode(),
+        '//VTK::Splat::Discard',
+        opaqueSprites ? [] : ['  if (computedColor.a <= 0.0) { discard; }']
       ).result
     );
     for (const stage of [vertex, pipeline.getShaderDescription('fragment')]) {
@@ -340,9 +354,19 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       : 'point-gaussian';
     if (usesPowerOpacity()) model.pipelineHash += '-power-opacity';
     if (compactSprites) model.pipelineHash += '-compact-sprites';
+    if (opaqueSprites) model.pipelineHash += '-opaque';
+    if (pointPrimitive) model.pipelineHash += '-points';
   };
 
   publicAPI.getPipelineSettings = () => {
+    if (opaqueSprites) {
+      // Opaque colors replace the destination, so blending is skipped.
+      const target = {
+        ...model.renderEncoder.getPipelineSettings().fragment.targets[0],
+      };
+      delete target.blend;
+      return { fragment: { targets: [target] } };
+    }
     if (!additive) return null;
     return {
       depthStencil: { depthWriteEnabled: false },
@@ -793,7 +817,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   // storage slot.
   const drawInstances = publicAPI.draw;
   publicAPI.draw = (renderEncoder) => {
-    if (!drawRanges) {
+    if (!drawRanges && !pointPrimitive) {
       drawInstances(renderEncoder);
       return;
     }
@@ -802,13 +826,22 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     model.WebGPURenderer.bindUBO(renderEncoder);
     pipeline.bindVertexInput(renderEncoder, model.vertexInput);
     let remaining = model.numberOfInstances;
-    for (const [firstSlot, count] of drawRanges) {
+    for (const [firstSlot, count] of drawRanges ?? [[0, remaining]]) {
       if (remaining <= 0) break;
       const instances = Math.min(count, remaining);
-      renderEncoder.draw(model.numberOfVertices, instances, 0, firstSlot);
+      if (pointPrimitive) {
+        // The vertex index is the instance index of the quad path.
+        renderEncoder.draw(instances, 1, firstSlot, 0);
+      } else {
+        renderEncoder.draw(model.numberOfVertices, instances, 0, firstSlot);
+      }
       remaining -= instances;
     }
   };
+
+  // Whether sprites can be single-pixel point primitives. Sprite mappers
+  // override it.
+  publicAPI.canUsePointPrimitives = () => false;
 
   function update(mapper) {
     const prepared = mapper.getPreparedPointPages();
@@ -853,6 +886,16 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     if (!count) return;
 
     additive = opaque && mapper.getEmissive();
+    const property = model.WebGPUActor.getRenderable().getProperty();
+    opaqueSprites =
+      opaque &&
+      !additive &&
+      compactSprites &&
+      placement.opaqueColors &&
+      property.getOpacity() >= 1;
+    pointPrimitive = opaqueSprites && publicAPI.canUsePointPrimitives();
+    model.topology = pointPrimitive ? 'point-list' : 'triangle-strip';
+    model.numberOfVertices = pointPrimitive ? 1 : 4;
     const encoder = model.WebGPURenderer.getRenderEncoder();
     publicAPI.setNumberOfInstances(count);
     publicAPI.prepareToDraw(encoder);
