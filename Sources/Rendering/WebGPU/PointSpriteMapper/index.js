@@ -46,21 +46,38 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     );
   });
 
-  // pointCoord stays zero unless round points are requested.
+  // Only round points discard fragments, so square opaque points keep early
+  // depth rejection.
   model.shaderReplacements.set('replaceShaderPointShape', (hash, pipeline) => {
     const fragment = pipeline.getShaderDescription('fragment');
     fragment.setCode(
       vtkWebGPUShaderCache.substitute(
         fragment.getCode(),
         '//VTK::PointShape::Impl',
-        ['  if (dot(input.pointCoord, input.pointCoord) > 1.0) { discard; }']
+        model.renderable.getCircle()
+          ? [
+              '  if (dot(input.pointCoord, input.pointCoord) > 1.0) { discard; }',
+            ]
+          : []
       ).result
     );
   });
 
+  // Square sprites of at most one pixel rasterize as point primitives.
+  publicAPI.canUsePointPrimitives = () => {
+    const mapper = model.renderable;
+    const property = model.WebGPUActor.getRenderable().getProperty();
+    return (
+      !mapper.getCircle() &&
+      mapper.getWorldSize() <= 0 &&
+      property.getPointSize() * mapper.getPointSizeScale() <= 1
+    );
+  };
+
   publicAPI.computePipelineHash = () => {
     superClass.computePipelineHash();
     model.pipelineHash = `point-sprite-${model.pipelineHash}`;
+    if (model.renderable.getCircle()) model.pipelineHash += '-circle';
   };
 
   publicAPI.updateBuffers = () => {
