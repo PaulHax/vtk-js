@@ -96,9 +96,10 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
       // Past this radius, in standard deviations, alpha is below the cutoff.
       bound = min(bound, sqrt(2.0 * log(output.color.a / cutoff)));
     }
+    let dilation = splatUBO.Dilation;
 
     let clearance = abs(ndc) - vec2f(1.0001);
-    if (any(clearance > vec2f(0.0)) && all(lowpass == vec3f(0.0))) {
+    if (any(clearance > vec2f(0.0)) && all(lowpass == vec3f(0.0)) && dilation == 0.0) {
       // Rotation preserves length. Each projected standard deviation is
       // bounded by the largest local scale times the corresponding row norm.
       // A corner is at most sqrt(2) times that far from the center.
@@ -121,8 +122,26 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
     let rotation = quaternionMatrix(tuple.rotation);
     let basis = mat3x3f(rotation[0] * radius.x, rotation[1] * radius.y, rotation[2] * radius.z);
     let projected = localJacobian * basis;
-    let cov = projected * transpose(projected) +
+    var cov = projected * transpose(projected) +
       mat2x2f(vec2f(lowpass.x, lowpass.y), vec2f(lowpass.y, lowpass.z));
+    if (dilation > 0.0) {
+      // A variance in square pixels, in normalized device units.
+      let pixel = 2.0 / max(rendererUBO.viewportSize, vec2f(1.0));
+      let original = determinant(cov);
+      cov[0].x += dilation * pixel.x * pixel.x;
+      cov[1].y += dilation * pixel.y * pixel.y;
+      if (splatUBO.DilationCompensation != 0u && !usePowerOpacity) {
+        // Keep the integrated opacity of the widened Gaussian.
+        output.color.a *= sqrt(max(original, 0.0) / max(determinant(cov), 1e-30));
+        if (cutoff > 0.0) {
+          if (output.color.a < cutoff) {
+            output.Position = vec4f(0.0, 0.0, 2.0, 1.0);
+            return output;
+          }
+          bound = min(bound, sqrt(2.0 * log(output.color.a / cutoff)));
+        }
+      }
+    }
 
     // The square root maps standard deviations into the projected ellipse.
     let trace = cov[0].x + cov[1].y;

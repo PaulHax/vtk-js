@@ -26,6 +26,8 @@ export type IPointGaussianMapperInitialValues = IMapperInitialValues & {
   rotationArray?: Nullable<string>;
   lowpassMatrix?: Vector3;
   alphaCutoff?: number;
+  screenDilation?: number;
+  screenDilationCompensation?: boolean;
   pointOrder?: Nullable<vtkDataArray>;
   directColorArray?: Nullable<string>;
   coordinateShiftAndScaleEnabled?: boolean;
@@ -401,6 +403,30 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * @param {Number} alphaCutoff
    */
   setAlphaCutoff(alphaCutoff: number): boolean;
+
+  /** Get the screen-space variance added to WebGPU splats, in square pixels. */
+  getScreenDilation(): number;
+
+  /**
+   * Add a variance, in square pixels, to each WebGPU splat's projected
+   * covariance, so splats smaller than a pixel are filtered rather than
+   * aliased. 0.3 is the usual value. Default is 0. Has no effect on point
+   * sprites or OpenGL.
+   * @param {Number} screenDilation
+   */
+  setScreenDilation(screenDilation: number): boolean;
+
+  /** Get whether screen dilation preserves each splat's integrated opacity. */
+  getScreenDilationCompensation(): boolean;
+
+  /**
+   * Scale each splat's opacity by the ratio of its projected footprint area
+   * before and after screen dilation, so dilation filters small splats
+   * instead of thickening them. Does not apply to power opacity. Default is
+   * true.
+   * @param {Boolean} screenDilationCompensation
+   */
+  setScreenDilationCompensation(screenDilationCompensation: boolean): boolean;
 
   /**
    * Point Gaussians always colour each point from a single colour, so they

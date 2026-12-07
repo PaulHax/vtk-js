@@ -108,3 +108,51 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'screen dilation keeps sub-pixel splats visible with their integrated opacity',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      // Sub-pixel splats a fraction of a pixel apart in x.
+      const offsets = [0, 0.25, 0.5];
+      const scene = await createScene(
+        gc,
+        offsets.map((dx, i) => [(i - 1) * 24 + 0.5 + dx, 0.5, 0.15, 1])
+      );
+      const energy = (image, i) => {
+        let total = 0;
+        const values = red(image);
+        for (let y = 40; y < 56; y++) {
+          for (let x = 0; x < 16; x++) {
+            total += values[y * SIZE + 48 + (i - 1) * 24 - 8 + x];
+          }
+        }
+        return total;
+      };
+
+      const aliased = await capture(scene);
+      const plain = offsets.map((_, i) => energy(aliased, i));
+      // The Gaussian's integral in pixels times 255.
+      const expected = 2 * Math.PI * 0.15 * 0.15 * 255;
+      // Without dilation the footprint hits a pixel center or it does not.
+      expect(Math.max(...plain) - Math.min(...plain)).toBeGreaterThan(
+        0.5 * expected
+      );
+
+      scene.mapper.setScreenDilation(0.3);
+      const filtered = await capture(scene);
+      for (let i = 0; i < offsets.length; i++) {
+        expect(energy(filtered, i)).toBeGreaterThan(0.6 * expected);
+        expect(energy(filtered, i)).toBeLessThan(1.5 * expected);
+      }
+
+      // Without compensation the dilated splat is as opaque as the original.
+      scene.mapper.setScreenDilationCompensation(false);
+      const thick = await capture(scene);
+      expect(energy(thick, 0)).toBeGreaterThan(5 * expected);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

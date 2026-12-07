@@ -718,6 +718,11 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     model.UBO.setArray('MCSC', matrix);
     const splats = mapper.getScaleFactor() !== 0;
     model.UBO.setValue('AlphaCutoff', splats ? mapper.getAlphaCutoff() : 0);
+    model.UBO.setValue('Dilation', splats ? mapper.getScreenDilation() : 0);
+    model.UBO.setValue(
+      'DilationCompensation',
+      Number(mapper.getScreenDilationCompensation())
+    );
     model.UBO.setArray('Color', [...property.getColor(), 1]);
     model.UBO.setArray('Lowpass', [...mapper.getLowpassMatrixByReference(), 0]);
     model.UBO.setValue(
@@ -851,6 +856,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('BoundScale', 'f32');
   model.UBO.addEntry('PointSize', 'f32');
   model.UBO.addEntry('AlphaCutoff', 'f32');
+  model.UBO.addEntry('Dilation', 'f32');
+  model.UBO.addEntry('DilationCompensation', 'u32');
   vtkWebGPUPointGaussianMapper(publicAPI, model);
 }
 
