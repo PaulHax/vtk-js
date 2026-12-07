@@ -555,7 +555,13 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       if (!buffer) {
         if (preparedSorter)
           throw new Error('Published Gaussian sort is not ready.');
-        dropSortResult();
+        // While the workspace grows, keep drawing the last order over the
+        // same storage. It may briefly include released or rewritten slots.
+        if (sortResult && sortPrepared?.storage === storage) {
+          sortPrepared = prepared;
+        } else {
+          dropSortResult();
+        }
         return;
       }
       sortResult = { buffer, count: total, eye: [...eye] };

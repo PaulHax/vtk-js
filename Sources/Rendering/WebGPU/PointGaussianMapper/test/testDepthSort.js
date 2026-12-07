@@ -373,3 +373,59 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps drawing the last order while the sort workspace grows',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 2, pageTupleCount: 1000 });
+      const { storage, mapper } = scene;
+      const a = storage.allocatePage();
+      const b = storage.allocatePage();
+      const tuples = (count, z) =>
+        packGaussianTuples({
+          count,
+          positions: Array.from({ length: count }, () => [0, 0, z]).flat(),
+          scales: Array.from({ length: count * 3 }, () => 0.3),
+          opacities: Array.from({ length: count }, () => 0.05),
+        });
+      storage.writeTuples(a, 0, tuples(10, 0));
+      storage.writeTuples(b, 0, tuples(1000, -0.5));
+      const gpuSort = {};
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(a, 0, 10),
+        gpuSort,
+      });
+      await waitForOrder(scene);
+      const pixel = async () => {
+        scene.renderWindow.render();
+        const {
+          colorValues: data,
+          width,
+          height,
+        } = await scene.view.getPixelsAsync();
+        return rgbaAt({ data, width, height }, 32, 32);
+      };
+      const lit = await pixel();
+      expect(lit[0]).toBeGreaterThan(60);
+
+      // Ten times more splats than the workspace holds: the first frame
+      // draws the previous order instead of nothing.
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(a, 0, 10, b, 0, 1000),
+        gpuSort,
+      });
+      expect(await pixel()).toEqual(lit);
+      while (scene.viewMapper().getDepthSortResult().count !== 1010) {
+        await new Promise(requestAnimationFrame);
+        scene.renderWindow.render();
+      }
+      expect((await pixel())[0]).toBeGreaterThan(lit[0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

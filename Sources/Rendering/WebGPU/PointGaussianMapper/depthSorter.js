@@ -76,6 +76,9 @@ function scratchSizes(count, rangeCount, pageCount, alignment) {
   ];
 }
 
+// Buffers sized by the splat count; the rest are fixed or per range/page.
+const GROWABLE = 6;
+
 export function createDepthSorter(vtkDevice, onSettled) {
   const device = vtkDevice.getHandle();
   const generation = vtkDevice.getGeneration();
@@ -86,16 +89,29 @@ export function createDepthSorter(vtkDevice, onSettled) {
     limits.maxStorageBufferBindingSize
   );
   let shared = null;
+  // Validated resources. They stay usable, including the order they last
+  // wrote, until replacements pass validation.
   let resources = null;
+  let pending = null;
   let failure = null;
 
   function destroy(resourcesToFree) {
-    resourcesToFree.buffers.forEach((buffer) => buffer.getHandle().destroy());
+    resourcesToFree?.buffers.forEach((buffer) => buffer.getHandle().destroy());
   }
 
   function release() {
-    if (resources) destroy(resources);
+    destroy(resources);
+    if (pending !== resources) destroy(pending);
     resources = null;
+    pending = null;
+  }
+
+  function fits(state, sizes, byteLimit) {
+    return (
+      state &&
+      state.bytes <= byteLimit &&
+      sizes.every((size, index) => size <= state.sizes[index])
+    );
   }
 
   function prepare(count, rangeCount, pageCount, byteLimit) {
@@ -109,7 +125,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     let bytes = sizes.reduce((sum, size) => sum + size, 0);
     if (
       bytes > byteLimit ||
-      sizes.slice(0, 6).some((size) => size > storageLimit) ||
+      sizes.slice(0, GROWABLE).some((size) => size > storageLimit) ||
       Math.ceil(count / BLOCK_SIZE) > limits.maxComputeWorkgroupsPerDimension ||
       limits.maxComputeInvocationsPerWorkgroup < BLOCK_SIZE ||
       limits.maxComputeWorkgroupSizeX < BLOCK_SIZE ||
@@ -125,18 +141,16 @@ export function createDepthSorter(vtkDevice, onSettled) {
     }
     if (shared.error) throw new Error(shared.error);
     if (!shared.ready) return null;
-    if (
-      resources &&
-      resources.bytes <= byteLimit &&
-      sizes.every((size, index) => size <= resources.sizes[index])
-    ) {
-      return resources;
-    }
+    if (fits(resources, sizes, byteLimit)) return resources;
+    if (fits(pending, sizes, byteLimit)) return null;
     // Keep headroom for small frontier changes when the budget allows it.
-    if (resources) {
+    const previous = resources ?? pending;
+    if (previous) {
       const grown = sizes.map((size, index) => {
-        const capacity = resources.sizes[index];
-        if (index >= 6 || size <= capacity) return Math.max(size, capacity);
+        const capacity = previous.sizes[index];
+        if (index >= GROWABLE || size <= capacity) {
+          return Math.max(size, capacity);
+        }
         return Math.min(
           storageLimit,
           Math.max(size, Math.ceil((capacity * 1.5) / 4) * 4)
@@ -148,8 +162,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
         bytes = grownBytes;
       }
     }
-    // Release between frames. The old frame was submitted before this encode.
-    release();
+    if (pending !== resources) destroy(pending);
     const names = [
       'gaussianKeysA',
       'gaussianKeysB',
@@ -171,46 +184,118 @@ export function createDepthSorter(vtkDevice, onSettled) {
       GPUBufferUsage.UNIFORM,
     ];
     const state = { sizes, bytes, buffers: [] };
-    resources = state;
+    pending = state;
     checkedCreation(
       device,
       () => {
-        try {
-          for (let i = 0; i < sizes.length; i++) {
-            const buffer = vtkWebGPUBuffer.newInstance({
-              device: vtkDevice,
-              label: names[i],
-            });
-            if (i === sizes.length - 1) {
-              // Digit parameters per pass: shift, key word, and whether it
-              // is last.
-              const digits = new Uint32Array(sizes[i] / 4);
-              for (let pass = 0; pass < EXACT_PASSES; pass++) {
-                digits.set(
-                  [...passDigit(pass), pass === EXACT_PASSES - 1 ? 1 : 0],
-                  (pass * alignment) / 4
-                );
-              }
-              buffer.createAndWrite(digits, usages[i]);
-            } else {
-              buffer.create(sizes[i], usages[i]);
+        for (let i = 0; i < sizes.length; i++) {
+          const buffer = vtkWebGPUBuffer.newInstance({
+            device: vtkDevice,
+            label: names[i],
+          });
+          if (i === sizes.length - 1) {
+            // Digit parameters per pass: shift, key word, and whether it is
+            // last.
+            const digits = new Uint32Array(sizes[i] / 4);
+            for (let pass = 0; pass < EXACT_PASSES; pass++) {
+              digits.set(
+                [...passDigit(pass), pass === EXACT_PASSES - 1 ? 1 : 0],
+                (pass * alignment) / 4
+              );
             }
-            state.buffers.push(buffer);
+            buffer.createAndWrite(digits, usages[i]);
+          } else {
+            buffer.create(sizes[i], usages[i]);
           }
-        } catch (error) {
-          release();
-          throw error;
+          state.buffers.push(buffer);
         }
       },
       state,
       () => {
-        if (resources === state) {
+        if (pending !== state) return;
+        pending = null;
+        if (state.error) {
+          destroy(state);
           failure = state.error;
+        } else {
+          // The previous order was drawn by frames that are already
+          // submitted; replacing it here precedes the next encode.
+          destroy(resources);
+          resources = state;
+        }
+        onSettled();
+      }
+    );
+    return null;
+  }
+
+  // Bind groups over validated buffers and a validated pipeline layout are
+  // used immediately; their creation is still checked for the record.
+  function bindingsFor(state, tupleBuffer) {
+    if (tupleBuffer === state.bindings?.tuples) return state.bindings;
+    const [
+      a,
+      b,
+      order,
+      offsets,
+      rangeBuffer,
+      translationBuffer,
+      params,
+      digits,
+    ] = state.buffers.map((buffer) => buffer.getHandle());
+    const bindings = { tuples: tupleBuffer };
+    const check = {};
+    checkedCreation(
+      device,
+      () => {
+        const [gather, histogram, scan, scatter] = shared.pipelines;
+        const bind = (pipeline, list) =>
+          device.createBindGroup({
+            layout: pipeline.getBindGroupLayout(0),
+            entries: list.map(([binding, buffer, offset, size]) => ({
+              binding,
+              resource: { buffer, offset, size },
+            })),
+          });
+        bindings.gather = bind(gather, [
+          [0, params],
+          [1, tupleBuffer],
+          [2, rangeBuffer],
+          [3, translationBuffer],
+          [5, a],
+        ]);
+        bindings.scan = bind(scan, [
+          [0, params],
+          [6, offsets],
+        ]);
+        bindings.radix = Array.from({ length: EXACT_PASSES }, (_, i) => {
+          const from = i % 2 ? b : a;
+          const to = i % 2 ? a : b;
+          const digit = [7, digits, i * alignment, 16];
+          return [
+            bind(histogram, [[0, params], [4, from], [6, offsets], digit]),
+            bind(scatter, [
+              [0, params],
+              [4, from],
+              [5, to],
+              [6, offsets],
+              digit,
+              [8, order],
+            ]),
+          ];
+        });
+      },
+      check,
+      () => {
+        if (check.error && state.bindings === bindings) {
+          failure = check.error;
           onSettled();
         }
       }
     );
-    return resources;
+    state.bindings = bindings;
+    state.ranges = null;
+    return bindings;
   }
 
   // Prepare all resources without changing the mapper's current presentation.
@@ -224,69 +309,8 @@ export function createDepthSorter(vtkDevice, onSettled) {
   ) {
     const state = prepare(count, rangeCount, pageCount, maxScratchBytes);
     if (!state?.ready) return null;
-    if (tupleBuffer !== state.bindings?.tuples) {
-      const [
-        a,
-        b,
-        order,
-        offsets,
-        rangeBuffer,
-        translationBuffer,
-        params,
-        digits,
-      ] = state.buffers.map((buffer) => buffer.getHandle());
-      const bindings = { tuples: tupleBuffer };
-      state.bindings = bindings;
-      checkedCreation(
-        device,
-        () => {
-          const [gather, histogram, scan, scatter] = shared.pipelines;
-          const bind = (pipeline, bindings) =>
-            device.createBindGroup({
-              layout: pipeline.getBindGroupLayout(0),
-              entries: bindings.map(([binding, buffer, offset, size]) => ({
-                binding,
-                resource: { buffer, offset, size },
-              })),
-            });
-          bindings.gather = bind(gather, [
-            [0, params],
-            [1, tupleBuffer],
-            [2, rangeBuffer],
-            [3, translationBuffer],
-            [5, a],
-          ]);
-          bindings.scan = bind(scan, [
-            [0, params],
-            [6, offsets],
-          ]);
-          bindings.radix = Array.from({ length: EXACT_PASSES }, (_, i) => {
-            const from = i % 2 ? b : a;
-            const to = i % 2 ? a : b;
-            const digit = [7, digits, i * alignment, 16];
-            return [
-              bind(histogram, [[0, params], [4, from], [6, offsets], digit]),
-              bind(scatter, [
-                [0, params],
-                [4, from],
-                [5, to],
-                [6, offsets],
-                digit,
-                [8, order],
-              ]),
-            ];
-          });
-        },
-        bindings,
-        () => {
-          if (resources === state && state.bindings === bindings) {
-            failure = bindings.error;
-            onSettled();
-          }
-        }
-      );
-    }
-    return state.bindings.ready ? state : null;
+    bindingsFor(state, tupleBuffer);
+    return state;
   }
 
   const parameters = new ArrayBuffer(112);
@@ -367,6 +391,8 @@ export function createDepthSorter(vtkDevice, onSettled) {
     encode,
     release,
     getFailure: () => failure || shared?.error,
-    getScratchBytes: () => resources?.bytes ?? 0,
+    getScratchBytes: () =>
+      (resources?.bytes ?? 0) +
+      (pending && pending !== resources ? pending.bytes : 0),
   };
 }
