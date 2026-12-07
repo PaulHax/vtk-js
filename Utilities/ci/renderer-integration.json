@@ -44,6 +44,10 @@
     {
       "ref": "webgpu-mesh-frame-guards",
       "revision": "9c11523f9b1c53a3f89196495be85e4122187787"
+    },
+    {
+      "ref": "webgpu-narrow-texture-sampling",
+      "revision": "482c358b4255085fdff5cd397f97f7c44f142e90"
     }
   ],
   "retainedTopics": [
