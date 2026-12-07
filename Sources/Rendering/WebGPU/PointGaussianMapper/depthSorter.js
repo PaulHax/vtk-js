@@ -4,13 +4,17 @@ import vtkWebGPUBuffer from 'vtk.js/Sources/Rendering/WebGPU/Buffer';
 
 import {
   BLOCK_SIZE,
-  EXACT_PASSES,
+  KeyMapping,
+  MAX_PASSES,
   RADIX,
   code,
+  itemBytes,
+  passCount,
   passDigit,
 } from './depthSortShaders';
 
 const DEFAULT_SCRATCH_LIMIT = 64 * 1024 * 1024;
+const PARAMETER_BYTES = 128;
 const pipelinesByDevice = new WeakMap();
 const entries = ['gather', 'histogram', 'scanBlocks', 'scatter'];
 
@@ -36,8 +40,13 @@ function checkedCreation(device, create, state, onSettled) {
   }
 }
 
-function getPipelines(device) {
-  let shared = pipelinesByDevice.get(device);
+function getPipelines(device, quantized) {
+  let byVariant = pipelinesByDevice.get(device);
+  if (!byVariant) {
+    byVariant = new Map();
+    pipelinesByDevice.set(device, byVariant);
+  }
+  let shared = byVariant.get(quantized);
   if (!shared) {
     shared = {};
     shared.pipelines = checkedCreation(
@@ -45,9 +54,8 @@ function getPipelines(device) {
       () => {
         const module = device.createShaderModule({
           label: 'Gaussian distance sort',
-          code,
+          code: code(quantized),
         });
-
         return entries.map((entryPoint) =>
           device.createComputePipeline({
             label: `Gaussian sort: ${entryPoint}`,
@@ -58,26 +66,53 @@ function getPipelines(device) {
       },
       shared
     );
-    pipelinesByDevice.set(device, shared);
+    byVariant.set(quantized, shared);
   }
   return shared;
 }
 
-function scratchSizes(count, rangeCount, pageCount, alignment) {
+function validateKeyBits(keyBits) {
+  if (keyBits !== undefined && keyBits !== 16 && keyBits !== 24) {
+    throw new Error('Gaussian sort keyBits must be 16, 24 or undefined.');
+  }
+}
+
+function scratchSizes(count, rangeCount, pageCount, alignment, keyBits) {
+  const item = itemBytes(keyBits);
   return [
-    count * 12, // two buffers of high word, low word and slot
-    count * 12,
+    count * item, // two buffers of keys and slots
+    count * item,
     count * 4, // draw order
     RADIX * (Math.ceil(count / BLOCK_SIZE) + 1) * 4,
     rangeCount * 8,
     pageCount * 32,
-    112, // sort parameters
-    EXACT_PASSES * alignment,
+    PARAMETER_BYTES,
+    MAX_PASSES * alignment,
   ];
 }
 
 // Buffers sized by the splat count; the rest are fixed or per range/page.
 const GROWABLE = 6;
+
+/**
+ * Sort workspace bytes for a count of splats, compact ranges and pages.
+ * keyBits selects quantized keys (16 or 24) or exact keys (undefined).
+ */
+export function getDepthSortScratchBytes(
+  vtkDevice,
+  count,
+  rangeCount,
+  pageCount,
+  keyBits
+) {
+  validateKeyBits(keyBits);
+  const alignment =
+    vtkDevice.getHandle().limits.minUniformBufferOffsetAlignment;
+  return scratchSizes(count, rangeCount, pageCount, alignment, keyBits).reduce(
+    (sum, size) => sum + size,
+    0
+  );
+}
 
 export function createDepthSorter(vtkDevice, onSettled) {
   const device = vtkDevice.getHandle();
@@ -106,22 +141,25 @@ export function createDepthSorter(vtkDevice, onSettled) {
     pending = null;
   }
 
-  function fits(state, sizes, byteLimit) {
+  function fits(state, sizes, byteLimit, keyBits) {
     return (
       state &&
+      state.keyBits === keyBits &&
       state.bytes <= byteLimit &&
       sizes.every((size, index) => size <= state.sizes[index])
     );
   }
 
-  function prepare(count, rangeCount, pageCount, byteLimit) {
+  function prepare(count, rangeCount, pageCount, byteLimit, keyBits) {
     if (!Number.isSafeInteger(byteLimit) || byteLimit < 0) {
       throw new Error(
         'Gaussian sort scratch budget must be a nonnegative integer.'
       );
     }
+    validateKeyBits(keyBits);
+    const quantized = keyBits !== undefined;
     if (failure || shared?.error) throw new Error(failure || shared.error);
-    let sizes = scratchSizes(count, rangeCount, pageCount, alignment);
+    let sizes = scratchSizes(count, rangeCount, pageCount, alignment, keyBits);
     let bytes = sizes.reduce((sum, size) => sum + size, 0);
     if (
       bytes > byteLimit ||
@@ -135,17 +173,18 @@ export function createDepthSorter(vtkDevice, onSettled) {
         'Gaussian sort exceeds the WebGPU limits or scratch budget.'
       );
     }
-    if (!shared) {
-      shared = getPipelines(device);
+    if (shared?.quantized !== quantized) {
+      shared = getPipelines(device, quantized);
+      shared.quantized = quantized;
       if (!shared.ready && !shared.error) shared.checked.then(onSettled);
     }
     if (shared.error) throw new Error(shared.error);
     if (!shared.ready) return null;
-    if (fits(resources, sizes, byteLimit)) return resources;
-    if (fits(pending, sizes, byteLimit)) return null;
+    if (fits(resources, sizes, byteLimit, keyBits)) return resources;
+    if (fits(pending, sizes, byteLimit, keyBits)) return null;
     // Keep headroom for small frontier changes when the budget allows it.
     const previous = resources ?? pending;
-    if (previous) {
+    if (previous && previous.keyBits === keyBits) {
       const grown = sizes.map((size, index) => {
         const capacity = previous.sizes[index];
         if (index >= GROWABLE || size <= capacity) {
@@ -181,9 +220,9 @@ export function createDepthSorter(vtkDevice, onSettled) {
       GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
       GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      GPUBufferUsage.UNIFORM,
+      GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     ];
-    const state = { sizes, bytes, buffers: [] };
+    const state = { sizes, bytes, buffers: [], keyBits };
     pending = state;
     checkedCreation(
       device,
@@ -193,20 +232,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
             device: vtkDevice,
             label: names[i],
           });
-          if (i === sizes.length - 1) {
-            // Digit parameters per pass: shift, key word, and whether it is
-            // last.
-            const digits = new Uint32Array(sizes[i] / 4);
-            for (let pass = 0; pass < EXACT_PASSES; pass++) {
-              digits.set(
-                [...passDigit(pass), pass === EXACT_PASSES - 1 ? 1 : 0],
-                (pass * alignment) / 4
-              );
-            }
-            buffer.createAndWrite(digits, usages[i]);
-          } else {
-            buffer.create(sizes[i], usages[i]);
-          }
+          buffer.create(sizes[i], usages[i]);
           state.buffers.push(buffer);
         }
       },
@@ -233,16 +259,10 @@ export function createDepthSorter(vtkDevice, onSettled) {
   // used immediately; their creation is still checked for the record.
   function bindingsFor(state, tupleBuffer) {
     if (tupleBuffer === state.bindings?.tuples) return state.bindings;
-    const [
-      a,
-      b,
-      order,
-      offsets,
-      rangeBuffer,
-      translationBuffer,
-      params,
-      digits,
-    ] = state.buffers.map((buffer) => buffer.getHandle());
+    const [a, b, order, offsets, rangeBuffer, translationBuffer, params] =
+      state.buffers.map((buffer) => buffer.getHandle());
+    const digits = state.buffers[7].getHandle();
+    const passes = passCount(state.keyBits);
     const bindings = { tuples: tupleBuffer };
     const check = {};
     checkedCreation(
@@ -268,7 +288,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
           [0, params],
           [6, offsets],
         ]);
-        bindings.radix = Array.from({ length: EXACT_PASSES }, (_, i) => {
+        bindings.radix = Array.from({ length: passes }, (_, i) => {
           const from = i % 2 ? b : a;
           const to = i % 2 ? a : b;
           const digit = [7, digits, i * alignment, 16];
@@ -293,6 +313,15 @@ export function createDepthSorter(vtkDevice, onSettled) {
         }
       }
     );
+    // Digit parameters per pass: shift, key word, and whether it is last.
+    const digitValues = new Uint32Array((MAX_PASSES * alignment) / 4);
+    for (let pass = 0; pass < passes; pass++) {
+      digitValues.set(
+        [...passDigit(state.keyBits, pass), pass === passes - 1 ? 1 : 0],
+        (pass * alignment) / 4
+      );
+    }
+    device.queue.writeBuffer(digits, 0, digitValues);
     state.bindings = bindings;
     state.ranges = null;
     return bindings;
@@ -305,17 +334,25 @@ export function createDepthSorter(vtkDevice, onSettled) {
     count,
     rangeCount,
     pageCount,
-    maxScratchBytes
+    maxScratchBytes,
+    keyBits
   ) {
-    const state = prepare(count, rangeCount, pageCount, maxScratchBytes);
+    const state = prepare(
+      count,
+      rangeCount,
+      pageCount,
+      maxScratchBytes,
+      keyBits
+    );
     if (!state?.ready) return null;
     bindingsFor(state, tupleBuffer);
     return state;
   }
 
-  const parameters = new ArrayBuffer(112);
+  const parameters = new ArrayBuffer(PARAMETER_BYTES);
   const sizes = new Uint32Array(parameters, 0, 4);
-  const rows = new Float32Array(parameters, 16);
+  const rows = new Float32Array(parameters, 16, 24);
+  const quantization = new Float32Array(parameters, 112, 4);
 
   function encode(
     encoder,
@@ -326,7 +363,12 @@ export function createDepthSorter(vtkDevice, onSettled) {
     translations,
     matrix,
     anchorToEye,
-    { maxScratchBytes = DEFAULT_SCRATCH_LIMIT } = {}
+    {
+      maxScratchBytes = DEFAULT_SCRATCH_LIMIT,
+      keyBits,
+      keyMapping = 'log',
+      distanceRange = null,
+    } = {}
   ) {
     const rangeCount = ranges.length / 2;
     const blocks = Math.ceil(count / BLOCK_SIZE);
@@ -335,7 +377,8 @@ export function createDepthSorter(vtkDevice, onSettled) {
       count,
       rangeCount,
       translations.length / 8,
-      maxScratchBytes
+      maxScratchBytes,
+      keyBits
     );
     if (!state) return null;
     const rangeBuffer = state.buffers[4].getHandle();
@@ -354,6 +397,25 @@ export function createDepthSorter(vtkDevice, onSettled) {
         const value = column === 3 ? anchorToEye[row] : matrix[index];
         rows[index] = value;
         rows[index + 12] = value - rows[index];
+      }
+    }
+    if (keyBits) {
+      const [near, far] = distanceRange;
+      const maxKey = 2 ** keyBits - 1;
+      if (keyMapping === 'reciprocal') {
+        quantization.set([
+          -1 / near,
+          maxKey / (1 / near - 1 / far),
+          maxKey,
+          KeyMapping.RECIPROCAL,
+        ]);
+      } else {
+        quantization.set([
+          Math.log(near),
+          maxKey / Math.log(far / near),
+          maxKey,
+          KeyMapping.LOG,
+        ]);
       }
     }
     device.queue.writeBuffer(params, 0, parameters);
@@ -379,13 +441,21 @@ export function createDepthSorter(vtkDevice, onSettled) {
   return {
     getDevice: () => vtkDevice,
     getDeviceGeneration: () => generation,
-    prepare(tupleBuffer, count, rangeCount, pageCount, maxScratchBytes) {
+    prepare(
+      tupleBuffer,
+      count,
+      rangeCount,
+      pageCount,
+      maxScratchBytes,
+      keyBits
+    ) {
       return !!prepareBindings(
         tupleBuffer,
         count,
         rangeCount,
         pageCount,
-        maxScratchBytes
+        maxScratchBytes,
+        keyBits
       );
     },
     encode,

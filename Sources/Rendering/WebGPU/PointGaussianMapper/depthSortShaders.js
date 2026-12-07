@@ -6,7 +6,9 @@
 // reversed in storage.
 //
 // Exact keys are 56 bits: the Float32 squared distance and 24 bits of its
-// residual.
+// residual. Quantized keys are 16 or 24 bits of the log or reciprocal of the
+// distance over a range supplied per sort, which cuts the item size as well
+// as the pass count.
 //
 // Four-bit digits keep the per-block histogram table at 1/16 of the item
 // count; with eight-bit digits and 256-item blocks the table is as large as
@@ -16,14 +18,29 @@ export const DIGIT_BITS = 4;
 export const RADIX = 1 << DIGIT_BITS;
 const LOW_PASSES = 24 / DIGIT_BITS;
 export const EXACT_PASSES = LOW_PASSES + 32 / DIGIT_BITS;
+export const MAX_PASSES = EXACT_PASSES;
 
-// Shift and key word (0 low, 1 high) of a pass.
-export function passDigit(pass) {
-  const high = pass >= LOW_PASSES;
+export const KeyMapping = { LOG: 0, RECIPROCAL: 1 };
+
+export function passCount(keyBits) {
+  return keyBits ? Math.ceil(keyBits / DIGIT_BITS) : EXACT_PASSES;
+}
+
+// Shift and key word (exact keys: 0 low, 1 high) of a pass.
+export function passDigit(keyBits, pass) {
+  const high = !keyBits && pass >= LOW_PASSES;
   return [(high ? pass - LOW_PASSES : pass) * DIGIT_BITS, high ? 1 : 0];
 }
 
-export const code = /* wgsl */ `
+export function itemBytes(keyBits) {
+  return keyBits ? 8 : 12;
+}
+
+export function code(quantized) {
+  const item = quantized
+    ? 'struct SortItem { key: u32, slot: u32 };'
+    : 'struct SortItem { high: u32, low: u32, slot: u32 };';
+  return /* wgsl */ `
 struct SplatTuple {
   position: vec4f,
   scale: vec4f,
@@ -39,11 +56,14 @@ struct SortParameters {
   lowX: vec4f,
   lowY: vec4f,
   lowZ: vec4f,
+  // Quantized keys: offset and scale of the mapped distance, largest key,
+  // and the mapping (0 log, 1 reciprocal).
+  quantization: vec4f,
 };
 struct Translation { hi: vec4f, lo: vec4f };
-struct SortItem { high: u32, low: u32, slot: u32 };
-// Bit shift within the key, word (0 low, 1 high) and whether the pass writes
-// the final draw order.
+${item}
+// Bit shift within the key, word (exact keys: 0 low, 1 high) and whether the
+// pass writes the final draw order.
 struct RadixParameters { shift: u32, word: u32, last: u32 };
 @group(0) @binding(0) var<uniform> params: SortParameters;
 @group(0) @binding(1) var<storage, read> tuples: array<SplatTuple>;
@@ -114,7 +134,19 @@ fn gather(@builtin(global_invocation_id) invocation: vec3u) {
   let y = component(p, params.rowY, params.lowY, vec2f(page.hi.y, page.lo.y));
   let z = component(p, params.rowZ, params.lowZ, vec2f(page.hi.z, page.lo.z));
   let distance = add(add(square(x), square(y)), square(z));
-  let bits = bitcast<u32>(max(distance.x, 0.0));
+${
+  quantized
+    ? `  // Farthest first: larger distances map to smaller keys.
+  let q = params.quantization;
+  var mapped: f32;
+  if (q.w == 0.0) {
+    mapped = 0.5 * log(max(distance.x, 1e-30));
+  } else {
+    mapped = -inverseSqrt(max(distance.x, 1e-30));
+  }
+  let key = clamp(round((mapped - q.x) * q.y), 0.0, q.z);
+  destination[index] = SortItem(u32(q.z) - u32(key), slot);`
+    : `  let bits = bitcast<u32>(max(distance.x, 0.0));
   let exponent = (bits >> 23u) & 255u;
   if (exponent == 255u) {
     destination[index] = SortItem(0xffffffffu, 0xffffffu, slot);
@@ -129,11 +161,16 @@ fn gather(@builtin(global_invocation_id) invocation: vec3u) {
     let fraction = clamp(0.5 - distance.y / ulp, 0.0, 1.0);
     suffix = u32(round(fraction * 16777215.0));
   }
-  destination[index] = SortItem(~bits, suffix, slot);
+  destination[index] = SortItem(~bits, suffix, slot);`
+}
 }
 
 fn bucket(item: SortItem) -> u32 {
-  let key = select(item.low, item.high, digit.word == 1u);
+${
+  quantized
+    ? '  let key = item.key;'
+    : '  let key = select(item.low, item.high, digit.word == 1u);'
+}
   return (key >> digit.shift) & (BINS - 1u);
 }
 fn address(bin: u32, block: u32) -> u32 {
@@ -237,3 +274,4 @@ fn scatter(@builtin(global_invocation_id) invocation: vec3u,
   }
 }
 `;
+}

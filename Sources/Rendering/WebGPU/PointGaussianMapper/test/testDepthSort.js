@@ -375,6 +375,52 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'quantized keys keep farthest-first order and stable ties',
+  async () => {
+    // Repeated heights make ties, which keep their caller order.
+    const zs = Array.from({ length: 400 }, (_, i) => ((i * 71) % 37) - 18);
+    const cpu = (eye) =>
+      Uint32Array.from(
+        zs
+          .map((z, slot) => [slot, (eye - z) ** 2])
+          .sort((l, r) => r[1] - l[1])
+          .map(([slot]) => slot)
+      );
+    for (const keyBits of [16, 24]) {
+      for (const keyMapping of ['log', 'reciprocal']) {
+        const gc = testUtils.createGarbageCollector();
+        try {
+          const scene = await setup(gc, { pageCount: 1, pageTupleCount: 400 });
+          const { storage, mapper, camera } = scene;
+          const page = storage.allocatePage();
+          storage.writeTuples(
+            page,
+            0,
+            packGaussianTuples({
+              count: zs.length,
+              positions: zs.flatMap((z) => [0, 0, z]),
+              opacities: zs.map(() => 0),
+            })
+          );
+          camera.setClippingRange(1, 100);
+          mapper.setPreparedPointPages({
+            storage,
+            ranges: Uint32Array.of(page, 0, zs.length),
+            gpuSort: { keyBits, keyMapping },
+          });
+          for (const eye of [50, -30]) {
+            camera.setPosition(0, 0, eye);
+            expect(await readOrder(scene)).toEqual(cpu(eye));
+          }
+        } finally {
+          gc.releaseResources();
+        }
+      }
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'keeps drawing the last order while the sort workspace grows',
   async () => {
     const gc = testUtils.createGarbageCollector();

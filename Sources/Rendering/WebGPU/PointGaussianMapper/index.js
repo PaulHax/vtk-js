@@ -111,6 +111,32 @@ function validateOrder(device, storage, order) {
   }
 }
 
+// The eye distances that quantized sort keys cover: from half the near
+// clipping distance to twice the farthest point of the far plane. A range
+// that still covers the view, and is not more than 16 times wider than
+// needed, is kept so that clipping range changes alone do not re-sort.
+function quantizationRange(camera, previous) {
+  const [near, far] = camera.getClippingRangeByReference();
+  let reach;
+  if (camera.getParallelProjection()) {
+    reach = Math.hypot(far, 3 * camera.getParallelScale());
+  } else {
+    const slope = Math.tan((camera.getViewAngle() * Math.PI) / 360);
+    // Allow for aspect ratios up to two.
+    reach = far * Math.sqrt(1 + 5 * slope * slope);
+  }
+  const lowest = Math.max(near, far * 1e-7, Number.MIN_VALUE);
+  if (
+    previous &&
+    lowest >= previous[0] &&
+    reach <= previous[1] &&
+    previous[1] / previous[0] <= (16 * reach) / lowest
+  ) {
+    return previous;
+  }
+  return [lowest / 2, reach * 2];
+}
+
 function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   model.classHierarchy.push('vtkWebGPUPointGaussianMapper');
 
@@ -454,14 +480,19 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       const actorMatrix = actor.getMatrix();
       const camera = model.WebGPURenderer.getRenderable().getActiveCamera();
       const eye = camera.getPositionByReference();
+      const distanceRange = gpuSort.keyBits
+        ? quantizationRange(camera, sortKey?.distanceRange)
+        : null;
       const nextSortKey = [
         storage.getBuffer(),
         storage.getContentsRevision(),
         compactRanges,
         gpuSort,
+        distanceRange,
         ...eye,
         ...actorMatrix,
       ];
+      nextSortKey.distanceRange = distanceRange;
       const preparedSorter = gpuSort.preparedSorter;
       const sortFailure = (preparedSorter ?? depthSorter)?.getFailure();
       if (sortFailure) throw new Error(sortFailure);
@@ -550,7 +581,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         sortTranslations,
         actorMatrix,
         anchorFromEye,
-        gpuSort
+        { ...gpuSort, distanceRange }
       );
       if (!buffer) {
         if (preparedSorter)

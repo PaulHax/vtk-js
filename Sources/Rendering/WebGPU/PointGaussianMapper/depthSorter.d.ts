@@ -8,13 +8,15 @@ export interface GaussianDepthSorter {
   /**
    * Returns true when buffers and bind groups are ready. The factory callback
    * signals progress, and callers retry until ready or an error is thrown.
+   * keyBits must match the gpuSort.keyBits the workspace is published with.
    */
   prepare(
     tupleBuffer: GPUBuffer,
     count: number,
     rangeCount: number,
     pageCount: number,
-    maxScratchBytes: number
+    maxScratchBytes: number,
+    keyBits?: 16 | 24
   ): boolean;
   encode(
     encoder: GPUCommandEncoder,
@@ -25,12 +27,30 @@ export interface GaussianDepthSorter {
     translations: Float32Array,
     matrix: ArrayLike<number>,
     anchorToEye: ArrayLike<number>,
-    options?: { maxScratchBytes?: number }
+    options?: {
+      maxScratchBytes?: number;
+      keyBits?: 16 | 24;
+      keyMapping?: 'log' | 'reciprocal';
+      /** Eye distances covered by quantized keys; required with keyBits. */
+      distanceRange?: [number, number] | null;
+    }
   ): vtkWebGPUBuffer | null;
   getFailure(): string | null | undefined;
   getScratchBytes(): number;
   release(): void;
 }
+
+/**
+ * Sort workspace bytes for a count of splats, compact ranges and pages.
+ * keyBits selects quantized keys (16 or 24) or exact keys (undefined).
+ */
+export function getDepthSortScratchBytes(
+  device: vtkWebGPUDevice,
+  count: number,
+  rangeCount: number,
+  pageCount: number,
+  keyBits?: 16 | 24
+): number;
 
 export function createDepthSorter(
   device: vtkWebGPUDevice,

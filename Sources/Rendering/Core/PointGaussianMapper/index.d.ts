@@ -424,6 +424,21 @@ export type PreparedPointPages = {
     readonly maxScratchBytes?: number;
     /** Borrowed, ready workspace. The caller owns and releases it. */
     readonly preparedSorter?: GaussianDepthSorter;
+    /**
+     * Sort by 16 or 24 bits of the eye distance instead of its exact value:
+     * four or six radix passes over 8-byte items instead of fourteen over
+     * 12-byte items. Distances are quantized over the camera's view, from
+     * half the near clipping distance to twice the far plane's corners.
+     * Splats closer together than one step keep caller order. Default
+     * undefined: exact order.
+     */
+    readonly keyBits?: 16 | 24;
+    /**
+     * How quantized keys divide the distance range: 'log' gives every
+     * distance the same relative precision, 'reciprocal' is finer near the
+     * eye. Default 'log'.
+     */
+    readonly keyMapping?: 'log' | 'reciprocal';
     /** Called on failure, when the mapper can use a caller-supplied CPU order. */
     readonly onFallback?: (reason: string) => void;
   };
