@@ -3,6 +3,7 @@
 import { Nullable } from '../../../types';
 import { IWebGPUBindable } from '../BindGroup';
 import vtkWebGPUBuffer from '../Buffer';
+import vtkWebGPUDevice from '../Device';
 
 /**
  * A read only storage array whose bind group changes when its buffer changes.
@@ -21,7 +22,22 @@ export function newStorageArray(
   elementType: string
 ): WebGPUStorageArray;
 
+/**
+ * Write data at the start of the array's buffer, or bind a new buffer holding
+ * the data when it does not fit.
+ */
+export function setStorageArrayData(
+  device: vtkWebGPUDevice,
+  storage: WebGPUStorageArray,
+  data: ArrayBufferView
+): void;
+
+/** Destroy the array's buffer and unbind it. */
+export function releaseStorageArray(storage: WebGPUStorageArray): void;
+
 declare const vtkWebGPUStorageArray: {
   newStorageArray: typeof newStorageArray;
+  setStorageArrayData: typeof setStorageArrayData;
+  releaseStorageArray: typeof releaseStorageArray;
 };
 export default vtkWebGPUStorageArray;

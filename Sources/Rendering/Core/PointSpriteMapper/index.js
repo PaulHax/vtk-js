@@ -28,6 +28,12 @@ function vtkPointSpriteMapper(publicAPI, model) {
     superClass.setMaximumPointCount(
       normalizePointCount(value, model.maximumPointCount)
     );
+
+  // Point page tuples are drawn opaque; their alpha byte is ignored.
+  publicAPI.getIsOpaque = () =>
+    publicAPI
+      .getPreparedPointPages()
+      ?.storage?.isA?.('vtkWebGPUPointPageStorage') || superClass.getIsOpaque();
 }
 
 // ----------------------------------------------------------------------------

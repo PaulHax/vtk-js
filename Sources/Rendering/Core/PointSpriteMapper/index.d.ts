@@ -1,6 +1,35 @@
 import vtkPointGaussianMapper, {
   IPointGaussianMapperInitialValues,
+  PreparedPointPages,
 } from '../PointGaussianMapper';
+import type { vtkWebGPUPointPageStorage } from '../../WebGPU/PointPageStorage';
+import { Bounds } from '../../../types';
+
+/**
+ * Points a WebGPU view draws from caller-written point page storage instead
+ * of the input data, one instanced draw per range.
+ */
+export type PreparedPointSpritePages = {
+  readonly storage: vtkWebGPUPointPageStorage;
+  /**
+   * Flat Uint32 [page, firstTuple, count] triples, drawn in sequence. Replace
+   * the array to change the ranges; that uploads no tuples.
+   */
+  readonly ranges: Uint32Array;
+  /**
+   * Optional Float32 rows of [pointSize, worldSize, fade], one per range.
+   * pointSize is in pixels and replaces the actor point size; worldSize is
+   * in model units and replaces the mapper worldSize (0 sizes in pixels);
+   * fade is 1 to draw the range and 0 to skip it. pointSizeScale applies to
+   * both sizes. The rows are looked up by page, so ranges that share a page
+   * need the same row. Replace the array to change it: that uploads 16 bytes
+   * per storage page and no tuples. Without rows, every range uses the actor
+   * point size and the mapper worldSize.
+   */
+  readonly rangeAttributes?: Float32Array;
+  /** Prop bounds; without them the prop has no bounds. */
+  readonly bounds?: Bounds;
+};
 
 export type IPointSpriteMapperInitialValues =
   IPointGaussianMapperInitialValues & {
@@ -67,6 +96,19 @@ export type vtkPointSpriteMapper = vtkPointGaussianMapper & {
    * @param {Number} maximumPointCount
    */
   setMaximumPointCount(maximumPointCount: number): boolean;
+
+  /**
+   * Draw points from caller-owned WebGPU page storage. With point page
+   * storage (scaleFactor 0, ranges only), the points are opaque, draw in the
+   * opaque pass and can carry per-range sizes and fades; see
+   * PreparedPointSpritePages. Gaussian page storage keeps the behaviour of
+   * vtkPointGaussianMapper. maximumPointCount limits the points drawn across
+   * all ranges. OpenGL views ignore it. Pass null to return to the input data.
+   */
+  setPreparedPointPages(
+    pages: PreparedPointSpritePages | PreparedPointPages | null
+  ): void;
+  getPreparedPointPages(): PreparedPointSpritePages | PreparedPointPages | null;
 };
 
 /**

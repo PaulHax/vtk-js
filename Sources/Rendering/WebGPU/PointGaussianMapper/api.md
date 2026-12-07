@@ -19,7 +19,9 @@ A changed order uploads only the point ids. Input tuple modifications
 repack the tuple buffer. For streamed tiles, `setPreparedPointPages` draws
 from caller-written [page storage](../GaussianPageStorage/api.md) instead,
 with subrange writes, page ranges or a slot order, and per-page translations
-that keep camera moves from rewriting tuples. This backend has no custom GLSL,
+that keep camera moves from rewriting tuples. Point sprite mappers can draw
+16-byte tuples from [point page storage](../PointPageStorage/api.md)
+instead. This backend has no custom GLSL,
 OpenGL-prepared texture access, point-id picking or clipping-plane support.
 
 For finite-support reconstruction data, enable `usePowerOpacity`. Each splat's

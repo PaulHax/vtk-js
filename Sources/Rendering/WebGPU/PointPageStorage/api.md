@@ -2,8 +2,11 @@
 
 vtkWebGPUPointPageStorage holds point sprite tuples in fixed-size pages of one
 WebGPU storage buffer, so an application can stream and replace the points of
-many tiles without repacking the rest. It has the same contract as the
-[Gaussian page storage](../GaussianPageStorage/api.md), with 16-byte tuples.
+many tiles without repacking the rest, and draw them with one actor. Hand it
+to a `vtkPointSpriteMapper` with `setPreparedPointPages` in a `WebGPU` view
+(see the [WebGPU point sprite mapper](../PointSpriteMapper/api.md)). It has
+the same contract as the [Gaussian page storage](../GaussianPageStorage/api.md),
+with 16-byte tuples.
 
 ```js
 import vtkWebGPUPointPageStorage, {
@@ -22,6 +25,11 @@ storage.writeTuples(
   0,
   packPointTuples({ count, positions, colors: rgb, colorComponents: 3 })
 );
+spriteMapper.setPreparedPointPages({
+  storage,
+  ranges: Uint32Array.of(page, 0, count),
+  rangeAttributes: Float32Array.of(pointSize, 0, 1),
+});
 ```
 
 ## Layout and offsets
@@ -32,7 +40,8 @@ byte. Tuple `t` of page `p` lives at slot `p * pageTupleCount + t`, byte
 offset `slot * 16`. `writeTuples` takes a `Uint32Array` or `Float32Array` of
 whole tuples inside one allocated page and returns the bytes it queued, which
 is the only tuple upload the storage performs. `packPointTuples` packs flat
-positions and byte colours, RGB or RGBA, into that layout.
+positions and byte colours, RGB or RGBA, into that layout. The sprite mapper
+draws page points opaque and ignores the alpha byte.
 
 ## Ownership and release
 
@@ -40,10 +49,15 @@ The caller owns allocation, byte accounting and the schedule of writes.
 `allocatePage` hands out the lowest free page and `releasePage` returns it; a
 released page keeps its bytes until it is rewritten, and a render whose
 ranges still reference it is rejected, so republish the ranges first. Mappers
-bind the buffer but never write or destroy it.
+bind the buffer but never write or destroy it. Several mappers in views on
+the same device can draw from one storage.
 
-Each page has a double-precision model origin that a mapper turns into a
-translation, so moving a tile's origin never rewrites its tuples.
+## Camera-relative placement
+
+Each page has a double-precision model origin. Every frame the mapper maps
+the origins through the actor matrix, subtracts the renderer's stabilized
+center, and uploads the 16-byte page translations only when they change.
+Moving the eye, recentering, or moving a tile's origin never rewrites tuples.
 
 ## Growth and device generations
 
