@@ -524,6 +524,14 @@ export type PreparedPointPages = {
    * modified() after editing it in place.
    */
   readonly order?: vtkDataArray;
+  /**
+   * One opacity in [0, 1] per range, multiplied into the alpha of the
+   * range's splats. Requires ranges. Ranges that share a page must share
+   * their value. Replace the array to change the values; with the same
+   * ranges and gpuSort objects, that uploads sixteen bytes per page and
+   * neither rewrites tuples nor sorts again.
+   */
+  readonly rangeOpacities?: Float32Array;
   /** Prop bounds; without them the prop has no bounds. */
   readonly bounds?: Bounds;
 };

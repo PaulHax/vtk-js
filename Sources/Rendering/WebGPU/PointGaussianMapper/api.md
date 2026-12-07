@@ -69,6 +69,31 @@ dilation, has a half extent along its major axis smaller than that many
 pixels. Skipped splats still count as instances and are still sorted. The
 default 0 skips none.
 
+## Range opacity for prepared pages
+
+`rangeOpacities`, a `Float32Array` with one value in [0, 1] per range of
+`ranges`, multiplies the alpha of each range's splats, after the actor
+opacity. The value is stored with the page's translation and looked up by
+page, so ranges that share a page must share their value. A range at zero
+draws no fragments.
+
+```js
+mapper.setPreparedPointPages({
+  storage,
+  ranges,
+  gpuSort,
+  rangeOpacities: Float32Array.of(1, fade),
+});
+```
+
+To change the values, publish a new prepared object with a new array and
+the same `ranges` and `gpuSort` objects. That uploads sixteen bytes per
+page, rewrites no tuple and does not sort again, so a host can fade one
+set of tiles out while another fades in. With `usePowerOpacity`, the value
+multiplies the alpha the kernel produces and leaves the kernel's shape
+alone. An alpha below `alphaCutoff` after the multiplication is skipped.
+Point page storage does not take range opacities.
+
 ## GPU sorting for prepared pages
 
 With a WebGPU ForwardPass and the source-over translucent pass, set

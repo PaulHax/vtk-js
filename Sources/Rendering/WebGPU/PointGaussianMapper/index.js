@@ -64,6 +64,38 @@ function resolveRanges(storage, ranges) {
   return { resolved, total };
 }
 
+// One opacity per page from one per [page, firstTuple, count] range. The
+// shader looks the value up by page, so ranges that share a page share it.
+function pageOpacitiesFromRanges(storage, ranges, rangeOpacities) {
+  if (
+    !(ranges instanceof Uint32Array) ||
+    !(rangeOpacities instanceof Float32Array) ||
+    rangeOpacities.length !== ranges.length / 3
+  ) {
+    throw new Error(
+      'Range opacities require ranges and one Float32 value per range.'
+    );
+  }
+  const opacities = new Float32Array(storage.getPageCount()).fill(1);
+  const assigned = new Uint8Array(opacities.length);
+  for (let range = 0; range < rangeOpacities.length; range++) {
+    const page = ranges[range * 3];
+    const opacity = rangeOpacities[range];
+    if (!(opacity >= 0 && opacity <= 1)) {
+      throw new Error('Range opacities must be between 0 and 1.');
+    }
+    if (page >= opacities.length) {
+      throw new Error('Prepared page ranges must stay inside allocated pages.');
+    }
+    if (assigned[page] && opacities[page] !== opacity) {
+      throw new Error('Ranges that share a page need the same opacity.');
+    }
+    opacities[page] = opacity;
+    assigned[page] = 1;
+  }
+  return opacities;
+}
+
 // Whether every [firstSlot, count] interval of slots lies inside the union of
 // the intervals of within.
 function slotsWithin(slots, within) {
@@ -179,6 +211,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let drawRanges = null;
   let offsetValues = null;
   let nextOffsets = null;
+  let pageOpacities = null;
+  let pageOpacitiesKey = null;
   let depthSorter = null;
   let sortResult = null;
   let sortKey = null;
@@ -226,6 +260,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   function detachPages() {
     if (pageStorage) splatData.setBuffer(null);
     pageStorage = null;
+    pageOpacities = null;
+    pageOpacitiesKey = null;
     checkedOrderKey = null;
     rangesKey = null;
     drawRanges = null;
@@ -307,6 +343,17 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     vertex.addBuiltinOutput('vec4<f32>', '@builtin(position) Position');
     vertex.addOutput('vec4<f32>', 'color');
     vertex.addOutput('vec2<f32>', 'offset');
+    // Power opacity keeps the splat's own opacity in the color for the
+    // kernel, so the page opacity reaches the fragment stage separately.
+    const powerOpacity = usesPowerOpacity();
+    if (powerOpacity) vertex.addOutput('f32', 'pageOpacity', 'flat');
+    vertex.setCode(
+      vtkWebGPUShaderCache.substitute(
+        vertex.getCode(),
+        '//VTK::Splat::PageOpacity',
+        powerOpacity ? ['  output.pageOpacity = pageOpacity;'] : []
+      ).result
+    );
     const declarations = [
       compactSprites
         ? [
@@ -315,7 +362,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           ].join('\n')
         : 'struct SplatTuple { position: vec4f, scale: vec4f, rotation: vec4f, color: vec4f };',
 
-      `const usePowerOpacity = ${usesPowerOpacity()};`,
+      `const usePowerOpacity = ${powerOpacity};`,
       `const pointPrimitive = ${pointPrimitive};`,
     ];
     vertex.setCode(
@@ -331,6 +378,15 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       ).result
     );
     const fragment = pipeline.getShaderDescription('fragment');
+    fragment.setCode(
+      vtkWebGPUShaderCache.substitute(
+        fragment.getCode(),
+        '//VTK::Splat::PageOpacity',
+        powerOpacity
+          ? ['  computedColor.a = computedColor.a * input.pageOpacity;']
+          : []
+      ).result
+    );
     fragment.setCode(
       vtkWebGPUShaderCache.substitute(
         fragment.getCode(),
@@ -468,7 +524,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   }
 
   // Translations from each page's origin to the stabilized center, through
-  // the actor matrix, in double precision. Uploaded only when they change.
+  // the actor matrix, in double precision, with the page's opacity as the
+  // fourth value. Uploaded only when they change.
   function updatePageOffsets(storage, actor) {
     const actorMatrix = actor.getMatrix();
     const center =
@@ -483,6 +540,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     nextOffsets.fill(0);
     for (let page = 0; page < allocated.length; page++) {
       if (allocated[page]) {
+        nextOffsets[page * 4 + 3] = pageOpacities ? pageOpacities[page] : 1;
         const x = origins[page * 3];
         const y = origins[page * 3 + 1];
         const z = origins[page * 3 + 2];
@@ -808,6 +866,18 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       orderKey = null;
       checkedOrderKey = null;
       useOrder = false;
+    }
+    // Range opacities are replaced, never edited.
+    const { rangeOpacities = null } = prepared;
+    const nextOpacitiesKey = [ranges, rangeOpacities, storage.getPageCount()];
+    if (!sameKey(nextOpacitiesKey, pageOpacitiesKey)) {
+      if (rangeOpacities && compactSprites) {
+        throw new Error('Range opacities require Gaussian page storage.');
+      }
+      pageOpacities = rangeOpacities
+        ? pageOpacitiesFromRanges(storage, ranges, rangeOpacities)
+        : null;
+      pageOpacitiesKey = nextOpacitiesKey;
     }
     updatePageOffsets(storage, actor);
   }

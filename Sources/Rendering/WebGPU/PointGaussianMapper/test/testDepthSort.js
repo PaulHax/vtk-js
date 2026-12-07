@@ -938,3 +938,109 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'fades prepared page ranges without sorting or writing tuples again',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 2, pageTupleCount: 1 });
+      const { storage, mapper, view } = scene;
+      const red = storage.allocatePage();
+      const blue = storage.allocatePage();
+      // The centers of columns 16 and 48 of the 65 pixels across two units.
+      const offset = 32 / 65;
+      const tuple = (x, color) =>
+        packGaussianTuples({
+          count: 1,
+          positions: [x, 0, 0],
+          scales: [0.1, 0.1, 0.1],
+          opacities: [0.8],
+          colors: [...color, 1],
+        });
+      storage.writeTuples(red, 0, tuple(-offset, [1, 0, 0]));
+      storage.writeTuples(blue, 0, tuple(offset, [0, 0, 1]));
+      const ranges = Uint32Array.of(red, 0, 1, blue, 0, 1);
+      const gpuSort = {};
+      const publish = (...opacities) =>
+        mapper.setPreparedPointPages({
+          storage,
+          ranges,
+          gpuSort,
+          ...(opacities.length
+            ? { rangeOpacities: Float32Array.from(opacities) }
+            : {}),
+        });
+      // The red and blue channels at the two splat centers.
+      const levels = async () => {
+        scene.renderWindow.render();
+        const {
+          colorValues: data,
+          width,
+          height,
+        } = await view.getPixelsAsync();
+        return [
+          rgbaAt({ data, width, height }, 16, 32)[0],
+          rgbaAt({ data, width, height }, 48, 32)[2],
+        ];
+      };
+      publish();
+      const sorted = await waitForOrder(scene);
+      const full = await levels();
+      expect(full[0]).toBeGreaterThan(190);
+      expect(full[1]).toBe(full[0]);
+
+      const device = view.getDevice().getHandle();
+      const write = vi.spyOn(device.queue, 'writeBuffer');
+      try {
+        publish(0.5, 1);
+        const half = await levels();
+        expect(Math.abs(half[0] - full[0] / 2)).toBeLessThanOrEqual(2);
+        expect(half[1]).toBe(full[1]);
+
+        publish(0, 0.25);
+        const quarter = await levels();
+        expect(quarter[0]).toBe(0);
+        expect(Math.abs(quarter[1] - full[1] / 4)).toBeLessThanOrEqual(2);
+
+        publish(1, 1);
+        expect(await levels()).toEqual(full);
+
+        expect(scene.viewMapper().getDepthSortResult()).toBe(sorted);
+        const tuples = storage.getBuffer().getHandle();
+        const written = write.mock.calls.map(([buffer]) => buffer);
+        expect(written).not.toContain(tuples);
+        const offsetBytes = write.mock.calls
+          .filter(([buffer]) => buffer.label === 'pageOffsets')
+          .map(([, , data]) => data.byteLength);
+        expect(offsetBytes).toEqual([32, 32, 32]);
+      } finally {
+        write.mockRestore();
+      }
+
+      // With power opacity the range opacity scales the blended alpha.
+      mapper.setUsePowerOpacity(true);
+      publish();
+      const power = await levels();
+      publish(0.5, 1);
+      const powerHalf = await levels();
+      expect(power[0]).toBeGreaterThan(190);
+      expect(Math.abs(powerHalf[0] - power[0] / 2)).toBeLessThanOrEqual(2);
+      expect(powerHalf[1]).toBe(power[1]);
+
+      const errors = [];
+      macro.setLoggerFunction('error', (...args) =>
+        errors.push(args.join(' '))
+      );
+      try {
+        publish(0.5);
+        scene.renderWindow.render();
+        expect(errors.join()).toContain('one Float32 value per range');
+      } finally {
+        macro.setLoggerFunction('error', console.error);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

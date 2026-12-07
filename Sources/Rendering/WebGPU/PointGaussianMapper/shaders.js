@@ -43,8 +43,13 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   // Prepared pages store page-local positions; each page's translation to
   // the stabilized center is computed in double precision on the CPU.
   var scPosition = (splatUBO.MCSC * vec4f(tuple.position.xyz, 1.0)).xyz;
+  // The opacity of the page's ranges multiplies the alpha that is blended,
+  // not the opacity that shapes a power opacity kernel.
+  var pageOpacity = 1.0;
   if (splatUBO.PageTuples != 0u) {
-    scPosition = scPosition + pageOffsets[index / splatUBO.PageTuples].xyz;
+    let page = pageOffsets[index / splatUBO.PageTuples];
+    scPosition = scPosition + page.xyz;
+    pageOpacity = page.w;
   }
   let modelToView = rendererUBO.SCVCMatrix * splatUBO.MCSC;
   let projection = rendererUBO.VCPCMatrix;
@@ -53,15 +58,16 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   if (usePowerOpacity) {
     output.color.a = clamp(select(output.color.a, tuple.position.w, splatUBO.UseOpacity != 0u), 0.0, 1000.0);
   } else {
-    output.color.a = select(output.color.a, clamp(tuple.position.w, 0.0, 1.0), splatUBO.UseOpacity != 0u) * splatUBO.Opacity;
+    output.color.a = select(output.color.a, clamp(tuple.position.w, 0.0, 1.0), splatUBO.UseOpacity != 0u) * splatUBO.Opacity * pageOpacity;
   }
+  //VTK::Splat::PageOpacity
   output.offset = vec2f(0.0);
 
   // A splat whose peak alpha is below the cutoff draws no fragment.
   let cutoff = splatUBO.AlphaCutoff;
   let cutByAlpha = !usePowerOpacity && splatUBO.ScaleFactor != 0.0 &&
     cutoff > 0.0 && output.color.a < cutoff;
-  if (!(center.w > 0.0) || center.z < 0.0 || center.z > center.w || cutByAlpha) {
+  if (!(center.w > 0.0) || center.z < 0.0 || center.z > center.w || cutByAlpha || pageOpacity <= 0.0) {
     output.Position = vec4f(0.0, 0.0, 2.0, 1.0);
     return output;
   }
@@ -206,6 +212,7 @@ ${powerOpacitySupport}
   } else {
     computedColor.a = computedColor.a * exp(-0.5 * radiusSquared);
   }
+  //VTK::Splat::PageOpacity
   //VTK::Splat::Discard
   //VTK::RenderEncoder::Impl
   return output;
