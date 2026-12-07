@@ -52,6 +52,22 @@
     {
       "ref": "webgpu-frame-timer",
       "revision": "45ea83dc0ca980877461d5e1d9fd6d3f2f2610a3"
+    },
+    {
+      "ref": "webgpu-gaussian-page-growth",
+      "revision": "67d522458b03e8d6fceb09ed3d12d83268f0497f"
+    },
+    {
+      "ref": "webgpu-gaussian-sort-rework",
+      "revision": "8ab9919bdad4e26219e54f5b6b92e5fd7cd04542"
+    },
+    {
+      "ref": "webgpu-point-sprite-opaque-paths",
+      "revision": "58920e02e2a94399c73019f6980a53477427403a"
+    },
+    {
+      "ref": "webgpu-gaussian-footprint-options",
+      "revision": "c382d528fa8ee2c18c79249c71786a88784cc8bb"
     }
   ],
   "retainedTopics": [
