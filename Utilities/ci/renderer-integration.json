@@ -48,6 +48,10 @@
     {
       "ref": "webgpu-narrow-texture-sampling",
       "revision": "482c358b4255085fdff5cd397f97f7c44f142e90"
+    },
+    {
+      "ref": "webgpu-frame-timer",
+      "revision": "45ea83dc0ca980877461d5e1d9fd6d3f2f2610a3"
     }
   ],
   "retainedTopics": [
