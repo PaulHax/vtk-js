@@ -72,6 +72,14 @@
     {
       "ref": "webgpu-point-pages",
       "revision": "99bd5ce31f294300a4f9c45b15e61598d8d6eab4"
+    },
+    {
+      "ref": "webgpu-staging-hardening",
+      "revision": "c4af04d098e8d61bb4c0df235039ba3708b1a345"
+    },
+    {
+      "ref": "webgpu-splat-page-opacity",
+      "revision": "2ab9cbdfafd8f5980ff212eadbd73fbc1891b7f9"
     }
   ],
   "retainedTopics": [
