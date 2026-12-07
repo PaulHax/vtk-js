@@ -33,13 +33,16 @@ export interface GaussianDepthSorter {
       keyMapping?: 'log' | 'reciprocal';
       /** Eye distances covered by quantized keys; required with keyBits. */
       distanceRange?: [number, number] | null;
+      /** Copy the nearest distance back for getNearestDistance(). */
+      readNearest?: boolean;
     }
   ): vtkWebGPUBuffer | null;
   getFailure(): string | null | undefined;
   getScratchBytes(): number;
   /**
-   * Distance from the eye to the nearest splat center at a recent sort, or
-   * null before the first readback completes.
+   * Distance from the eye to the nearest splat center at a recent sort that
+   * requested it with readNearest, or null before the first readback
+   * completes.
    */
   getNearestDistance(): number | null;
   release(): void;

@@ -597,7 +597,11 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         sortTranslations,
         actorMatrix,
         anchorFromEye,
-        { ...gpuSort, distanceRange }
+        {
+          ...gpuSort,
+          distanceRange,
+          readNearest: gpuSort.resortDistance > 0,
+        }
       );
       if (!buffer) {
         if (preparedSorter)

@@ -373,6 +373,9 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
           gpuSort: { preparedSorter: sorter, maxScratchBytes },
         });
         expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
+        // Without resortDistance the nearest distance is not read back.
+        await view.getDevice().getHandle().queue.onSubmittedWorkDone();
+        expect(sorter.getNearestDistance()).toBeNull();
       } finally {
         sorter.release();
       }

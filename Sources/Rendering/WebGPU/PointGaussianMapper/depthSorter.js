@@ -368,8 +368,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
   const quantization = new Float32Array(parameters, 112, 4);
   const resetNearest = Uint32Array.of(0x7f800000);
 
-  function readNearest(state) {
-    if (readbackBusy) return;
+  function mapNearest(state) {
     readback ??= device.createBuffer({
       size: 4,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
@@ -409,6 +408,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
       keyBits,
       keyMapping = 'log',
       distanceRange = null,
+      readNearest = false,
     } = {}
   ) {
     const rangeCount = ranges.length / 2;
@@ -432,7 +432,8 @@ export function createDepthSorter(vtkDevice, onSettled) {
       state.ranges = ranges;
     }
     device.queue.writeBuffer(translationBuffer, 0, translations);
-    device.queue.writeBuffer(nearestBuffer, 0, resetNearest);
+    if (readNearest) device.queue.writeBuffer(nearestBuffer, 0, resetNearest);
+    const copyNearest = readNearest && !readbackBusy;
     sizes.set([count, blocks, rangeCount, pageTuples]);
     for (let row = 0; row < 3; row++) {
       for (let column = 0; column < 4; column++) {
@@ -478,8 +479,8 @@ export function createDepthSorter(vtkDevice, onSettled) {
       dispatch(scatter, scatterGroup);
     }
     pass.end();
-    if (!readbackBusy) {
-      encoder.copyBufferToBuffer(readNearest(state), 0, readback, 0, 4);
+    if (copyNearest) {
+      encoder.copyBufferToBuffer(mapNearest(state), 0, readback, 0, 4);
     }
     return state.buffers[2];
   }
@@ -510,8 +511,8 @@ export function createDepthSorter(vtkDevice, onSettled) {
     getScratchBytes: () =>
       (resources?.bytes ?? 0) +
       (pending && pending !== resources ? pending.bytes : 0),
-    // Distance from the eye to the nearest splat center at a recent sort, or
-    // null before the first readback completes.
+    // Distance from the eye to the nearest splat center at a recent sort that
+    // requested it, or null before the first such readback completes.
     getNearestDistance: () => nearest,
   };
 }
