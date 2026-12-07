@@ -4,6 +4,7 @@ import vtkForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPUBuffer from 'vtk.js/Sources/Rendering/WebGPU/Buffer';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
 import vtkWebGPUDevice from 'vtk.js/Sources/Rendering/WebGPU/Device';
+import vtkWebGPUFrameTimer from 'vtk.js/Sources/Rendering/WebGPU/FrameTimer';
 import vtkWebGPUHardwareSelector from 'vtk.js/Sources/Rendering/WebGPU/HardwareSelector';
 import vtkWebGPUViewNodeFactory, {
   registerOverride,
@@ -187,8 +188,11 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         publicAPI.recreateSwapChain();
       }
       model.commandEncoder = model.device.createCommandEncoder();
+      model.frameTimer.attachCommandEncoder(model.commandEncoder);
     }
   };
+
+  publicAPI.getFrameTimer = () => model.frameTimer;
 
   // publicAPI.traverseRenderers = (renPass) => {
   //   // iterate over renderers
@@ -288,6 +292,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
     model.adapter = model.webGPUConfiguration.getAdapter();
     model.device = getSharedDevice(model.webGPUConfiguration.getDevice());
+    model.frameTimer.setDevice(model.device);
     model.deviceGeneration += 1;
     watchForDeviceLoss(model.device, model.deviceGeneration);
     model.context = model.canvas.getContext('webgpu');
@@ -340,6 +345,8 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       }
     }
     releaseViewNodeResources(publicAPI);
+    model.frameTimer.releaseGraphicsResources();
+    model.frameTimer.setDevice(null);
     const rp = vtkRenderPass.newInstance();
     rp.setCurrentOperation('Release');
     rp.traverse(publicAPI, null);
@@ -545,11 +552,13 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         publicAPI.traverseAllPasses();
       });
     } else {
+      model.frameTimer.beginFrame();
       if (model.renderPasses) {
         for (let index = 0; index < model.renderPasses.length; ++index) {
           model.renderPasses[index].traverse(publicAPI, null);
         }
       }
+      model.frameTimer.endFrame(model.commandEncoder);
       if (model.commandEncoder) {
         model.device.submitCommandEncoder(model.commandEncoder);
         model.commandEncoder = null;
@@ -722,6 +731,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   publicAPI.delete = macro.chain(
     publicAPI.delete,
     publicAPI.setViewStream,
+    model.frameTimer.delete,
     deleteOwnedConfiguration
   );
 }
@@ -786,6 +796,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   vtkRenderWindowViewNode.extend(publicAPI, model, initialValues);
 
   model.myFactory = vtkWebGPUViewNodeFactory.newInstance();
+
+  model.frameTimer = vtkWebGPUFrameTimer.newInstance();
 
   // setup default forward pass rendering
   model.renderPasses[0] = vtkForwardPass.newInstance();

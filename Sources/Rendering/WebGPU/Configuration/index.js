@@ -185,6 +185,8 @@ const DEFAULT_VALUES = {
     'texture-component-swizzle',
     // r16snorm and r16unorm textures (exact 16 bit integers)
     'texture-formats-tier1',
+    // GPU time of render passes (vtkWebGPUFrameTimer)
+    'timestamp-query',
   ],
 };
 
