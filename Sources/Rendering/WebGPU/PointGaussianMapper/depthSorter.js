@@ -125,8 +125,12 @@ export function createDepthSorter(vtkDevice, onSettled) {
     limits.maxStorageBufferBindingSize
   );
   let shared = null;
-  // Validated resources. They stay usable, including the order they last
-  // wrote, until replacements pass validation.
+  // At most two workspaces are live. `drawn` wrote the last returned order,
+  // which callers may keep drawing until a newer workspace returns one.
+  // `resources` is the newest validated workspace and `pending` awaits
+  // validation; a validated workspace that never wrote an order is freed
+  // before another is created.
+  let drawn = null;
   let resources = null;
   let pending = null;
   let failure = null;
@@ -138,9 +142,12 @@ export function createDepthSorter(vtkDevice, onSettled) {
     resourcesToFree?.buffers.forEach((buffer) => buffer.getHandle().destroy());
   }
 
+  const live = () =>
+    [...new Set([drawn, resources, pending])].filter((state) => state);
+
   function release() {
-    destroy(resources);
-    if (pending !== resources) destroy(pending);
+    live().forEach(destroy);
+    drawn = null;
     resources = null;
     pending = null;
     readback?.destroy();
@@ -208,7 +215,11 @@ export function createDepthSorter(vtkDevice, onSettled) {
         bytes = grownBytes;
       }
     }
-    if (pending !== resources) destroy(pending);
+    destroy(pending);
+    if (resources !== drawn) {
+      destroy(resources);
+      resources = drawn;
+    }
     const names = [
       'gaussianKeysA',
       'gaussianKeysB',
@@ -255,9 +266,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
           destroy(state);
           failure = state.error;
         } else {
-          // The previous order was drawn by frames that are already
-          // submitted; replacing it here precedes the next encode.
-          destroy(resources);
+          if (resources !== drawn) destroy(resources);
           resources = state;
         }
         onSettled();
@@ -482,6 +491,8 @@ export function createDepthSorter(vtkDevice, onSettled) {
     if (copyNearest) {
       encoder.copyBufferToBuffer(mapNearest(state), 0, readback, 0, 4);
     }
+    if (drawn !== state) destroy(drawn);
+    drawn = state;
     return state.buffers[2];
   }
 
@@ -508,9 +519,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     encode,
     release,
     getFailure: () => failure || shared?.error,
-    getScratchBytes: () =>
-      (resources?.bytes ?? 0) +
-      (pending && pending !== resources ? pending.bytes : 0),
+    getScratchBytes: () => live().reduce((sum, state) => sum + state.bytes, 0),
     // Distance from the eye to the nearest splat center at a recent sort that
     // requested it, or null before the first such readback completes.
     getNearestDistance: () => nearest,

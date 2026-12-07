@@ -87,6 +87,22 @@ function resolveRanges(storage, ranges) {
   return { resolved, total };
 }
 
+// Whether every [firstSlot, count] interval of slots lies inside the union of
+// the intervals of within.
+function slotsWithin(slots, within) {
+  const merged = [];
+  [...within]
+    .sort((left, right) => left[0] - right[0])
+    .forEach(([slot, count]) => {
+      const last = merged.at(-1);
+      if (last && slot <= last[1]) last[1] = Math.max(last[1], slot + count);
+      else merged.push([slot, slot + count]);
+    });
+  return slots.every(([slot, count]) =>
+    merged.some(([start, end]) => slot >= start && slot + count <= end)
+  );
+}
+
 function validateOrder(device, storage, order) {
   const slots = order.getData();
   if (!(slots instanceof Uint32Array) || order.getNumberOfComponents() !== 1) {
@@ -176,11 +192,14 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let fallbackReason = null;
   let fallbackConfig = null;
   let sortPrepared = null;
+  // The [firstSlot, count] intervals that the current sort result orders.
+  let sortedSlots = null;
 
   function dropSortResult() {
     if (gpuOrderBound) splatOrder.setBuffer(null);
     gpuOrderBound = false;
     sortResult = null;
+    sortedSlots = null;
     sortKey = null;
     sortPrepared = null;
   }
@@ -472,7 +491,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           entries.set([start, slot], index * 2);
           start += length;
         });
-        compactRanges = { entries, total };
+        compactRanges = { entries, total, resolved };
         compactRangesKey = nextRangesKey;
       }
 
@@ -530,6 +549,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         dropSortResult();
         depthSorter?.release();
         sortResult = { buffer: null, count: 0, eye: [...eye] };
+        sortedSlots = [];
         sortKey = nextSortKey;
         sortPrepared = prepared;
         return;
@@ -606,9 +626,13 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       if (!buffer) {
         if (preparedSorter)
           throw new Error('Published Gaussian sort is not ready.');
-        // While the workspace grows, keep drawing the last order over the
-        // same storage. It may briefly include released or rewritten slots.
-        if (sortResult && sortPrepared?.storage === storage) {
+        // While the workspace grows, keep drawing the last order if all of
+        // its slots are still in the current ranges.
+        if (
+          sortResult &&
+          sortPrepared?.storage === storage &&
+          slotsWithin(sortedSlots, compactRanges.resolved)
+        ) {
           sortPrepared = prepared;
         } else {
           dropSortResult();
@@ -616,6 +640,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         return;
       }
       sortResult = { buffer, count: total, eye: [...eye] };
+      sortedSlots = compactRanges.resolved;
       sortKey = nextSortKey;
       sortPrepared = prepared;
       fallbackReason = null;
