@@ -5,6 +5,7 @@ import vtkWebGPUBuffer from 'vtk.js/Sources/Rendering/WebGPU/Buffer';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
 import vtkWebGPUDevice from 'vtk.js/Sources/Rendering/WebGPU/Device';
 import vtkWebGPUHardwareSelector from 'vtk.js/Sources/Rendering/WebGPU/HardwareSelector';
+import vtkWebGPURenderTimerLog from 'vtk.js/Sources/Rendering/WebGPU/RenderTimerLog';
 import vtkWebGPUViewNodeFactory, {
   registerOverride,
 } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
@@ -206,6 +207,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         publicAPI.recreateSwapChain();
       }
       model.commandEncoder = model.device.createCommandEncoder();
+      model.renderTimer.setCommandEncoder(model.commandEncoder);
     }
   };
 
@@ -336,6 +338,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     model.context = context;
     model.adapter = model.webGPUConfiguration.getAdapter();
     model.device = getSharedDevice(model.webGPUConfiguration.getDevice());
+    model.renderTimer.setDevice(model.device);
     watchForDeviceLoss(model.device, model.deviceGeneration);
     return true;
   };
@@ -373,6 +376,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     model.webGPUConfiguration =
       configuration ?? vtkWebGPUConfiguration.newInstance();
     model.device = null;
+    model.renderTimer.setDevice(null);
     publicAPI.modified();
     return true;
   };
@@ -388,6 +392,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       }
     }
     releaseViewNodeResources(publicAPI);
+    model.renderTimer.setDevice(null);
     const rp = vtkRenderPass.newInstance();
     rp.setCurrentOperation('Release');
     rp.traverse(publicAPI, null);
@@ -591,19 +596,29 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       queueRenderAfterInitialization();
       publicAPI.initialize();
     } else {
-      if (model.renderPasses) {
-        for (let index = 0; index < model.renderPasses.length; ++index) {
-          model.renderPasses[index].traverse(publicAPI, null);
+      // A frame of the timer holds one render and nothing else, also when the
+      // render before it threw.
+      const { renderTimer } = model;
+      renderTimer.markFrame();
+      renderTimer.markStartEvent('vtkRenderWindow::Render');
+      try {
+        if (model.renderPasses) {
+          for (let index = 0; index < model.renderPasses.length; ++index) {
+            model.renderPasses[index].traverse(publicAPI, null);
+          }
         }
-      }
-      if (model.commandEncoder) {
-        model.device.submitCommandEncoder(model.commandEncoder);
-        model.commandEncoder = null;
-        if (model.notifyStartCaptureImage) {
-          model.device.onSubmittedWorkDone().then(() => {
-            getCanvasDataURL();
-          });
+        if (model.commandEncoder) {
+          model.device.submitCommandEncoder(model.commandEncoder);
+          model.commandEncoder = null;
+          if (model.notifyStartCaptureImage) {
+            model.device.onSubmittedWorkDone().then(() => {
+              getCanvasDataURL();
+            });
+          }
         }
+      } finally {
+        renderTimer.markEndEvent();
+        renderTimer.markFrame();
       }
     }
   };
@@ -771,6 +786,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     if (model.ownsWebGPUConfiguration) {
       model.webGPUConfiguration.delete();
     }
+    model.renderTimer.delete();
     deleteView();
   };
 }
@@ -837,6 +853,8 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   model.myFactory = vtkWebGPUViewNodeFactory.newInstance();
 
+  model.renderTimer = vtkWebGPURenderTimerLog.newInstance();
+
   // setup default forward pass rendering
   model.renderPasses[0] = vtkForwardPass.newInstance();
 
@@ -854,6 +872,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     'commandEncoder',
     'deviceLostInfo',
     'device',
+    'renderTimer',
     'webGPUConfiguration',
     'presentationFormat',
     'useBackgroundImage',

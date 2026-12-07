@@ -35,6 +35,7 @@ import vtkProp3D from './Prop3D';
 import vtkProperty from './Property';
 import vtkProperty2D from './Property2D';
 import vtkRenderer from './Renderer';
+import vtkRenderTimerLog from './RenderTimerLog';
 import vtkRenderWindow from './RenderWindow';
 import vtkRenderWindowInteractor from './RenderWindowInteractor';
 import vtkScalarBarActor from './ScalarBarActor';
@@ -84,6 +85,7 @@ export default {
   vtkProperty,
   vtkProperty2D,
   vtkRenderer,
+  vtkRenderTimerLog,
   vtkRenderWindow,
   vtkRenderWindowInteractor,
   vtkScalarBarActor,
