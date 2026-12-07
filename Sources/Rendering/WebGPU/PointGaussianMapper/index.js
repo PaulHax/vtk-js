@@ -5,9 +5,12 @@ import {
   sameKey,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/helpers';
 import vtkProp from 'vtk.js/Sources/Rendering/Core/Prop';
-import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
 import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
-import { newStorageArray } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/StorageArray';
+import {
+  newStorageArray,
+  releaseStorageArray as releaseStorage,
+  setStorageArrayData as setStorageData,
+} from 'vtk.js/Sources/Rendering/WebGPU/Helpers/StorageArray';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import vtkWebGPUSimpleMapper from 'vtk.js/Sources/Rendering/WebGPU/SimpleMapper';
 import vtkWebGPUUniformBuffer from 'vtk.js/Sources/Rendering/WebGPU/UniformBuffer';
@@ -24,36 +27,10 @@ import {
 import { createDepthSorter } from './depthSorter';
 import { fragmentShader, vertexShader } from './shaders';
 
-const { BufferUsage } = vtkWebGPUBufferManager;
 const { vtkErrorMacro, vtkWarningMacro } = macro;
 // A bound array must contain at least one element even when ids are implicit.
 const IMPLICIT_ORDER = Uint32Array.of(0);
 const NO_PAGE_OFFSETS = new Float32Array(4);
-
-function setStorageData(device, storage, data) {
-  const buffer = storage.getBuffer();
-  if (buffer && buffer.getSizeInBytes() >= data.byteLength) {
-    device.getHandle().queue.writeBuffer(buffer.getHandle(), 0, data);
-    return;
-  }
-  storage.setBuffer(
-    device.getBufferManager().getBuffer({
-      usage: BufferUsage.Storage,
-      label: storage.getLabel(),
-      // The shared buffer helper copies a typed array's entire backing store.
-      nativeArray:
-        data.byteOffset || data.byteLength !== data.buffer.byteLength
-          ? data.slice()
-          : data,
-    })
-  );
-  buffer?.getHandle().destroy();
-}
-
-function releaseStorage(storage) {
-  storage.getBuffer()?.getHandle().destroy();
-  storage.setBuffer(null);
-}
 
 // Draw ranges as [firstSlot, count] pairs from flat [page, firstTuple, count]
 // triples, which must stay inside allocated pages. Ranges that continue one
@@ -283,7 +260,11 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     const renderWindow = renderer?.getFirstAncestorOfType(
       'vtkWebGPURenderWindow'
     );
-    if (!prepared?.gpuSort || !actor?.getNestedVisibility()) {
+    if (
+      !prepared?.gpuSort ||
+      prepared.storage.isA('vtkWebGPUPointPageStorage') ||
+      !actor?.getNestedVisibility()
+    ) {
       clearDepthSort();
       fallbackReason = null;
     } else if (
@@ -756,11 +737,16 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     } else {
       // Ranges are replaced, never edited, so they resolve once per
       // allocation state.
-      const nextRangesKey = [ranges, ...objectKey(storage)];
+      const nextRangesKey = [
+        ranges,
+        prepared.rangeAttributes,
+        ...objectKey(storage),
+      ];
       if (!sameKey(nextRangesKey, rangesKey)) {
-        const { resolved, total } = resolveRanges(
+        const { resolved, total } = publicAPI.resolvePageRanges(
           storage,
-          ranges ?? new Uint32Array()
+          ranges ?? new Uint32Array(),
+          prepared
         );
         rangesKey = nextRangesKey;
         drawRanges = resolved;
@@ -858,10 +844,27 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   // override it.
   publicAPI.canUsePointPrimitives = () => false;
 
+  // [firstSlot, count] draws and their instance total for prepared ranges.
+  // Sprite mappers override it to read per-range attributes.
+  publicAPI.resolvePageRanges = (storage, ranges) =>
+    resolveRanges(storage, ranges);
+
   function update(mapper) {
     const prepared = mapper.getPreparedPointPages();
     if (prepared) {
-      compactSprites = false;
+      const pointPages = prepared.storage.isA('vtkWebGPUPointPageStorage');
+      if (
+        pointPages &&
+        (!mapper.isA('vtkPointSpriteMapper') ||
+          mapper.getScaleFactor() !== 0 ||
+          prepared.order ||
+          prepared.gpuSort)
+      ) {
+        throw new Error(
+          'Point page storage requires a vtkPointSpriteMapper with scaleFactor 0 and ranges.'
+        );
+      }
+      compactSprites = pointPages;
       compactInput = false;
       updatePages(prepared, model.WebGPUActor.getRenderable());
       return true;
@@ -902,11 +905,12 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
     additive = opaque && mapper.getEmissive();
     const property = model.WebGPUActor.getRenderable().getProperty();
+    // Point pages draw their colours opaque.
     opaqueSprites =
       opaque &&
       !additive &&
       compactSprites &&
-      placement.opaqueColors &&
+      (pageStorage !== null || placement.opaqueColors) &&
       property.getOpacity() >= 1;
     pointPrimitive = opaqueSprites && publicAPI.canUsePointPrimitives();
     model.topology = pointPrimitive ? 'point-list' : 'triangle-strip';

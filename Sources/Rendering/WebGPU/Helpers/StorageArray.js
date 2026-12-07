@@ -1,4 +1,7 @@
 import macro from 'vtk.js/Sources/macros';
+import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
+
+const { BufferUsage } = vtkWebGPUBufferManager;
 
 /**
  * Create a bindable for a read only storage buffer that the shader reads as
@@ -33,4 +36,34 @@ export function newStorageArray(label, elementType) {
   };
 }
 
-export default { newStorageArray };
+/**
+ * Write data at the start of the storage array's buffer, or replace the buffer
+ * with a new one when the data does not fit.
+ */
+export function setStorageArrayData(device, storage, data) {
+  const buffer = storage.getBuffer();
+  if (buffer && buffer.getSizeInBytes() >= data.byteLength) {
+    device.getHandle().queue.writeBuffer(buffer.getHandle(), 0, data);
+    return;
+  }
+  storage.setBuffer(
+    device.getBufferManager().getBuffer({
+      usage: BufferUsage.Storage,
+      label: storage.getLabel(),
+      // The shared buffer helper copies a typed array's entire backing store.
+      nativeArray:
+        data.byteOffset || data.byteLength !== data.buffer.byteLength
+          ? data.slice()
+          : data,
+    })
+  );
+  buffer?.getHandle().destroy();
+}
+
+/** Destroy the storage array's buffer and unbind it. */
+export function releaseStorageArray(storage) {
+  storage.getBuffer()?.getHandle().destroy();
+  storage.setBuffer(null);
+}
+
+export default { newStorageArray, setStorageArrayData, releaseStorageArray };

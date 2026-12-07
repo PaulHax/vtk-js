@@ -23,3 +23,63 @@ neighbouring pixel compared with the quad path, and a sprite smaller than one
 pixel always lights exactly one pixel.
 
 Import the WebGPU Geometry or All rendering profile to register it.
+
+## Point pages
+
+`setPreparedPointPages` draws points from caller-written
+[point page storage](../PointPageStorage/api.md) instead of the input data:
+16 bytes per point, one actor for many tiles, one instanced draw per range.
+Ranges that continue one another in the storage are drawn together.
+
+```js
+mapper.setPreparedPointPages({
+  storage, // vtkWebGPUPointPageStorage
+  ranges: Uint32Array.of(pageA, 0, countA, pageB, 0, countB),
+  // [pointSize, worldSize, fade] per range
+  rangeAttributes: Float32Array.of(2, 0, 1, 3, 0.25, 1),
+});
+```
+
+Each row of `rangeAttributes` gives its range a point size in pixels, which
+replaces the actor point size, and a world size in model units, which
+replaces the mapper `worldSize` (0 sizes the range in pixels, and otherwise
+the point size is the floor). `pointSizeScale`, `circle`, `maximumPointCount`
+and the actor opacity keep their meaning for the whole mapper. To draw a
+prefix of a tile, shorten the count of its range. Without `rangeAttributes`,
+every range uses the actor point size and the mapper `worldSize`.
+
+The fade, in [-1, 1], is the fraction of a range's pixels that are drawn, for
+cross-fading octree nodes without sorting. A fade of 0 skips the range without
+a draw, and 1 or -1 draws all of it. In between, the points still draw opaque
+in the opaque pass and write depth, and a screen-door discard against a 4x4
+ordered-dither threshold anchored to the framebuffer pixel removes the rest:
+a fade `f` in (0, 1) keeps the pixels whose threshold is below `f`, and a fade
+in (-1, 0) keeps those whose threshold is at least `1 + f`. Ranges at `f` and
+`f - 1` therefore cover complementary pixels: fade children in at `f` and
+their parent out at `f - 1` and the pair neither leaves holes nor overlaps.
+The fade has 16 levels.
+
+The shader finds a point's row through its page, so the mapper keeps one
+16-byte row per storage page and uploads them only when the caller replaces
+`ranges` or `rangeAttributes` with different rows. Ranges that share a page
+must therefore share their row, which holds when each tile has pages of its
+own; choose `pageTupleCount` near the typical tile size to limit the unused
+tail of each tile's last page. Camera moves, recentring and new ranges upload
+no tuples, only the 16-byte page translations when they change.
+
+Page points are opaque: their alpha byte is ignored, the mapper reports
+itself opaque, and with an actor opacity of 1 the points draw in the opaque
+pass without blending and write depth. The pipeline is chosen per mapper:
+
+- When every drawn range has a fade of 1 or -1, square points draw without a
+  fragment `discard`, so they keep early depth rejection. Round points
+  (`circle`) discard their corners, and a drawn range with a fade strictly
+  between -1 and 1 switches the mapper to a pipeline with the dither discard.
+- When no drawn range has a world size and every drawn range's point size
+  times `pointSizeScale` is at most 1, and `circle` is off, points rasterize
+  as a point list, one vertex per point.
+
+Several mappers can bind the same storage in one view, for example one for
+the one-pixel tiles, which then get the point list, and one for the rest.
+`order` and `gpuSort` are not available with point pages, and they need a
+`scaleFactor` of 0.

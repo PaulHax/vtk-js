@@ -1,7 +1,83 @@
 import macro from 'vtk.js/Sources/macros';
+import { sameKey } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/helpers';
+import {
+  newStorageArray,
+  releaseStorageArray,
+  setStorageArrayData,
+} from 'vtk.js/Sources/Rendering/WebGPU/Helpers/StorageArray';
 import vtkWebGPUPointGaussianMapper from 'vtk.js/Sources/Rendering/WebGPU/PointGaussianMapper';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
+
+// Floats per range row: point size in pixels, world size in model units and
+// fade.
+const ROW_FLOATS = 3;
+// A bound array must contain at least one element.
+const NO_ROWS = new Float32Array(4);
+
+// Per-page rows (vec4: point size, world size, fade, unused) and what the
+// drawn ranges need from the pipeline. Ranges with a zero count or fade are
+// dropped, so they cost no draw. Rows are looked up by page in the shader, so
+// ranges that share a page must share their row.
+function pageRowsFromRanges(storage, ranges, rangeAttributes) {
+  if (
+    !(rangeAttributes instanceof Float32Array) ||
+    rangeAttributes.length !== (ranges.length / 3) * ROW_FLOATS
+  ) {
+    throw new Error(
+      'Range attributes require one Float32 [pointSize, worldSize, fade] row per range.'
+    );
+  }
+  const pageCount = storage.getPageCount();
+  const rows = new Float32Array(pageCount * 4);
+  const assigned = new Uint8Array(pageCount);
+  const drawn = [];
+  let maximumPointSize = 0;
+  let worldSized = false;
+  let dithered = false;
+  for (let range = 0; range < ranges.length / 3; range++) {
+    const page = ranges[range * 3];
+    const count = ranges[range * 3 + 2];
+    const [pointSize, worldSize, fade] = rangeAttributes.subarray(
+      range * ROW_FLOATS,
+      range * ROW_FLOATS + ROW_FLOATS
+    );
+    if (
+      !(pointSize >= 0 && pointSize < Infinity) ||
+      !(worldSize >= 0 && worldSize < Infinity) ||
+      !(fade >= -1 && fade <= 1)
+    ) {
+      throw new Error(
+        'Range attributes require finite non-negative sizes and a fade in [-1, 1].'
+      );
+    }
+    if (count && fade !== 0) {
+      if (page >= pageCount) {
+        throw new Error(
+          'Prepared page ranges must stay inside allocated pages.'
+        );
+      }
+      const row = rows.subarray(page * 4, page * 4 + 3);
+      if (
+        assigned[page] &&
+        (row[0] !== pointSize || row[1] !== worldSize || row[2] !== fade)
+      ) {
+        throw new Error('Ranges that share a page need the same attributes.');
+      }
+      row.set([pointSize, worldSize, fade]);
+      assigned[page] = 1;
+      drawn.push(range);
+      maximumPointSize = Math.max(maximumPointSize, pointSize);
+      worldSized ||= worldSize > 0;
+      dithered ||= Math.abs(fade) < 1;
+    }
+  }
+  const drawnRanges = new Uint32Array(drawn.length * 3);
+  drawn.forEach((range, index) =>
+    drawnRanges.set(ranges.subarray(range * 3, range * 3 + 3), index * 3)
+  );
+  return { rows, drawnRanges, maximumPointSize, worldSized, dithered };
+}
 
 // ----------------------------------------------------------------------------
 // vtkWebGPUPointSpriteMapper methods
@@ -12,11 +88,60 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
 
   const superClass = { ...publicAPI };
 
+  const pageRows = newStorageArray('pageRows', 'vec4f');
+  model.additionalBindables.push(pageRows);
+  // Rows last uploaded, and what the ranges they came from need.
+  let uploadedRows = null;
+  let rowState = null;
+
+  // Row state of the prepared pages being drawn, or null when sizes come
+  // from the actor and mapper.
+  const activeRows = () =>
+    model.renderable.getPreparedPointPages()?.rangeAttributes ? rowState : null;
+  // Whether a drawn range has a fade strictly between -1 and 1.
+  const isDithered = () => activeRows()?.dithered === true;
+
   publicAPI.getNumberOfDrawnPoints = () => {
     const uploaded = superClass.getNumberOfDrawnPoints();
     const maximum = model.renderable.getMaximumPointCount();
     return maximum < 0 ? uploaded : Math.min(uploaded, maximum);
   };
+
+  publicAPI.resolvePageRanges = (storage, ranges, prepared) => {
+    const { rangeAttributes } = prepared;
+    if (!rangeAttributes) {
+      rowState = null;
+      return superClass.resolvePageRanges(storage, ranges, prepared);
+    }
+    if (!storage.isA('vtkWebGPUPointPageStorage')) {
+      throw new Error('Range attributes require point page storage.');
+    }
+    const { rows, drawnRanges, maximumPointSize, worldSized, dithered } =
+      pageRowsFromRanges(storage, ranges, rangeAttributes);
+    const resolved = superClass.resolvePageRanges(
+      storage,
+      drawnRanges,
+      prepared
+    );
+    if (!sameKey(rows, uploadedRows)) {
+      setStorageArrayData(model.device, pageRows, rows);
+      uploadedRows = rows;
+    }
+    rowState = { maximumPointSize, worldSized, dithered };
+    return resolved;
+  };
+
+  const releaseResources = publicAPI.releaseGraphicsResources;
+  publicAPI.releaseGraphicsResources = () => {
+    releaseStorageArray(pageRows);
+    uploadedRows = null;
+    rowState = null;
+    releaseResources();
+  };
+  publicAPI.delete = macro.chain(
+    publicAPI.releaseGraphicsResources,
+    publicAPI.delete
+  );
 
   // Shapes simple points only; splats keep the Gaussian footprint.
   //
@@ -25,20 +150,31 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
   // Half the viewport height times the projection's vertical scale gives
   // pixels per view unit at unit depth, and the first column of the model to
   // view matrix carries the actor's scale, assumed isotropic. The scaled
-  // actor point size is the floor that keeps distant points visible.
+  // point size is the floor that keeps distant points visible. With range
+  // rows, the row of the tuple's page replaces the actor point size and the
+  // mapper world size.
   model.shaderReplacements.set('replaceShaderPointSize', (hash, pipeline) => {
     const vertex = pipeline.getShaderDescription('vertex');
     vertex.addOutput('vec2<f32>', 'pointCoord');
+    const dithered = isDithered();
+    if (dithered) vertex.addOutput('f32', 'fade', 'flat');
     vertex.setCode(
       vtkWebGPUShaderCache.substitute(
         vertex.getCode(),
         '//VTK::PointSize::Impl',
         [
+          '    var worldSize = splatUBO.WorldSize;',
+          '    if (splatUBO.PageRows != 0u) {',
+          '      let row = pageRows[index / splatUBO.PageTuples];',
+          '      pointSize = row.x;',
+          '      worldSize = row.y;',
+          ...(dithered ? ['      output.fade = row.z;'] : []),
+          '    }',
           '    pointSize = pointSize * splatUBO.PointSizeScale;',
-          '    if (splatUBO.WorldSize > 0.0) {',
+          '    if (worldSize > 0.0) {',
           '      let actorScale = length(modelToView[0].xyz);',
           '      let pixelsPerUnit = 0.5 * rendererUBO.viewportSize.y * abs(projection[1].y);',
-          '      pointSize = max(splatUBO.WorldSize * splatUBO.PointSizeScale * actorScale * pixelsPerUnit / center.w, pointSize);',
+          '      pointSize = max(worldSize * splatUBO.PointSizeScale * actorScale * pixelsPerUnit / center.w, pointSize);',
           '    }',
           '    output.pointCoord = corner * f32(splatUBO.Circle);',
         ]
@@ -46,19 +182,36 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     );
   });
 
-  // Only round points discard fragments, so square opaque points keep early
-  // depth rejection.
+  // Only round points and fading ranges discard fragments, so square opaque
+  // points at full fade keep early depth rejection.
+  //
+  // A fade f in (0, 1) keeps the pixels whose 4x4 ordered-dither threshold,
+  // anchored to the framebuffer, is below f; a fade in (-1, 0) keeps those
+  // whose threshold is at least 1 + f. Ranges at f and f - 1 therefore cover
+  // complementary pixels, so a node fading in over one fading out leaves
+  // neither holes nor overlaps, and both stay opaque and write depth.
   model.shaderReplacements.set('replaceShaderPointShape', (hash, pipeline) => {
     const fragment = pipeline.getShaderDescription('fragment');
+    const code = [];
+    if (model.renderable.getCircle()) {
+      code.push(
+        '  if (dot(input.pointCoord, input.pointCoord) > 1.0) { discard; }'
+      );
+    }
+    if (isDithered()) {
+      fragment.addBuiltinInput('vec4<f32>', '@builtin(position) fragPos');
+      code.push(
+        '  var bayer = array<u32, 16>(0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 1u, 9u, 15u, 7u, 13u, 5u);',
+        '  let cell = vec2u(input.fragPos.xy) % vec2u(4u);',
+        '  let threshold = (f32(bayer[cell.y * 4u + cell.x]) + 0.5) / 16.0;',
+        '  if (select(threshold >= input.fade, threshold < 1.0 + input.fade, input.fade < 0.0)) { discard; }'
+      );
+    }
     fragment.setCode(
       vtkWebGPUShaderCache.substitute(
         fragment.getCode(),
         '//VTK::PointShape::Impl',
-        model.renderable.getCircle()
-          ? [
-              '  if (dot(input.pointCoord, input.pointCoord) > 1.0) { discard; }',
-            ]
-          : []
+        code
       ).result
     );
   });
@@ -66,9 +219,16 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
   // Square sprites of at most one pixel rasterize as point primitives.
   publicAPI.canUsePointPrimitives = () => {
     const mapper = model.renderable;
+    if (mapper.getCircle()) return false;
+    const rows = activeRows();
+    if (rows) {
+      return (
+        !rows.worldSized &&
+        rows.maximumPointSize * mapper.getPointSizeScale() <= 1
+      );
+    }
     const property = model.WebGPUActor.getRenderable().getProperty();
     return (
-      !mapper.getCircle() &&
       mapper.getWorldSize() <= 0 &&
       property.getPointSize() * mapper.getPointSizeScale() <= 1
     );
@@ -78,13 +238,18 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     superClass.computePipelineHash();
     model.pipelineHash = `point-sprite-${model.pipelineHash}`;
     if (model.renderable.getCircle()) model.pipelineHash += '-circle';
+    if (isDithered()) model.pipelineHash += '-dither';
   };
 
   publicAPI.updateBuffers = () => {
     const mapper = model.renderable;
+    if (!pageRows.getBuffer()) {
+      setStorageArrayData(model.device, pageRows, NO_ROWS);
+    }
     model.UBO.setValue('PointSizeScale', mapper.getPointSizeScale());
     model.UBO.setValue('WorldSize', mapper.getWorldSize());
     model.UBO.setValue('Circle', Number(Boolean(mapper.getCircle())));
+    model.UBO.setValue('PageRows', Number(activeRows() !== null));
     superClass.updateBuffers();
   };
 }
@@ -98,6 +263,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('PointSizeScale', 'f32');
   model.UBO.addEntry('WorldSize', 'f32');
   model.UBO.addEntry('Circle', 'u32');
+  model.UBO.addEntry('PageRows', 'u32');
 
   vtkWebGPUPointSpriteMapper(publicAPI, model);
 }
