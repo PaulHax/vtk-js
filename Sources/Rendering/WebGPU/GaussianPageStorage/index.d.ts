@@ -97,6 +97,16 @@ export type vtkWebGPUGaussianPageStorage = vtkObject & {
    */
   writeTuples(page: number, firstTuple: number, tuples: Float32Array): number;
 
+  /**
+   * Add pages at the end, up to pageCount. Existing pages keep their slots,
+   * allocations, origins and contents: the GPU copies them into a larger
+   * buffer, so ranges and orders over them stay valid and the generation is
+   * unchanged. Returns false when the storage already has pageCount pages.
+   * Throws when asked to shrink or when the buffer would exceed the device
+   * limits.
+   */
+  grow(pageCount: number): boolean;
+
   /** Destroy the GPU buffer. The next attachDevice starts a new generation. */
   releaseGraphicsResources(): void;
 };
