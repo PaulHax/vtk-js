@@ -223,12 +223,22 @@ function vtkForwardPass(publicAPI, model) {
     if (!model._finalBlitEncoder) {
       publicAPI.createFinalBlitEncoder(viewNode);
     }
+    // The opaque pass replaces its color texture when the sample count
+    // changes.
+    const colorView = model.opaquePass.getColorTextureView();
+    if (model._fullScreenQuad.getTextureViews()[0] !== colorView) {
+      model._fullScreenQuad.setTextureViews([colorView]);
+    }
     model._finalBlitOutputTextureView.createFromTextureHandle(
       viewNode.getCurrentTexture(),
       { depth: 1, format: viewNode.getPresentationFormat() }
     );
 
     model._finalBlitEncoder.attachTextureViews();
+    // The first blit of a frame clears the whole canvas, outside every
+    // viewport too. Later blits draw over it.
+    model._finalBlitEncoder.getDescription().colorAttachments[0].loadOp =
+      viewNode.beginPresentationWrite();
     model._finalBlitEncoder.begin(viewNode.getCommandEncoder());
     // The blit writes the canvas, so it covers the unscaled viewport.
     const tsize = renNode.getYInvertedTiledSizeAndOrigin();
@@ -260,6 +270,7 @@ function vtkForwardPass(publicAPI, model) {
       colorAttachments: [
         {
           view: null,
+          clearValue: [0, 0, 0, 0],
           loadOp: 'load',
           storeOp: 'store',
         },
