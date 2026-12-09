@@ -171,6 +171,14 @@ function vtkWebGPURenderWindow(publicAPI, model) {
 
   publicAPI.getCurrentTexture = () => model.context.getCurrentTexture();
 
+  // The canvas texture of a frame starts with whatever an earlier render of
+  // the same task left in it, so the first pass that writes it clears it.
+  publicAPI.beginPresentationWrite = () => {
+    const loadOp = model._presentationWritten ? 'load' : 'clear';
+    model._presentationWritten = true;
+    return loadOp;
+  };
+
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -188,6 +196,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         publicAPI.recreateSwapChain();
       }
       model.commandEncoder = model.device.createCommandEncoder();
+      model._presentationWritten = false;
       model.frameTimer.attachCommandEncoder(model.commandEncoder);
     }
   };

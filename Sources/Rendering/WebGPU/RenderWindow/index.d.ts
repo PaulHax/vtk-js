@@ -100,9 +100,19 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   recreateSwapChain(): void;
 
   /**
-   * Get the texture the canvas context is presenting this frame.
+   * Get the texture the canvas context is presenting this frame. Every
+   * render of the same task gets the same texture.
    */
   getCurrentTexture(): GPUTexture;
+
+  /**
+   * Get the load operation of a render pass that writes the canvas texture:
+   * `'clear'` for the first such pass of a frame, `'load'` for later ones.
+   * The pass clears to transparent black, `[0, 0, 0, 0]`, so each frame
+   * starts from a cleared canvas, outside every renderer viewport too, even
+   * when an earlier render in the same task drew to the same texture.
+   */
+  beginPresentationWrite(): 'clear' | 'load';
 
   /**
    * Builds myself: adopt the renderers of the renderable as children and, on

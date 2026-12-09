@@ -226,6 +226,10 @@ function vtkForwardPass(publicAPI, model) {
     );
 
     model._finalBlitEncoder.attachTextureViews();
+    // The first blit of a frame clears the whole canvas, outside every
+    // viewport too. Later blits draw over it.
+    model._finalBlitEncoder.getDescription().colorAttachments[0].loadOp =
+      viewNode.beginPresentationWrite();
     model._finalBlitEncoder.begin(viewNode.getCommandEncoder());
     // The blit writes the canvas, so it covers the unscaled viewport.
     const tsize = renNode.getYInvertedTiledSizeAndOrigin();
@@ -257,6 +261,7 @@ function vtkForwardPass(publicAPI, model) {
       colorAttachments: [
         {
           view: null,
+          clearValue: [0, 0, 0, 0],
           loadOp: 'load',
           storeOp: 'store',
         },

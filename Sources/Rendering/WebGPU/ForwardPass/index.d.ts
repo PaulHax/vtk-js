@@ -84,7 +84,12 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
   getReducedImageSize(): [number, number];
 
   /**
-   * Blit the opaque pass color texture into the current swap chain texture.
+   * Blit the opaque pass color texture into the current swap chain texture,
+   * inside the renderer viewport. The first blit of a frame clears the whole
+   * texture to transparent black first (`beginPresentationWrite` of the
+   * render window), so the area outside every renderer viewport is
+   * transparent. To give it a color, add a renderer on layer 0 that covers
+   * the window, drawn first, with that background, as in VTK.
    *
    * @param {vtkWebGPURenderWindow} viewNode The render window view node.
    * @param {vtkWebGPURenderer} renNode The renderer view node, used for its
