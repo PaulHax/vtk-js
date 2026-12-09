@@ -80,6 +80,30 @@
     {
       "ref": "webgpu-splat-page-opacity",
       "revision": "2ab9cbdfafd8f5980ff212eadbd73fbc1891b7f9"
+    },
+    {
+      "ref": "webgpu-point-page-alpha",
+      "revision": "1a2020731261f74e6a83b7d14f1ecccb4a9c82e5"
+    },
+    {
+      "ref": "webgpu-forward-pass-hooks",
+      "revision": "b262f1a597d72c6311027c3e0e66b2dac19b6e47"
+    },
+    {
+      "ref": "webgpu-async-pipelines",
+      "revision": "db08ece17751b509db98bc55ef466c5ae75fd069"
+    },
+    {
+      "ref": "webgpu-render-scale",
+      "revision": "1ae7b4dabc9e632759f2e3c2715de2ceeaf13971"
+    },
+    {
+      "ref": "webgpu-presented-image",
+      "revision": "f70c059d36b72122338edc37e191c61e85d5dfb8"
+    },
+    {
+      "ref": "webgpu-gaussian-docs",
+      "revision": "14145f11be1a5694f3425e8cfa429a83a21cf87d"
     }
   ],
   "retainedTopics": [
