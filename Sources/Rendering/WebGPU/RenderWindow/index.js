@@ -11,7 +11,6 @@ import vtkWebGPUViewNodeFactory, {
 } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkRenderWindowViewNode from 'vtk.js/Sources/Rendering/SceneGraph/RenderWindowViewNode';
-import HalfFloat from 'vtk.js/Sources/Common/Core/HalfFloat';
 
 const { vtkErrorMacro, vtkWarningMacro } = macro;
 
@@ -27,6 +26,28 @@ function getSharedDevice(deviceHandle) {
     sharedDevices.set(deviceHandle, device);
   }
   return device;
+}
+
+// Tightly packed RGBA with straight alpha, as ImageData holds it, from rows
+// of the canvas texture. The canvas holds premultiplied color in RGBA or BGRA
+// order.
+function straightRGBA(bytes, bytesPerRow, width, height, bgra) {
+  const red = bgra ? 2 : 0;
+  const blue = bgra ? 0 : 2;
+  const pixels = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const source = y * bytesPerRow + x * 4;
+      const target = (y * width + x) * 4;
+      const alpha = bytes[source + 3];
+      const scale = alpha > 0 ? 255 / alpha : 0;
+      pixels[target] = bytes[source + red] * scale;
+      pixels[target + 1] = bytes[source + 1] * scale;
+      pixels[target + 2] = bytes[source + blue] * scale;
+      pixels[target + 3] = alpha;
+    }
+  }
+  return pixels;
 }
 
 // const IS_CHROME = navigator.userAgent.indexOf('Chrome') !== -1;
@@ -161,7 +182,11 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         device: model.device.getHandle(),
         format: model.presentationFormat,
         alphaMode: 'premultiplied',
-        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_DST,
+        // COPY_SRC lets each frame keep a copy of the presented image.
+        usage:
+          GPUTextureUsage.RENDER_ATTACHMENT |
+          GPUTextureUsage.COPY_DST |
+          GPUTextureUsage.COPY_SRC,
         width: model.size[0],
         height: model.size[1],
       });
@@ -169,7 +194,10 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
   };
 
-  publicAPI.getCurrentTexture = () => model.context.getCurrentTexture();
+  publicAPI.getCurrentTexture = () => {
+    model._presentationAcquired = true;
+    return model.context.getCurrentTexture();
+  };
 
   // The canvas texture of a frame starts with whatever an earlier render of
   // the same task left in it, so the first pass that writes it clears it.
@@ -178,6 +206,43 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     model._presentationWritten = true;
     return loadOp;
   };
+
+  // The canvas can be read only in the task that rendered it. Each frame
+  // that drew to it therefore copies it into a texture that outlives the
+  // task, which is what captures read: the composited image of every
+  // renderer, viewport and layer, at the canvas size.
+  function copyPresentedImage(commandEncoder) {
+    const source = model.context.getCurrentTexture();
+    let target = model._presentedImage;
+    if (
+      target?.width !== source.width ||
+      target?.height !== source.height ||
+      target?.format !== source.format
+    ) {
+      target?.destroy();
+      /* eslint-disable no-undef */
+      /* eslint-disable no-bitwise */
+      target = model.device.getHandle().createTexture({
+        label: 'presentedImage',
+        size: [source.width, source.height],
+        format: source.format,
+        usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
+      });
+      /* eslint-enable no-bitwise */
+      /* eslint-enable no-undef */
+      model._presentedImage = target;
+    }
+    commandEncoder.copyTextureToTexture(
+      { texture: source },
+      { texture: target },
+      [source.width, source.height]
+    );
+  }
+
+  function destroyPresentedImage() {
+    model._presentedImage?.destroy();
+    model._presentedImage = undefined;
+  }
 
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
@@ -196,6 +261,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         publicAPI.recreateSwapChain();
       }
       model.commandEncoder = model.device.createCommandEncoder();
+      model._presentationAcquired = false;
       model._presentationWritten = false;
       model.frameTimer.attachCommandEncoder(model.commandEncoder);
     }
@@ -362,6 +428,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       }
     }
     releaseViewNodeResources(publicAPI);
+    destroyPresentedImage();
     model.frameTimer.releaseGraphicsResources();
     model.frameTimer.setDevice(null);
     const rp = vtkRenderPass.newInstance();
@@ -398,43 +465,17 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
   };
 
-  // The canvas image, readable only in the task that rendered it.
-  function copyCanvas() {
-    const copy = document.createElement('canvas');
-    copy.width = model.canvas.width;
-    copy.height = model.canvas.height;
-    copy.getContext('2d').drawImage(model.canvas, 0, 0);
-    return copy;
-  }
-
-  // Whether the last frame rendered a reduced image, which only the canvas
-  // holds magnified to full size.
-  function isImageReduced() {
-    const pass = model.renderPasses[0];
-    const reduced = pass?.getReducedImageSize?.();
-    const full = pass?.getFullImageSize?.();
-    return !!reduced && (reduced[0] !== full[0] || reduced[1] !== full[1]);
-  }
-
-  async function getCanvasDataURL(format = model.imageFormat, canvasCopy) {
-    // Copy current canvas to not modify the original
+  async function getCanvasDataURL(format = model.imageFormat) {
+    const result = await publicAPI.getPixelsAsync();
     const temporaryCanvas = document.createElement('canvas');
     const temporaryContext = temporaryCanvas.getContext('2d');
-    temporaryCanvas.width = model.canvas.width;
-    temporaryCanvas.height = model.canvas.height;
-
-    if (canvasCopy) {
-      temporaryContext.drawImage(canvasCopy, 0, 0);
-    } else {
-      const result = await publicAPI.getPixelsAsync();
-      const imageData = new ImageData(
-        result.colorValues,
-        result.width,
-        result.height
-      );
-      // temporaryCanvas.putImageData(imageData, 0, 0);
-      temporaryContext.putImageData(imageData, 0, 0);
-    }
+    temporaryCanvas.width = result.width;
+    temporaryCanvas.height = result.height;
+    temporaryContext.putImageData(
+      new ImageData(result.colorValues, result.width, result.height),
+      0,
+      0
+    );
 
     // Get current client rect to place canvas
     const mainBoundingClientRect = model.canvas.getBoundingClientRect();
@@ -597,15 +638,15 @@ function vtkWebGPURenderWindow(publicAPI, model) {
           model.renderPasses[index].traverse(publicAPI, null);
         }
       }
+      if (model.commandEncoder && model._presentationAcquired) {
+        copyPresentedImage(model.commandEncoder);
+      }
       model.frameTimer.endFrame(model.commandEncoder);
       if (model.commandEncoder) {
         model.device.submitCommandEncoder(model.commandEncoder);
         model.commandEncoder = null;
         if (model.notifyStartCaptureImage) {
-          const canvasCopy = isImageReduced() ? copyCanvas() : undefined;
-          model.device.onSubmittedWorkDone().then(() => {
-            getCanvasDataURL(model.imageFormat, canvasCopy);
-          });
+          getCanvasDataURL(model.imageFormat);
         }
       }
     }
@@ -654,91 +695,47 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   };
 
   publicAPI.getPixelsAsync = async () => {
-    if (model.renderPasses[0]?.getImageReductionFactor?.() > 1) {
-      // The full size image of a reduced frame is only on the canvas, which
-      // can be read in the task that renders it, so render it again here.
-      publicAPI.traverseAllPasses();
-      if (isImageReduced()) {
-        const copy = copyCanvas();
-        const { data } = copy
-          .getContext('2d')
-          .getImageData(0, 0, copy.width, copy.height);
-        return { width: copy.width, height: copy.height, colorValues: data };
-      }
+    const texture = model._presentedImage;
+    if (!texture) {
+      // Nothing was presented yet: the canvas is transparent.
+      const [width, height] = model.size;
+      return {
+        width,
+        height,
+        colorValues: new Uint8ClampedArray(width * height * 4),
+      };
     }
-    const device = model.device;
-    const opaquePass = model.renderPasses[0].getOpaquePass();
-    // When MSAA is active, use the resolved (1-sample) texture for readback
-    const texture = opaquePass.getResolveColorTexture()
-      ? opaquePass.getResolveColorTexture()
-      : opaquePass.getColorTexture();
-
-    // as this is async we really don't want to store things in
-    // the class as multiple calls may start before resolving
-    // so anything specific to this request gets put into the
-    // result object (by value in most cases)
-    const result = {
-      width: texture.getWidth(),
-      height: texture.getHeight(),
-    };
-
-    // must be a multiple of 256 bytes, so 32 texels with rgba16
-    result.colorBufferWidth = 32 * Math.floor((result.width + 31) / 32);
-    result.colorBufferSizeInBytes = result.colorBufferWidth * result.height * 8;
-    const colorBuffer = vtkWebGPUBuffer.newInstance();
-    colorBuffer.setDevice(device);
+    const { width, height } = texture;
+    // Rows of a buffer copy are a multiple of 256 bytes.
+    const bytesPerRow = 256 * Math.ceil((4 * width) / 256);
+    const buffer = vtkWebGPUBuffer.newInstance({ label: 'presentedPixels' });
+    buffer.setDevice(model.device);
     /* eslint-disable no-bitwise */
     /* eslint-disable no-undef */
-    colorBuffer.create(
-      result.colorBufferSizeInBytes,
+    buffer.create(
+      bytesPerRow * height,
       GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
     );
     /* eslint-enable no-bitwise */
-    /* eslint-enable no-undef */
-
-    const cmdEnc = model.device.createCommandEncoder();
-    cmdEnc.copyTextureToBuffer(
-      {
-        texture: texture.getHandle(),
-      },
-      {
-        buffer: colorBuffer.getHandle(),
-        bytesPerRow: 8 * result.colorBufferWidth,
-        rowsPerImage: result.height,
-      },
-      {
-        width: result.width,
-        height: result.height,
-        depthOrArrayLayers: 1,
-      }
+    const commandEncoder = model.device.createCommandEncoder();
+    commandEncoder.copyTextureToBuffer(
+      { texture },
+      { buffer: buffer.getHandle(), bytesPerRow, rowsPerImage: height },
+      [width, height]
     );
-    device.submitCommandEncoder(cmdEnc);
-
-    /* eslint-disable no-undef */
-    const cLoad = colorBuffer.mapAsync(GPUMapMode.READ);
-    await cLoad;
+    model.device.submitCommandEncoder(commandEncoder);
+    await buffer.mapAsync(GPUMapMode.READ);
     /* eslint-enable no-undef */
-
-    result.colorValues = new Uint16Array(colorBuffer.getMappedRange().slice());
-    colorBuffer.unmap();
-    // repack the array
-    const tmparray = new Uint8ClampedArray(result.height * result.width * 4);
-    for (let y = 0; y < result.height; y++) {
-      for (let x = 0; x < result.width; x++) {
-        const doffset = (y * result.width + x) * 4;
-        const soffset = (y * result.colorBufferWidth + x) * 4;
-        tmparray[doffset] =
-          255.0 * HalfFloat.fromHalf(result.colorValues[soffset]);
-        tmparray[doffset + 1] =
-          255.0 * HalfFloat.fromHalf(result.colorValues[soffset + 1]);
-        tmparray[doffset + 2] =
-          255.0 * HalfFloat.fromHalf(result.colorValues[soffset + 2]);
-        tmparray[doffset + 3] =
-          255.0 * HalfFloat.fromHalf(result.colorValues[soffset + 3]);
-      }
-    }
-    result.colorValues = tmparray;
-    return result;
+    const colorValues = straightRGBA(
+      new Uint8Array(buffer.getMappedRange()),
+      bytesPerRow,
+      width,
+      height,
+      texture.format.startsWith('bgra')
+    );
+    buffer.unmap();
+    buffer.getHandle().destroy();
+    return { width, height, colorValues };
   };
 
   publicAPI.createSelector = () => {
@@ -781,6 +778,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   }
 
   publicAPI.delete = macro.chain(
+    destroyPresentedImage,
     publicAPI.delete,
     publicAPI.setViewStream,
     model.frameTimer.delete,

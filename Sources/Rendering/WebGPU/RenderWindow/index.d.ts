@@ -69,21 +69,16 @@ export interface IWebGPUWindowResizeEvent {
 }
 
 /**
- * The pixels read back from the color texture of the forward pass.
+ * The image the canvas presented at the last frame.
  */
 export interface IWebGPUPixels {
   width: number;
   height: number;
 
   /**
-   * The width, in texels, of the readback buffer. Rounded up so that a row is
-   * a multiple of 256 bytes, as WebGPU requires.
-   */
-  colorBufferWidth: number;
-  colorBufferSizeInBytes: number;
-
-  /**
-   * The RGBA values of the image, tightly packed at `width` texels per row.
+   * The RGBA values of the image with straight (not premultiplied) alpha, as
+   * `ImageData` holds them, tightly packed at `width` pixels per row and with
+   * the top row first.
    */
   colorValues: Uint8ClampedArray;
 }
@@ -176,7 +171,9 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   setUseBackgroundImage(value: boolean): void;
 
   /**
-   * Capture a screenshot of the contents of this render window. The options
+   * Capture a screenshot of the contents of this render window: the image
+   * the canvas presents at the next frame (see `getPixelsAsync`), with the
+   * canvases of props that have their own container drawn over it. The options
    * object can include a `size` array (`[w, h]`) or a `scale` floating point
    * value, as well as a `resetCamera` boolean. Returns a promise that
    * resolves to the captured screenshot, or null when the render window was
@@ -214,10 +211,15 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   getPropFromID(id: number): Nullable<vtkViewNode>;
 
   /**
-   * Read the color texture of the forward pass back into a tightly packed
-   * RGBA array. When the forward pass has an image reduction factor above
-   * 1, it renders a frame and returns the canvas image instead, the reduced
-   * image magnified to the full canvas size, since only the canvas holds it.
+   * Read back the image the canvas presented at the last frame that drew to
+   * it: every renderer, viewport and layer composited, at the canvas size,
+   * whatever the image reduction factor of the forward pass. It does not
+   * render. The counterpart of `vtkRenderWindow::GetPixelData` in VTK.
+   *
+   * A canvas can be read only in the task that rendered it, so every frame
+   * that draws to the canvas also copies it into a texture of the canvas
+   * size, which this reads. Before the first such frame the image is
+   * transparent black.
    */
   getPixelsAsync(): Promise<IWebGPUPixels>;
 
