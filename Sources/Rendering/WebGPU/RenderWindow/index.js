@@ -110,7 +110,26 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     model.deviceLostSubscription = device.onDeviceLost(({ info }) => {
       handleDeviceLost(info, deviceGeneration);
     });
+    model.pipelinesReadySubscription?.unsubscribe();
+    model.pipelinesReadySubscription = device.onPipelinesReady(() => {
+      if (!model.deleted) {
+        publicAPI.invokePipelinesReady();
+      }
+    });
   }
+
+  publicAPI.setPipelineCompileMode = (mode) => {
+    if (mode !== 'sync' && mode !== 'async') {
+      vtkErrorMacro(`Unknown pipeline compile mode ${mode}.`);
+      return false;
+    }
+    if (model.pipelineCompileMode === mode) {
+      return false;
+    }
+    model.pipelineCompileMode = mode;
+    publicAPI.modified();
+    return true;
+  };
 
   // Auto update style
   const previousSize = [0, 0];
@@ -339,6 +358,8 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   publicAPI.releaseGraphicsResources = () => {
     model.deviceLostSubscription?.unsubscribe();
     model.deviceLostSubscription = null;
+    model.pipelinesReadySubscription?.unsubscribe();
+    model.pipelinesReadySubscription = null;
     if (model.renderPasses) {
       for (let i = 0; i < model.renderPasses.length; i++) {
         model.renderPasses[i]?.releaseGraphicsResources?.();
@@ -728,8 +749,14 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     model.webGPUConfiguration = null;
   }
 
+  function unwatchPipelines() {
+    model.pipelinesReadySubscription?.unsubscribe();
+    model.pipelinesReadySubscription = null;
+  }
+
   publicAPI.delete = macro.chain(
     publicAPI.delete,
+    unwatchPipelines,
     publicAPI.setViewStream,
     model.frameTimer.delete,
     deleteOwnedConfiguration
@@ -747,6 +774,8 @@ const DEFAULT_VALUES = {
   deviceGeneration: 0,
   deviceLostInfo: null,
   deviceLostSubscription: null,
+  pipelinesReadySubscription: null,
+  pipelineCompileMode: 'sync',
   context: null,
   adapter: null,
   webGPUConfiguration: null,
@@ -810,10 +839,12 @@ export function extend(publicAPI, model, initialValues = {}) {
   macro.event(publicAPI, model, 'imageReady');
   macro.event(publicAPI, model, 'initialized');
   macro.event(publicAPI, model, 'deviceLost');
+  macro.event(publicAPI, model, 'pipelinesReady');
 
   // Build VTK API
   macro.get(publicAPI, model, [
     'commandEncoder',
+    'pipelineCompileMode',
     'deviceLostInfo',
     'device',
     'webGPUConfiguration',

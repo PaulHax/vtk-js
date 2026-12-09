@@ -183,6 +183,32 @@ updatePipeline()
 
 We set the render encoder on the pipeline because the renderEncoder used may add shader code to the fragment shader to direct the computed fragment data to specific outputs/textureViews.
 
+### Pipeline compile mode
+
+A render window in `setPipelineCompileMode('async')` makes updatePipeline call
+`device.createPipelineAsync(hash, pipeline)` instead of `createPipeline` when the
+mapper draws for one of its renderers. The pipeline is cached at once, but its
+`getHandle()` stays null until `createRenderPipelineAsync` finishes, and
+`encoder.registerDrawCallback()` ignores a pipeline without a handle. A mapper
+therefore keeps calling prepareToDraw and registerDrawCallback as usual; its
+draw callback simply does not run until the pipeline is ready. When the last
+pending pipeline is ready, the render window fires `pipelinesReady` so the
+application renders again:
+
+```js
+view.setPipelineCompileMode('async');
+view.onPipelinesReady(() => renderWindow.render());
+```
+
+`prepareAndDraw()`, which passes use for their full screen quads, and selection
+renders always create their pipelines synchronously.
+
+`device.waitForPendingPipelines()` resolves once nothing is compiling. It is the
+promise form of `vtkWebGPURenderPipelineCache::WaitForPendingRenderPipelines()`
+in VTK, where mappers request pipelines with `CreateRenderPipelineAsync()` and
+then wait for them before drawing; a browser cannot block there, which is why
+vtk.js skips the draw instead.
+
 ### extraPipelineSettings
 
 `vtkWebGPUPipeline` can take `extraPipelineSettings` to override parts of the

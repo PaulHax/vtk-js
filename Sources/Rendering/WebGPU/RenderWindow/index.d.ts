@@ -38,6 +38,7 @@ export interface IWebGPURenderWindowInitialValues extends IRenderWindowViewNodeI
   presentationFormat?: Nullable<GPUTextureFormat>;
   webGPUConfiguration?: Nullable<vtkWebGPUConfiguration>;
   multiSample?: 1 | 4;
+  pipelineCompileMode?: WebGPUPipelineCompileMode;
 }
 
 export interface IWebGPUCaptureOptions {
@@ -45,6 +46,11 @@ export interface IWebGPUCaptureOptions {
   size?: Nullable<Vector2>;
   scale?: number;
 }
+
+/**
+ * How a render window compiles render pipelines it has not used before.
+ */
+export type WebGPUPipelineCompileMode = 'sync' | 'async';
 
 /**
  * The payload of the deviceLost event.
@@ -396,6 +402,57 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * @param callback
    */
   onInitialized(callback: () => any, priority?: number): vtkSubscription;
+
+  /**
+   * Get how new render pipelines are compiled: 'sync' (the default) or
+   * 'async'.
+   */
+  getPipelineCompileMode(): WebGPUPipelineCompileMode;
+
+  /**
+   * Choose how the mappers of this view compile render pipelines they have
+   * not used before.
+   *
+   * 'sync' (the default) creates a pipeline with createRenderPipeline when
+   * it is first needed, and the frame that needs it draws it, waiting for
+   * the compilation on the GPU timeline.
+   *
+   * 'async' creates it with createRenderPipelineAsync. Until the pipeline is
+   * ready, the frames leave out the draws that need it and render everything
+   * else. When the last pending pipeline is ready, the view calls its
+   * pipelinesReady callbacks, so that the application renders again:
+   *
+   * ```js
+   * view.setPipelineCompileMode('async');
+   * view.onPipelinesReady(() => renderWindow.render());
+   * ```
+   *
+   * This covers every mapper built on vtkWebGPUSimpleMapper that draws for
+   * a renderer, which includes the polydata (cell array), point Gaussian,
+   * point sprite and image mappers. Passes that draw full screen quads, and
+   * selection renders, always compile synchronously. Pipelines are cached
+   * by the device, so render windows sharing a configuration share them.
+   * A pipeline that is compiling keeps compiling after a switch back to
+   * 'sync'.
+   * @param {WebGPUPipelineCompileMode} mode
+   * @returns true if the value changed
+   */
+  setPipelineCompileMode(mode: WebGPUPipelineCompileMode): boolean;
+
+  /**
+   * Register a callback called when the pipelines compiling in the
+   * background for this view's device have all finished, successfully or
+   * not. A render after it draws everything whose pipeline compiled. A
+   * failed compilation is reported with vtkErrorMacro and is not retried.
+   * @param callback
+   * @param priority
+   */
+  onPipelinesReady(callback: () => any, priority?: number): vtkSubscription;
+
+  /**
+   * Call the pipelinesReady callbacks.
+   */
+  invokePipelinesReady(): void;
 
   /**
    * Call any registered callbacks with the reason the device was lost.
