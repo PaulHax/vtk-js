@@ -8,7 +8,17 @@ import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkWebGPUSampler from 'vtk.js/Sources/Rendering/WebGPU/Sampler';
 import vtkWebGPUTextureView from 'vtk.js/Sources/Rendering/WebGPU/TextureView';
 
+const { vtkErrorMacro } = macro;
+
+const MAX_IMAGE_REDUCTION_FACTOR = 4;
+
+// Quotients this close below a whole number are that number, so that a
+// factor such as 4 / 3 reduces 200 pixels to 150 and not 151.
+const REDUCED_SIZE_TOLERANCE = 1e-6;
+
 const finalBlitFragTemplate = `
+//VTK::Renderer::Dec
+
 //VTK::Mapper::Dec
 
 //VTK::TCoord::Dec
@@ -25,18 +35,41 @@ fn main(
 {
   var output: fragmentOutput;
 
-  var texCoord: vec2<i32> =
-    vec2<i32>(i32(input.fragPos.x), i32(input.fragPos.y));
-  var computedColor: vec4<f32> = clamp(
-    textureLoad(opaquePassColorTexture, texCoord, 0),
-    vec4<f32>(0.0),
-    vec4<f32>(1.0)
-  );
+  let renderScale = rendererUBO.renderScale;
+  var color: vec4<f32>;
+  if (all(renderScale == vec2<f32>(1.0))) {
+    var texCoord: vec2<i32> =
+      vec2<i32>(i32(input.fragPos.x), i32(input.fragPos.y));
+    color = textureLoad(opaquePassColorTexture, texCoord, 0);
+  } else {
+    // The renderer drew the reduced image into the top left part of the
+    // texture, renderScale texels per canvas pixel. Magnify it linearly,
+    // keeping the filter footprint on texel centers inside the renderer's
+    // rectangle so that it never reads texels the frame did not draw.
+    let lower = rendererUBO.viewportOrigin * renderScale + vec2<f32>(0.5);
+    let upper = (rendererUBO.viewportOrigin + rendererUBO.viewportSize) *
+      renderScale - vec2<f32>(0.5);
+    let texel = clamp(input.fragPos.xy * renderScale, lower, max(lower, upper));
+    let size = vec2<f32>(textureDimensions(opaquePassColorTexture));
+    color = textureSampleLevel(
+      opaquePassColorTexture, finalPassSampler, texel / size, 0.0);
+  }
+  var computedColor: vec4<f32> = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
 
   //VTK::RenderEncoder::Impl
   return output;
 }
 `;
+
+// The size of the image a reduction factor renders: the canvas size divided
+// by the factor and rounded up, per axis.
+function reducedImageSizeOf(canvas, factor) {
+  const axis = (size) =>
+    factor > 1
+      ? Math.max(1, Math.ceil(size / factor - REDUCED_SIZE_TOLERANCE))
+      : size;
+  return [axis(canvas.width), axis(canvas.height)];
+}
 
 // ----------------------------------------------------------------------------
 
@@ -141,6 +174,48 @@ function vtkForwardPass(publicAPI, model) {
     }
   };
 
+  // Every pass the traversal runs renders the reduced image, through the
+  // render scale of the view node: reduced image pixels per canvas pixel.
+  // The reduction applies only when this pass writes the final image: a
+  // parent that reads the color texture itself expects it at full size.
+  const traverseLayers = publicAPI.traverse;
+  publicAPI.traverse = (viewNode, parent = null) => {
+    const captured = !!parent?.getCaptureDelegateOutput?.();
+    const canvas = viewNode.getCanvas();
+    const reducedSize = reducedImageSizeOf(
+      canvas,
+      captured ? 1 : model.imageReductionFactor
+    );
+    const scale = [
+      canvas.width > 0 ? reducedSize[0] / canvas.width : 1,
+      canvas.height > 0 ? reducedSize[1] / canvas.height : 1,
+    ];
+    viewNode.setActiveRenderScale?.(scale);
+    try {
+      traverseLayers(viewNode, parent);
+      model.fullImageSize = [canvas.width, canvas.height];
+      model.reducedImageSize = reducedSize;
+    } finally {
+      viewNode.setActiveRenderScale?.([1, 1]);
+    }
+  };
+
+  publicAPI.setImageReductionFactor = (factor) => {
+    if (!Number.isFinite(factor)) {
+      vtkErrorMacro(
+        `An image reduction factor must be a finite number, not ${factor}.`
+      );
+      return false;
+    }
+    const clamped = Math.min(MAX_IMAGE_REDUCTION_FACTOR, Math.max(1, factor));
+    if (clamped === model.imageReductionFactor) {
+      return false;
+    }
+    model.imageReductionFactor = clamped;
+    publicAPI.modified();
+    return true;
+  };
+
   publicAPI.finalPass = (viewNode, renNode) => {
     if (!model._finalBlitEncoder) {
       publicAPI.createFinalBlitEncoder(viewNode);
@@ -152,7 +227,24 @@ function vtkForwardPass(publicAPI, model) {
 
     model._finalBlitEncoder.attachTextureViews();
     model._finalBlitEncoder.begin(viewNode.getCommandEncoder());
-    renNode.scissorAndViewport(model._finalBlitEncoder);
+    // The blit writes the canvas, so it covers the unscaled viewport.
+    const tsize = renNode.getYInvertedTiledSizeAndOrigin();
+    const handle = model._finalBlitEncoder.getHandle();
+    handle.setViewport(
+      tsize.lowerLeftU,
+      tsize.lowerLeftV,
+      tsize.usize,
+      tsize.vsize,
+      0.0,
+      1.0
+    );
+    handle.setScissorRect(
+      tsize.lowerLeftU,
+      tsize.lowerLeftV,
+      tsize.usize,
+      tsize.vsize
+    );
+    model._fullScreenQuad.setWebGPURenderer(renNode);
     model._fullScreenQuad.prepareAndDraw(model._finalBlitEncoder);
     model._finalBlitEncoder.end();
   };
@@ -257,6 +349,9 @@ const DEFAULT_VALUES = {
   opaqueRenderEncoder: null,
   translucentPass: null,
   volumePass: null,
+  imageReductionFactor: 1,
+  fullImageSize: [0, 0],
+  reducedImageSize: [0, 0],
 };
 
 // ----------------------------------------------------------------------------
@@ -272,9 +367,18 @@ export function extend(publicAPI, model, initialValues = {}) {
     'translucentPass',
     'volumePass',
   ]);
+  macro.get(publicAPI, model, [
+    'imageReductionFactor',
+    'fullImageSize',
+    'reducedImageSize',
+  ]);
 
   // Object methods
   vtkForwardPass(publicAPI, model);
+
+  const { imageReductionFactor } = model;
+  model.imageReductionFactor = 1;
+  publicAPI.setImageReductionFactor(imageReductionFactor);
 }
 
 // ----------------------------------------------------------------------------

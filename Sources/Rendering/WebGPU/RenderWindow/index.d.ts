@@ -205,7 +205,9 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
 
   /**
    * Read the color texture of the forward pass back into a tightly packed
-   * RGBA array.
+   * RGBA array. When the forward pass has an image reduction factor above
+   * 1, it renders a frame and returns the canvas image instead, the reduced
+   * image magnified to the full canvas size, since only the canvas holds it.
    */
   getPixelsAsync(): Promise<IWebGPUPixels>;
 
@@ -262,6 +264,22 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * through `isSupported()` whether the device can time passes.
    */
   getFrameTimer(): vtkWebGPUFrameTimer;
+
+  /**
+   * Reduced image pixels per canvas pixel, per axis, of the passes in
+   * progress; `[1, 1]` outside a forward pass with an image reduction
+   * factor above 1. Renderers read it through
+   * `vtkWebGPURenderer.getRenderScale()`.
+   */
+  getActiveRenderScale(): Vector2;
+
+  /**
+   * Set by the forward pass around its traversal. It does not modify the
+   * render window. Reduce the image with
+   * `vtkWebGPUForwardPass.setImageReductionFactor`.
+   * @param {Vector2} scale
+   */
+  setActiveRenderScale(scale: Vector2): void;
 
   /**
    * Get the configuration that supplies the adapter and device.

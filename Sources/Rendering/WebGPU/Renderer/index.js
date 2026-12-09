@@ -11,6 +11,10 @@ import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactor
 
 const { vtkDebugMacro } = macro;
 
+// Scaled viewport edges this close to a pixel boundary are on it, so that
+// rounding in the scale never adds a row or column to the scissor.
+const SCISSOR_TOLERANCE = 1e-3;
+
 // Light type index gives either 0, 1, or 2 which indicates what type of light there is.
 // While technically, there are only spot and directional lights, within the CellArrayMapper
 // there is a third, positional light. It is technically just a variant of a spot light with
@@ -132,11 +136,14 @@ function vtkWebGPURenderer(publicAPI, model) {
     // make sure the data is up to date
     // has the camera changed?
     const utime = model.UBO.getSendTime();
+    const renderScale = publicAPI.getRenderScale();
     if (
       model._parent.getMTime() > utime ||
       publicAPI.getMTime() > utime ||
       model.camera.getMTime() > utime ||
-      model.renderable.getMTime() > utime
+      model.renderable.getMTime() > utime ||
+      renderScale[0] !== model.uboRenderScale[0] ||
+      renderScale[1] !== model.uboRenderScale[1]
     ) {
       const keyMats = model.webgpuCamera.getKeyMatrices(publicAPI);
       model.UBO.setArray('WCVCMatrix', keyMats.wcvc);
@@ -173,6 +180,8 @@ function vtkWebGPURenderer(publicAPI, model) {
         'cameraParallel',
         model.camera.getParallelProjection()
       );
+      model.UBO.setArray('renderScale', renderScale);
+      model.uboRenderScale = renderScale;
 
       const device = model._parent.getDevice();
       model.UBO.sendIfNeeded(device);
@@ -276,8 +285,28 @@ function vtkWebGPURenderer(publicAPI, model) {
     model.lightTimeString = lightTimeString;
   };
 
-  publicAPI.scissorAndViewport = (encoder) => {
+  // The fraction of the canvas, per axis, that the passes in progress render
+  // into: [1, 1] except inside a forward pass that reduces its image.
+  publicAPI.getRenderScale = () =>
+    model._parent?.getActiveRenderScale?.() ?? [1, 1];
+
+  // The viewport in render target pixels. Sizes in canvas pixels, such as
+  // the viewportSize uniform, are unchanged by the render scale.
+  publicAPI.getScaledYInvertedTiledSizeAndOrigin = () => {
     const tsize = publicAPI.getYInvertedTiledSizeAndOrigin();
+    const [scaleX, scaleY] = publicAPI.getRenderScale();
+    return {
+      usize: tsize.usize * scaleX,
+      vsize: tsize.vsize * scaleY,
+      lowerLeftU: tsize.lowerLeftU * scaleX,
+      lowerLeftV: tsize.lowerLeftV * scaleY,
+    };
+  };
+
+  publicAPI.scissorAndViewport = (encoder) => {
+    const tsize = publicAPI.getScaledYInvertedTiledSizeAndOrigin();
+    // A fractional viewport keeps neighbouring renderers abutting at any
+    // scale; the scissor covers every pixel the viewport overlaps.
     encoder
       .getHandle()
       .setViewport(
@@ -288,14 +317,19 @@ function vtkWebGPURenderer(publicAPI, model) {
         0.0,
         1.0
       );
-    // set scissor
+    const left = Math.floor(tsize.lowerLeftU + SCISSOR_TOLERANCE);
+    const top = Math.floor(tsize.lowerLeftV + SCISSOR_TOLERANCE);
+    const right = Math.ceil(tsize.lowerLeftU + tsize.usize - SCISSOR_TOLERANCE);
+    const bottom = Math.ceil(
+      tsize.lowerLeftV + tsize.vsize - SCISSOR_TOLERANCE
+    );
     encoder
       .getHandle()
       .setScissorRect(
-        tsize.lowerLeftU,
-        tsize.lowerLeftV,
-        tsize.usize,
-        tsize.vsize
+        left,
+        top,
+        Math.max(0, right - left),
+        Math.max(0, bottom - top)
       );
   };
 
@@ -494,6 +528,9 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('BackgroundDiffuseStrength', 'f32');
   model.UBO.addEntry('BackgroundSpecularStrength', 'f32');
   model.UBO.addEntry('cameraParallel', 'u32');
+  // Render target pixels per canvas pixel, see getRenderScale.
+  model.UBO.addEntry('renderScale', 'vec2<f32>');
+  model.uboRenderScale = [1, 1];
 
   // SSBO (Light data)
   model.SSBO = vtkWebGPUStorageBuffer.newInstance({

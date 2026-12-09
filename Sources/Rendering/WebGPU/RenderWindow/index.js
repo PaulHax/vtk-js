@@ -194,6 +194,14 @@ function vtkWebGPURenderWindow(publicAPI, model) {
 
   publicAPI.getFrameTimer = () => model.frameTimer;
 
+  // Not a macro setter: the forward pass sets and resets it around every
+  // traversal, and modifying the render window would invalidate every
+  // renderer's uniforms each frame.
+  publicAPI.setActiveRenderScale = (scale) => {
+    model.activeRenderScale = scale;
+  };
+  publicAPI.getActiveRenderScale = () => model.activeRenderScale;
+
   // publicAPI.traverseRenderers = (renPass) => {
   //   // iterate over renderers
   //   const numlayers = publicAPI.getRenderable().getNumberOfLayers();
@@ -381,21 +389,43 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
   };
 
-  async function getCanvasDataURL(format = model.imageFormat) {
+  // The canvas image, readable only in the task that rendered it.
+  function copyCanvas() {
+    const copy = document.createElement('canvas');
+    copy.width = model.canvas.width;
+    copy.height = model.canvas.height;
+    copy.getContext('2d').drawImage(model.canvas, 0, 0);
+    return copy;
+  }
+
+  // Whether the last frame rendered a reduced image, which only the canvas
+  // holds magnified to full size.
+  function isImageReduced() {
+    const pass = model.renderPasses[0];
+    const reduced = pass?.getReducedImageSize?.();
+    const full = pass?.getFullImageSize?.();
+    return !!reduced && (reduced[0] !== full[0] || reduced[1] !== full[1]);
+  }
+
+  async function getCanvasDataURL(format = model.imageFormat, canvasCopy) {
     // Copy current canvas to not modify the original
     const temporaryCanvas = document.createElement('canvas');
     const temporaryContext = temporaryCanvas.getContext('2d');
     temporaryCanvas.width = model.canvas.width;
     temporaryCanvas.height = model.canvas.height;
 
-    const result = await publicAPI.getPixelsAsync();
-    const imageData = new ImageData(
-      result.colorValues,
-      result.width,
-      result.height
-    );
-    // temporaryCanvas.putImageData(imageData, 0, 0);
-    temporaryContext.putImageData(imageData, 0, 0);
+    if (canvasCopy) {
+      temporaryContext.drawImage(canvasCopy, 0, 0);
+    } else {
+      const result = await publicAPI.getPixelsAsync();
+      const imageData = new ImageData(
+        result.colorValues,
+        result.width,
+        result.height
+      );
+      // temporaryCanvas.putImageData(imageData, 0, 0);
+      temporaryContext.putImageData(imageData, 0, 0);
+    }
 
     // Get current client rect to place canvas
     const mainBoundingClientRect = model.canvas.getBoundingClientRect();
@@ -563,8 +593,9 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         model.device.submitCommandEncoder(model.commandEncoder);
         model.commandEncoder = null;
         if (model.notifyStartCaptureImage) {
+          const canvasCopy = isImageReduced() ? copyCanvas() : undefined;
           model.device.onSubmittedWorkDone().then(() => {
-            getCanvasDataURL();
+            getCanvasDataURL(model.imageFormat, canvasCopy);
           });
         }
       }
@@ -614,6 +645,18 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   };
 
   publicAPI.getPixelsAsync = async () => {
+    if (model.renderPasses[0]?.getImageReductionFactor?.() > 1) {
+      // The full size image of a reduced frame is only on the canvas, which
+      // can be read in the task that renders it, so render it again here.
+      publicAPI.traverseAllPasses();
+      if (isImageReduced()) {
+        const copy = copyCanvas();
+        const { data } = copy
+          .getContext('2d')
+          .getImageData(0, 0, copy.width, copy.height);
+        return { width: copy.width, height: copy.height, colorValues: data };
+      }
+    }
     const device = model.device;
     const opaquePass = model.renderPasses[0].getOpaquePass();
     // When MSAA is active, use the resolved (1-sample) texture for readback
@@ -765,6 +808,7 @@ const DEFAULT_VALUES = {
   xrSupported: false,
   presentationFormat: null,
   multiSample: 1,
+  activeRenderScale: [1, 1],
 };
 
 // ----------------------------------------------------------------------------
