@@ -40,8 +40,9 @@ byte. Tuple `t` of page `p` lives at slot `p * pageTupleCount + t`, byte
 offset `slot * 16`. `writeTuples` takes a `Uint32Array` or `Float32Array` of
 whole tuples inside one allocated page and returns the bytes it queued, which
 is the only tuple upload the storage performs. `packPointTuples` packs flat
-positions and byte colours, RGB or RGBA, into that layout. The sprite mapper
-draws page points opaque and ignores the alpha byte.
+positions and byte colours, RGB or RGBA, into that layout; RGB colours get
+an alpha of 255. The sprite mapper draws page points opaque and ignores the
+alpha byte unless its prepared pages set `alphaMode: 'blend'`.
 
 ## Ownership and release
 

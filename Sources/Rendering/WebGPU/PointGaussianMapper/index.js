@@ -201,6 +201,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let opaqueSprites = false;
   // One point primitive per sprite instead of an instanced quad.
   let pointPrimitive = false;
+  // Point pages whose alpha byte is blended (alphaMode 'blend').
+  let pageAlpha = false;
   // Prepared pages bind caller-owned tuple storage; the mapper never writes
   // or destroys it.
   let pageStorage = null;
@@ -869,10 +871,17 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     }
     // Range opacities are replaced, never edited.
     const { rangeOpacities = null } = prepared;
-    const nextOpacitiesKey = [ranges, rangeOpacities, storage.getPageCount()];
+    const nextOpacitiesKey = [
+      ranges,
+      rangeOpacities,
+      storage.getPageCount(),
+      pageAlpha,
+    ];
     if (!sameKey(nextOpacitiesKey, pageOpacitiesKey)) {
-      if (rangeOpacities && compactSprites) {
-        throw new Error('Range opacities require Gaussian page storage.');
+      if (rangeOpacities && compactSprites && !pageAlpha) {
+        throw new Error(
+          "Range opacities require Gaussian page storage or point pages with alphaMode 'blend'."
+        );
       }
       pageOpacities = rangeOpacities
         ? pageOpacitiesFromRanges(storage, ranges, rangeOpacities)
@@ -921,9 +930,11 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       'UseColor',
       Number(pageStorage ? 1 : placement.hasColors)
     );
+    // Point page tuples carry no opacity, so blended pages take the alpha of
+    // their colour and opaque pages an opacity of one.
     model.UBO.setValue(
       'UseOpacity',
-      Number(pageStorage ? 1 : placement.hasOpacity)
+      Number(pageStorage ? !pageAlpha : placement.hasOpacity)
     );
     model.UBO.setValue('UseOrder', Number(useOrder));
     model.UBO.setValue('PageTuples', pageStorage?.getPageTupleCount() ?? 0);
@@ -991,7 +1002,17 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           'Point page storage requires a vtkPointSpriteMapper with scaleFactor 0 and ranges.'
         );
       }
+      const { alphaMode } = prepared;
+      if (
+        alphaMode !== undefined &&
+        (!pointPages || (alphaMode !== 'opaque' && alphaMode !== 'blend'))
+      ) {
+        throw new Error(
+          "alphaMode requires point page storage and is 'opaque' or 'blend'."
+        );
+      }
       compactSprites = pointPages;
+      pageAlpha = alphaMode === 'blend';
       compactInput = false;
       updatePages(prepared, model.WebGPUActor.getRenderable());
       return true;
@@ -1032,12 +1053,12 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
     additive = opaque && mapper.getEmissive();
     const property = model.WebGPUActor.getRenderable().getProperty();
-    // Point pages draw their colours opaque.
+    // Point pages draw their colours opaque unless their alpha is blended.
     opaqueSprites =
       opaque &&
       !additive &&
       compactSprites &&
-      (pageStorage !== null || placement.opaqueColors) &&
+      (pageStorage !== null ? !pageAlpha : placement.opaqueColors) &&
       property.getOpacity() >= 1;
     pointPrimitive = opaqueSprites && publicAPI.canUsePointPrimitives();
     model.topology = pointPrimitive ? 'point-list' : 'triangle-strip';
