@@ -71,6 +71,17 @@ export interface vtkWebGPUPipeline extends vtkObject {
   initialize(device: vtkWebGPUDevice, hash: string): void;
 
   /**
+   * Like initialize(), but compile the GPU render pipeline in the background
+   * with createRenderPipelineAsync. getHandle() returns null until the
+   * returned promise resolves. The promise rejects with the GPUPipelineError
+   * of a failed compilation. A handle that initialize() creates in the
+   * meantime is kept.
+   * @param {vtkWebGPUDevice} device
+   * @param {String} hash the label given to the pipeline
+   */
+  initializeAsync(device: vtkWebGPUDevice, hash: string): Promise<void>;
+
+  /**
    * Get the shader description of a stage, or null when this pipeline has
    * none for it.
    * @param {WebGPUShaderType} stype
@@ -110,7 +121,8 @@ export interface vtkWebGPUPipeline extends vtkObject {
   ): void;
 
   /**
-   * Get the underlying GPU render pipeline.
+   * Get the underlying GPU render pipeline, or null while it is compiling
+   * in the background or after its background compilation failed.
    */
   getHandle(): Nullable<GPURenderPipeline>;
 
