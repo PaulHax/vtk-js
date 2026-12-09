@@ -92,6 +92,9 @@ function vtkForwardPass(publicAPI, model) {
           const usesColorAttachment =
             !!model.translucentPass?.setColorAttachmentTextureView;
           model.opaquePass.setPreserveMultisampledColor?.(usesColorAttachment);
+          publicAPI
+            .getPreOpaquePasses(ren)
+            .forEach((pass) => pass.traverse(renNode, viewNode));
           // always do opaque pass to get a valid color and zbuffer, even if empty
           model.opaquePass.traverse(renNode, viewNode);
 
@@ -227,7 +230,36 @@ function vtkForwardPass(publicAPI, model) {
     model.volumes.push(volume);
   };
 
+  // Keyed by the vtkRenderer, so that the passes follow the renderer across
+  // view nodes and devices. The caller owns the passes.
+  model._preOpaquePasses = new Map();
+
+  publicAPI.getPreOpaquePasses = (renderer) =>
+    model._preOpaquePasses.get(renderer) ?? [];
+
+  publicAPI.setPreOpaquePasses = (renderer, passes = []) => {
+    const current = publicAPI.getPreOpaquePasses(renderer);
+    if (
+      current.length === passes.length &&
+      current.every((pass, index) => pass === passes[index])
+    ) {
+      return false;
+    }
+    if (passes.length) {
+      model._preOpaquePasses.set(renderer, [...passes]);
+    } else {
+      model._preOpaquePasses.delete(renderer);
+    }
+    publicAPI.modified();
+    return true;
+  };
+
   publicAPI.releaseGraphicsResources = () => {
+    model._preOpaquePasses?.forEach((passes) =>
+      passes
+        .filter((pass) => !pass.isDeleted?.())
+        .forEach((pass) => pass.releaseGraphicsResources?.())
+    );
     model.opaquePass?.releaseGraphicsResources?.();
     model.translucentPass?.releaseGraphicsResources?.();
     model.volumePass?.releaseGraphicsResources?.();
