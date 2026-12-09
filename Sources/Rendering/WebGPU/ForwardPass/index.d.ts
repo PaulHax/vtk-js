@@ -3,6 +3,7 @@ import {
   IRenderPassInitialValues,
   vtkRenderPass,
 } from '../../SceneGraph/RenderPass';
+import vtkRenderer from '../../Core/Renderer';
 import vtkWebGPURenderEncoder from '../RenderEncoder';
 import vtkWebGPURenderer from '../Renderer';
 import vtkWebGPURenderWindow from '../RenderWindow';
@@ -15,6 +16,30 @@ import { vtkWebGPUVolumePass } from '../VolumePass';
 type WebGPUTranslucentPass =
   | vtkWebGPUOrderIndependentTranslucentPass
   | vtkWebGPUSourceOverTranslucentPass;
+
+/**
+ * A pass the forward pass runs for one renderer before its opaque pass. Any
+ * vtkRenderPass, or a plain object, with this shape fits.
+ */
+export type WebGPUPreOpaquePass = {
+  /**
+   * Encode work for the renderer into the frame's command encoder.
+   *
+   * @param {vtkWebGPURenderer} renNode The renderer view node.
+   * @param {vtkWebGPURenderWindow} viewNode The render window view node.
+   */
+  traverse(renNode: vtkWebGPURenderer, viewNode: vtkWebGPURenderWindow): void;
+
+  /**
+   * Called from the forward pass's releaseGraphicsResources.
+   */
+  releaseGraphicsResources?(): void;
+
+  /**
+   * A pass that reports itself deleted is not released.
+   */
+  isDeleted?(): boolean;
+};
 
 export interface IWebGPUForwardPassInitialValues extends IRenderPassInitialValues {
   opaqueActorCount?: number;
@@ -73,9 +98,35 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
   addVolume(volume: vtkWebGPUVolume): void;
 
   /**
-   * Release the delegate passes and everything the final blit owns.
+   * Release the delegate passes, the pre-opaque passes and everything the
+   * final blit owns. The pre-opaque passes stay set.
    */
   releaseGraphicsResources(): void;
+
+  /**
+   * Get the passes run before the opaque pass of the given renderer. Returns
+   * an empty array when none are set.
+   *
+   * @param {vtkRenderer} renderer The renderer.
+   */
+  getPreOpaquePasses(renderer: vtkRenderer): WebGPUPreOpaquePass[];
+
+  /**
+   * Set the passes run, in order, before the opaque pass of the given
+   * renderer, in every frame and every layer the renderer is drawn. Each
+   * pass's `traverse(renNode, viewNode)` is called after the renderer's
+   * camera pass and before its opaque pass, with the frame's command encoder
+   * and current canvas texture available from the view node. The passes of
+   * other renderers are not called. An empty array removes the passes. The
+   * forward pass does not delete the passes.
+   *
+   * @param {vtkRenderer} renderer The renderer.
+   * @param {WebGPUPreOpaquePass[]} [passes] The passes, default none.
+   */
+  setPreOpaquePasses(
+    renderer: vtkRenderer,
+    passes?: WebGPUPreOpaquePass[]
+  ): boolean;
 
   /**
    * Get the opaque pass, or `undefined` before the first traversal.

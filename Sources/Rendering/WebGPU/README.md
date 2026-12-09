@@ -63,6 +63,22 @@ Waiting on fixes/dev in WebGPU spec
 
 If you want to extend WebGPU most of the work is done in the mapper classes. The simplest mapper is WebGPUMapperHelper which is the base for all mappers (either directly as a superclass or as a member variable) so probably that is where you should start. It has some subclasses that extend it or use it such as Sphere/Stick/Glyph3d mapper. There is also an example of user code creating a new mapper in the CustomWebGPUCone example. If you are interested in render passes then ForwardPass is the main entry point and makes use of other passes by default.
 
+To encode your own work for one renderer before its opaque pass, for example a texture that a mapper samples in the opaque pass of the same frame, set passes on the ForwardPass for that renderer. Each pass is an object with `traverse(renNode, viewNode)` and, optionally, `releaseGraphicsResources()`. It runs after the renderer's camera pass, in every frame the renderer is drawn, and gets the device, command encoder, canvas and current canvas texture from the render window view node, and the renderer viewport from `renNode.getYInvertedTiledSizeAndOrigin()`. The ForwardPass releases the passes with its own graphics resources and never deletes them.
+
+```js
+const forwardPass = vtkWebGPUForwardPass.newInstance();
+forwardPass.setPreOpaquePasses(renderer, [
+  {
+    traverse(renNode, viewNode) {
+      const pass = viewNode.getCommandEncoder().beginRenderPass({ ... });
+      // ...
+      pass.end();
+    },
+  },
+]);
+view.setRenderPasses([forwardPass]);
+```
+
 Here are some quick notes on the WebGPU classes and how they work together. Classes that typically have one instance are described as such even though you can have multiple instances of them.
 
 - Device - one instance, represents a GPU, holds objects that can be shared including the buffer manager, texture manager, shader cache, and pipelines

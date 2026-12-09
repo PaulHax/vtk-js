@@ -1,0 +1,275 @@
+import { expect, it } from 'vitest';
+
+import macro from 'vtk.js/Sources/macros';
+import 'vtk.js/Sources/Rendering/Profiles/Geometry';
+import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
+import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
+import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
+import vtkWebGPUFullScreenQuad from 'vtk.js/Sources/Rendering/WebGPU/FullScreenQuad';
+import vtkWebGPUTextureView from 'vtk.js/Sources/Rendering/WebGPU/TextureView';
+import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
+import {
+  capture,
+  createWebGPUView,
+  rgbaAt,
+} from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+
+const VIEW_SIZE = 32;
+
+// A mapper whose actor copies, pixel for pixel, the texture its `source`
+// returns into its renderer's viewport in the opaque pass. Its quad lies in
+// front of the background, so the renderer's clear does not cover it.
+const newTextureCopyMapper = macro.newInstance((publicAPI, model, init) => {
+  Object.assign(model, { source: undefined }, init);
+  vtkMapper.extend(publicAPI, model, init);
+  macro.setGet(publicAPI, model, ['source']);
+  model.classHierarchy.push('vtkTextureCopyMapper');
+}, 'vtkTextureCopyMapper');
+
+const copyFragment = `
+//VTK::Mapper::Dec
+
+//VTK::TCoord::Dec
+
+//VTK::RenderEncoder::Dec
+
+//VTK::IOStructs::Dec
+
+@fragment
+fn main(
+//VTK::IOStructs::Input
+)
+//VTK::IOStructs::Output
+{
+  var output: fragmentOutput;
+  var computedColor: vec4<f32> =
+    textureLoad(copySource, vec2<i32>(input.fragPos.xy), 0);
+  //VTK::RenderEncoder::Impl
+  return output;
+}
+`;
+
+const newWebGPUTextureCopyMapper = macro.newInstance(
+  (publicAPI, model, init) => {
+    vtkViewNode.extend(publicAPI, model, init);
+    model.classHierarchy.push('vtkWebGPUTextureCopyMapper');
+
+    publicAPI.opaquePass = (prepass) => {
+      const texture = model.renderable.getSource()();
+      if (!prepass || !texture) {
+        return;
+      }
+      const renNode = publicAPI.getFirstAncestorOfType('vtkWebGPURenderer');
+      const device = renNode.getParent().getDevice();
+      if (model.device !== device) {
+        model.device = device;
+        model.texture = undefined;
+        model.quad = vtkWebGPUFullScreenQuad.newInstance();
+        model.quad.setDevice(device);
+        model.quad.setPipelineHash('textureCopy');
+        model.quad.setFragmentShaderTemplate(copyFragment);
+        const replacements = model.quad.getShaderReplacements();
+        replacements.set('replaceShaderPosition', (hash, pipeline) => {
+          const vDesc = pipeline.getShaderDescription('vertex');
+          vDesc.addBuiltinOutput('vec4<f32>', '@builtin(position) Position');
+          vDesc.setCode(
+            vDesc
+              .getCode()
+              .replace(
+                '//VTK::Position::Impl',
+                'output.Position = vec4<f32>(vertexBC.xy, 0.5, 1.0);'
+              )
+          );
+        });
+        replacements.set('replaceShaderTCoord', (hash, pipeline) => {
+          pipeline
+            .getShaderDescription('fragment')
+            .addBuiltinInput('vec4<f32>', '@builtin(position) fragPos');
+        });
+        model.view = vtkWebGPUTextureView.newInstance({ label: 'copySource' });
+      }
+      if (model.texture !== texture) {
+        model.texture = texture;
+        model.view.createFromTextureHandle(texture, { format: texture.format });
+        model.quad.setTextureViews([model.view]);
+      }
+      const encoder = renNode.getRenderEncoder();
+      renNode.scissorAndViewport(encoder);
+      model.quad.prepareAndDraw(encoder);
+    };
+  },
+  'vtkWebGPUTextureCopyMapper'
+);
+registerOverride('vtkTextureCopyMapper', newWebGPUTextureCopyMapper);
+
+// A pre-opaque pass that clears a texture of its own, the size of the canvas,
+// to the color `color()` returns when the pass runs.
+function createClearPass(color) {
+  const pass = {
+    texture: undefined,
+    calls: [],
+    releases: 0,
+    traverse(renNode, viewNode) {
+      pass.calls.push(renNode.getRenderable());
+      const device = viewNode.getDevice().getHandle();
+      const { width, height } = viewNode.getCanvas();
+      if (
+        pass.texture?.width !== width ||
+        pass.texture?.height !== height ||
+        pass.device !== device
+      ) {
+        pass.texture?.destroy();
+        pass.device = device;
+        pass.texture = device.createTexture({
+          label: 'preOpaqueTarget',
+          size: { width, height },
+          format: 'rgba8unorm',
+          // eslint-disable-next-line no-bitwise, no-undef
+          usage:
+            GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+        });
+      }
+      viewNode
+        .getCommandEncoder()
+        .beginRenderPass({
+          colorAttachments: [
+            {
+              view: pass.texture.createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: color(),
+            },
+          ],
+        })
+        .end();
+    },
+    releaseGraphicsResources() {
+      pass.releases++;
+      pass.texture?.destroy();
+      pass.texture = undefined;
+    },
+  };
+  return pass;
+}
+
+function addTextureCopyActor(gc, renderer, source) {
+  const plane = gc.registerResource(vtkPlaneSource.newInstance());
+  const mapper = gc.registerResource(newTextureCopyMapper({ source }));
+  mapper.setInputConnection(plane.getOutputPort());
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  renderer.addActor(actor);
+}
+
+async function createView(gc, renderWindow) {
+  const view = await createWebGPUView(gc, renderWindow, VIEW_SIZE);
+  const forwardPass = gc.registerResource(vtkWebGPUForwardPass.newInstance());
+  view.setRenderPasses([forwardPass]);
+  return { view, forwardPass };
+}
+
+function expectRGB(actual, expected) {
+  const close = expected.every(
+    (channel, i) => Math.abs(actual[i] - channel) <= 1
+  );
+  expect(close, `${actual} is not ${expected}`).toBe(true);
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'runs a pre-opaque pass before the opaque actors of the same frame',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+      const renderer = gc.registerResource(
+        vtkRenderer.newInstance({ background: [0, 0, 1] })
+      );
+      renderWindow.addRenderer(renderer);
+      const { view, forwardPass } = await createView(gc, renderWindow);
+      const device = view.getDevice().getHandle();
+
+      let color = [1, 0, 0, 1];
+      const pass = createClearPass(() => color);
+      addTextureCopyActor(gc, renderer, () => pass.texture);
+      expect(forwardPass.setPreOpaquePasses(renderer, [pass])).toBe(true);
+      expect(forwardPass.setPreOpaquePasses(renderer, [pass])).toBe(false);
+      expect(forwardPass.getPreOpaquePasses(renderer)).toEqual([pass]);
+
+      const pixel = async () => {
+        device.pushErrorScope('validation');
+        const image = await capture({ view, renderWindow });
+        expect(await device.popErrorScope()).toBeNull();
+        return rgbaAt(image, VIEW_SIZE / 2, VIEW_SIZE / 2).slice(0, 3);
+      };
+
+      // Each frame shows the color its own pre-opaque pass wrote, which a
+      // pass run after the opaque pass could not provide.
+      expectRGB(await pixel(), [255, 0, 0]);
+      color = [0, 1, 0, 1];
+      expectRGB(await pixel(), [0, 255, 0]);
+      expect(pass.calls).toEqual([renderer, renderer]);
+
+      // Released passes stay set and rebuild in the next frame.
+      view.releaseGraphicsResources();
+      expect(pass.releases).toBe(1);
+      color = [1, 1, 0, 1];
+      expectRGB(await pixel(), [255, 255, 0]);
+
+      // Without the pass the actor draws nothing and the background shows.
+      expect(forwardPass.setPreOpaquePasses(renderer, [])).toBe(true);
+      expect(forwardPass.getPreOpaquePasses(renderer)).toEqual([]);
+      pass.releaseGraphicsResources();
+      expectRGB(await pixel(), [0, 0, 255]);
+      expect(pass.calls.length).toBe(3);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'runs pre-opaque passes only for the renderer they are set on',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+      const left = gc.registerResource(
+        vtkRenderer.newInstance({ background: [0, 0, 1] })
+      );
+      left.setViewport(0, 0, 0.5, 1);
+      const right = gc.registerResource(
+        vtkRenderer.newInstance({ background: [0, 0, 1] })
+      );
+      right.setViewport(0.5, 0, 1, 1);
+      renderWindow.addRenderer(left);
+      renderWindow.addRenderer(right);
+      const { view, forwardPass } = await createView(gc, renderWindow);
+
+      const pass = createClearPass(() => [1, 0, 1, 1]);
+      addTextureCopyActor(gc, left, () => pass.texture);
+      addTextureCopyActor(gc, right, () => pass.texture);
+      forwardPass.setPreOpaquePasses(right, [pass]);
+
+      const image = await capture({ view, renderWindow });
+      expect(pass.calls).toEqual([right]);
+      // The left actor renders before the pass ever ran, so it has no texture
+      // and its renderer shows the background.
+      expectRGB(rgbaAt(image, VIEW_SIZE / 4, VIEW_SIZE / 2), [0, 0, 255]);
+      expectRGB(
+        rgbaAt(image, (3 * VIEW_SIZE) / 4, VIEW_SIZE / 2),
+        [255, 0, 255]
+      );
+
+      await capture({ view, renderWindow });
+      expect(pass.calls).toEqual([right, right]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
