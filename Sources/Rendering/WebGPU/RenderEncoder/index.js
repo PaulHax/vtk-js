@@ -252,6 +252,11 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
 
   // register pipeline callbacks from a mapper
   publicAPI.registerDrawCallback = (pipeline, cb, afterOpaque = false) => {
+    // A pipeline still compiling in the background has no handle yet; its
+    // draw is left out of this frame.
+    if (!pipeline.getHandle()) {
+      return;
+    }
     // Emissive draws test opaque depth without writing depth themselves.
     const group = afterOpaque ? model.lateDrawCallbacks : model.drawCallbacks;
     // Source-over blending must preserve callback order across pipelines.

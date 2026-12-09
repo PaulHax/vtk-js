@@ -275,8 +275,15 @@ function vtkWebGPUSimpleMapper(publicAPI, model) {
     encoder.registerDrawCallback(model.pipeline, publicAPI.draw);
   };
 
+  // Passes draw these quads into targets they read right away, so their
+  // pipelines are always created synchronously.
   publicAPI.prepareAndDraw = (encoder) => {
-    publicAPI.prepareToDraw(encoder);
+    model.drawsImmediately = true;
+    try {
+      publicAPI.prepareToDraw(encoder);
+    } finally {
+      model.drawsImmediately = false;
+    }
     encoder.setPipeline(model.pipeline);
     publicAPI.draw(encoder);
   };
@@ -336,6 +343,22 @@ function vtkWebGPUSimpleMapper(publicAPI, model) {
     return bindables;
   };
 
+  // A mapper drawing for a renderer of a view in 'async' pipeline compile
+  // mode compiles new pipelines in the background, and the render encoder
+  // skips its draw until the pipeline is ready. A selection render draws one
+  // frame that must contain every object, so it compiles synchronously.
+  function compilesAsync() {
+    const renderer = model.WebGPURenderer;
+    return (
+      !model.drawsImmediately &&
+      !!renderer &&
+      !renderer.getSelector?.() &&
+      renderer
+        .getFirstAncestorOfType?.('vtkWebGPURenderWindow')
+        ?.getPipelineCompileMode?.() === 'async'
+    );
+  }
+
   publicAPI.updatePipeline = () => {
     publicAPI.computePipelineHash();
 
@@ -347,6 +370,13 @@ function vtkWebGPUSimpleMapper(publicAPI, model) {
       model.renderEncoder?.getPipelineHash() ?? ''
     }`;
     model.pipeline = model.device.getPipeline(cacheHash);
+    const compileAsync = compilesAsync();
+
+    // A synchronous request for a pipeline that is still compiling, or that
+    // failed to compile, creates its handle now.
+    if (model.pipeline && !model.pipeline.getHandle() && !compileAsync) {
+      model.device.createPipeline(cacheHash, model.pipeline);
+    }
 
     // build the pipeline if needed
     if (!model.pipeline) {
@@ -370,7 +400,11 @@ function vtkWebGPUSimpleMapper(publicAPI, model) {
       model.pipeline.setVertexState(
         model.vertexInput.getVertexInputInformation()
       );
-      model.device.createPipeline(cacheHash, model.pipeline);
+      if (compileAsync) {
+        model.device.createPipelineAsync(cacheHash, model.pipeline);
+      } else {
+        model.device.createPipeline(cacheHash, model.pipeline);
+      }
     }
   };
 
