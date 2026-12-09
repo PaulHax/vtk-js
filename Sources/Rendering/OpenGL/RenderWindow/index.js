@@ -1,6 +1,7 @@
 import { VtkDataTypes } from 'vtk.js/Sources/Common/Core/DataArray/Constants';
 import macro from 'vtk.js/Sources/macros';
 import { registerViewConstructor } from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkRenderTimerLog from 'vtk.js/Sources/Rendering/Core/RenderTimerLog';
 import vtkForwardPass from 'vtk.js/Sources/Rendering/OpenGL/ForwardPass';
 import vtkOpenGLHardwareSelector from 'vtk.js/Sources/Rendering/OpenGL/HardwareSelector';
 import vtkShaderCache from 'vtk.js/Sources/Rendering/OpenGL/ShaderCache';
@@ -1249,6 +1250,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       }
       publicAPI.setContainer();
       publicAPI.setViewStream();
+      model.renderTimer.delete();
     },
     clearEvents,
     publicAPI.delete
@@ -1418,6 +1420,9 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.shaderCache = vtkShaderCache.newInstance();
   model.shaderCache.setOpenGLRenderWindow(publicAPI);
 
+  // WebGL has no timer that this log uses, so isSupported() is false.
+  model.renderTimer = vtkRenderTimerLog.newInstance();
+
   // setup default forward pass rendering
   model.renderPasses[0] = vtkForwardPass.newInstance();
 
@@ -1428,6 +1433,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     'useBackgroundImage',
     'activeFramebuffer',
     'rootOpenGLRenderWindow',
+    'renderTimer',
   ]);
 
   macro.setGet(publicAPI, model, [
