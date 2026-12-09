@@ -197,6 +197,124 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each(
   }
 );
 
+// What additive blending of colour, weighted by an alpha byte, gives.
+const add = (colour, alpha, background) =>
+  colour.map((channel, i) =>
+    Math.min(255, Math.round(background[i] + (channel * alpha) / 255))
+  );
+
+// The mapper's emissive flag, then the actor's forceOpaque and
+// forceTranslucent, decide the pass, as in VTK. Each case gives the colour
+// expected at a point of the given alpha in the upper row, over blue, and in
+// the lower row, in front of the red plane that is added after the points.
+const PRECEDENCE = [
+  [
+    // Additive in the opaque pass, after the other opaque geometry, without
+    // writing depth.
+    'emissive blended pages',
+    { emissive: true },
+    'blend',
+    undefined,
+    true,
+    (alpha, background) => add(GREEN, alpha, background),
+  ],
+  [
+    // Blended over what the opaque pass has drawn so far, writing depth
+    // except at alpha 0, so the plane drawn later stays hidden behind them.
+    'blended pages of a forceOpaque actor',
+    {},
+    'blend',
+    'opaque',
+    true,
+    (alpha) => (alpha === 0 ? undefined : blend(GREEN, alpha, BLUE)),
+  ],
+  [
+    'blended pages of a forceTranslucent actor',
+    {},
+    'blend',
+    'translucent',
+    false,
+    (alpha, background) => blend(GREEN, alpha, background),
+  ],
+  [
+    // Opaque pages ignore their alpha byte in every pass.
+    'opaque pages of a forceTranslucent actor',
+    {},
+    undefined,
+    'translucent',
+    false,
+    () => GREEN,
+  ],
+  [
+    // The actor wins over emissive: an ordinary translucent draw.
+    'emissive blended pages of a forceTranslucent actor',
+    { emissive: true },
+    'blend',
+    'translucent',
+    false,
+    (alpha, background) => blend(GREEN, alpha, background),
+  ],
+];
+
+it
+  .skipIf(!__VTK_TEST_WEBGPU__)
+  .each(
+    PRECEDENCE.flatMap((precedence) =>
+      PASSES.map(([name, pass]) => [
+        precedence[0],
+        name,
+        pass,
+        ...precedence.slice(1),
+      ])
+    )
+  )(
+  'WebGPU %s draw in the pass VTK chooses under the %s pass',
+  async (
+    caseName,
+    passName,
+    pass,
+    options,
+    alphaMode,
+    force,
+    opaque,
+    expectedAt
+  ) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc, pass());
+      const mapper = gc.registerResource(
+        vtkPointSpriteMapper.newInstance(options)
+      );
+      const actor = gc.registerResource(vtkActor.newInstance());
+      actor.setMapper(mapper);
+      actor.setForceOpaque(force === 'opaque');
+      actor.setForceTranslucent(force === 'translucent');
+      scene.renderer.addActor(actor);
+      mapper.setPreparedPointPages(
+        prepared(scene.storage, [alphaRows(scene.storage)], { alphaMode })
+      );
+      addRedPlane(gc, scene.renderer);
+      expect(actor.getIsOpaque()).toBe(opaque);
+
+      const image = await capture(scene);
+      [
+        [0.5, BLUE],
+        [-0.5, RED],
+      ].forEach(([y, background]) =>
+        ALPHAS.forEach((alpha, i) => {
+          expectNear(
+            rgbaAt(image, pixel((i - 1) * 0.5), pixel(y)),
+            expectedAt(alpha, background) ?? background,
+            `alpha ${alpha} over ${background}`
+          );
+        })
+      );
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU opaque point pages ignore the alpha byte and draw as before',
   async () => {

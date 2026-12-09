@@ -38,7 +38,9 @@ export type PreparedPointSpritePages = {
    * the actor opacity, as each point's opacity and draws in the translucent
    * pass, unsorted and without depth writes; a point of alpha 0 draws
    * nothing. One mapper draws all its pages in one mode, so opaque and
-   * translucent tiles need a mapper each.
+   * translucent tiles need a mapper each. As in VTK, the actor's forceOpaque
+   * and forceTranslucent, then the mapper's emissive, take precedence over
+   * it in choosing the pass.
    */
   readonly alphaMode?: 'opaque' | 'blend';
   /**

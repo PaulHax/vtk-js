@@ -128,9 +128,26 @@ The other options keep their meaning:
   'blend'` point pages reject it.
 - `circle` discards the corners of round points; square points blend their
   whole square. Blended points always draw as quads, never as a point list.
-- `emissive` keeps drawing additively, weighted by alpha, in the opaque pass.
 - Point pages draw nothing for the hardware selector, opaque or blended, so
   they cannot be picked.
+
+`alphaMode` stands in for what VTK derives from the alpha range of RGBA
+scalars (`vtkScalarsToColors::IsOpaque`), which cannot be read from tuples
+that live only on the GPU. The pass is chosen with VTK's precedence:
+
+1. The actor's `forceOpaque`, then `forceTranslucent`, win over the mapper,
+   as in `vtkActor::HasOpaqueGeometry`. With `forceOpaque`, blended pages
+   draw in the opaque pass, blend over what that pass has drawn before them
+   and write depth, except at alpha 0. With `forceTranslucent`, opaque pages
+   draw in the translucent pass at the actor opacity, their alpha byte still
+   ignored, as the `'opaque'` mode declares. An emissive mapper on a
+   `forceTranslucent` actor blends as any translucent draw, not additively.
+2. `emissive` wins over `alphaMode`, as in
+   `vtkOpenGLPointGaussianMapper::HasTranslucentPolygonalGeometry`: the
+   mapper reports itself opaque and the points add their colour, weighted by
+   their alpha, after the other opaque geometry, testing its depth without
+   writing depth.
+3. Otherwise `alphaMode: 'blend'` makes the mapper translucent.
 
 A mapper draws all its pages in one mode, because an actor draws in either
 the opaque or the translucent pass. For tiles of both kinds, use two
