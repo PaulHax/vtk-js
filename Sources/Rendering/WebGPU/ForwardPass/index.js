@@ -220,6 +220,12 @@ function vtkForwardPass(publicAPI, model) {
     if (!model._finalBlitEncoder) {
       publicAPI.createFinalBlitEncoder(viewNode);
     }
+    // The opaque pass replaces its color texture when the sample count
+    // changes.
+    const colorView = model.opaquePass.getColorTextureView();
+    if (model._fullScreenQuad.getTextureViews()[0] !== colorView) {
+      model._fullScreenQuad.setTextureViews([colorView]);
+    }
     model._finalBlitOutputTextureView.createFromTextureHandle(
       viewNode.getCurrentTexture(),
       { depth: 1, format: viewNode.getPresentationFormat() }

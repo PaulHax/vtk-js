@@ -105,3 +105,73 @@ it.skipIf(!__VTK_TEST_WEBGPU__)('Test WebGPU MSAA rendering', async () => {
     gc.releaseResources();
   }
 });
+
+// ---------------------------------------------------------------------------
+// Test: the canvas follows a sample count change
+// ---------------------------------------------------------------------------
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU canvas shows the new sample count after a change',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+    const renderer = gc.registerResource(vtkRenderer.newInstance());
+    renderWindow.addRenderer(renderer);
+    renderer.setBackground(0, 0, 0);
+    const coneSource = gc.registerResource(
+      vtkConeSource.newInstance({ height: 1.0, resolution: 7 })
+    );
+    const coneMapper = gc.registerResource(vtkMapper.newInstance());
+    coneMapper.setInputConnection(coneSource.getOutputPort());
+    const coneActor = gc.registerResource(vtkActor.newInstance());
+    coneActor.setMapper(coneMapper);
+    coneActor.getProperty().setLighting(false);
+    renderer.addActor(coneActor);
+
+    const apiView = gc.registerResource(
+      renderWindow.newAPISpecificView('WebGPU')
+    );
+    apiView.setContainer(testUtils.createRenderContainer(gc, 100));
+    renderWindow.addView(apiView);
+    apiView.setSize(100, 100);
+    await new Promise((resolve) => {
+      const ready = apiView.onInitialized(() => {
+        ready.unsubscribe();
+        resolve();
+      });
+      apiView.initialize();
+    });
+    renderer.resetCamera();
+
+    // A WebGPU canvas can be read only in the task that rendered it.
+    const show = () => {
+      renderWindow.render();
+      const canvas = apiView.getCanvas();
+      const copy = document.createElement('canvas');
+      copy.width = canvas.width;
+      copy.height = canvas.height;
+      const context = copy.getContext('2d');
+      context.drawImage(canvas, 0, 0);
+      return Array.from(
+        context.getImageData(0, 0, canvas.width, canvas.height).data
+      );
+    };
+
+    try {
+      const single = show();
+      apiView.setMultiSample(4);
+      const multi = show();
+      apiView.setMultiSample(1);
+      const singleAgain = show();
+
+      // Partly covered edge pixels take intermediate values only with MSAA.
+      const intermediate = (image) =>
+        image.filter((value, i) => i % 4 === 0 && value > 10 && value < 245)
+          .length;
+      expect(intermediate(multi)).toBeGreaterThan(intermediate(single) + 20);
+      expect(singleAgain).toEqual(single);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
