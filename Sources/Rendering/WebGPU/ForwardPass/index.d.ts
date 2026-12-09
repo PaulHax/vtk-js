@@ -49,6 +49,8 @@ export interface IWebGPUForwardPassInitialValues extends IRenderPassInitialValue
   opaquePass?: vtkWebGPUOpaquePass;
   translucentPass?: Nullable<WebGPUTranslucentPass>;
   volumePass?: Nullable<vtkWebGPUVolumePass>;
+  /** See `setImageReductionFactor`. Default 1. */
+  imageReductionFactor?: number;
 }
 
 export interface vtkWebGPUForwardPass extends vtkRenderPass {
@@ -61,6 +63,50 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
    * @param parent (default: null)
    */
   traverse(viewNode: vtkWebGPURenderWindow, parent?: any): void;
+
+  /**
+   * Render a reduced image and magnify it to the canvas in the final blit,
+   * to shade fewer pixels without changing what is drawn.
+   *
+   * The factor divides the canvas size: 2 renders a quarter of the pixels.
+   * It is clamped to [1, 4] and may be fractional. Each frame renders into
+   * the top left `ceil(canvas width / factor)` by
+   * `ceil(canvas height / factor)` pixels (`getReducedImageSize()`) of the
+   * attachments, which keep the canvas size, so changing the factor
+   * reallocates nothing. The blit magnifies that image with linear
+   * filtering, clamped to the texel centers of each renderer's rectangle.
+   * At 1 rendering is unchanged.
+   *
+   * Sizes given in pixels, such as point sizes, Gaussian footprints, screen
+   * dilation, minimum pixel radii and line widths, are canvas pixels: a
+   * point of 4 pixels covers the same part of the canvas at any factor, and
+   * the `viewportSize` and `viewportOrigin` uniforms stay in canvas pixels.
+   * Lines without a width and other one-pixel rasterization become one
+   * reduced image pixel wide. Hardware selection renders its own full size
+   * targets and is unaffected. The factor applies only when this pass writes
+   * the final image, not when a parent pass captures its output.
+   *
+   * @param {Number} factor The canvas size divided by the rendered size.
+   * @returns {Boolean} true when the factor changed.
+   */
+  setImageReductionFactor(factor: number): boolean;
+
+  /**
+   * Get the factor set with `setImageReductionFactor`.
+   */
+  getImageReductionFactor(): number;
+
+  /**
+   * The canvas size `[width, height]` at the last frame this pass rendered.
+   */
+  getFullImageSize(): [number, number];
+
+  /**
+   * The size `[width, height]` of the image the last frame rendered, before
+   * the final blit magnified it: equal to `getFullImageSize()` at a factor
+   * of 1.
+   */
+  getReducedImageSize(): [number, number];
 
   /**
    * Blit the opaque pass color texture into the current swap chain texture.

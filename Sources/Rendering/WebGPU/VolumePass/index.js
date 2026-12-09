@@ -47,6 +47,10 @@ const cubeFaceTriangles = [
   [4, 7, 6],
 ];
 
+// A scaled size this close above a whole number is that number: the render
+// scale is the reduced size divided by the canvas size.
+const SIZE_TOLERANCE = 1e-6;
+
 const DepthBoundsFS = `
 //VTK::Renderer::Dec
 
@@ -78,10 +82,12 @@ fn main(
 
   // The bounds are rasterized over the full texture, while opaque geometry is
   // rasterized in the renderer viewport. Map this fragment to that viewport
-  // before reading the opaque depth.
+  // before reading the opaque depth. The viewport is in canvas pixels, and
+  // the opaque pass rendered it at the render scale.
   let depthTextureSize = vec2<f32>(textureDimensions(opaquePassDepthTexture));
-  let opaqueDepthCoord = vec2<i32>(rendererUBO.viewportOrigin +
-    input.fragPos.xy * rendererUBO.viewportSize / depthTextureSize);
+  let opaqueDepthCoord = vec2<i32>((rendererUBO.viewportOrigin +
+    input.fragPos.xy * rendererUBO.viewportSize / depthTextureSize) *
+    rendererUBO.renderScale);
 
   // use the maximum (closest) of the current value and the zbuffer
   // the blend func will then take the min to find the farthest stop value
@@ -244,16 +250,14 @@ function vtkWebGPUVolumePass(publicAPI, model) {
 
     // final composite
     model._volumeCopyQuad.setWebGPURenderer(renNode);
-    if (model._useSmallViewport) {
-      const width = model._colorTextureView.getTexture().getWidth();
-      const height = model._colorTextureView.getTexture().getHeight();
-      model._copyUBO.setArray('tscale', [
-        model._smallViewportWidth / width,
-        model._smallViewportHeight / height,
-      ]);
-    } else {
-      model._copyUBO.setArray('tscale', [1.0, 1.0]);
-    }
+    const [rayCastWidth, rayCastHeight] = publicAPI.getRayCastSize(
+      viewNode,
+      renNode
+    );
+    model._copyUBO.setArray('tscale', [
+      rayCastWidth / model._colorTextureView.getTexture().getWidth(),
+      rayCastHeight / model._colorTextureView.getTexture().getHeight(),
+    ]);
     model._copyUBO.sendIfNeeded(device);
 
     model._copyEncoder.setColorTextureView(0, model.colorTextureView);
@@ -318,22 +322,32 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     }
   };
 
+  // The ray cast image covers the renderer viewport in the top left part of
+  // the volume color texture: smaller while interacting, and by the image
+  // reduction factor of the forward pass.
+  publicAPI.getRayCastSize = (viewNode, renNode) => {
+    let width = model._colorTextureView.getTexture().getWidth();
+    let height = model._colorTextureView.getTexture().getHeight();
+    if (model._useSmallViewport) {
+      const canvas = viewNode.getCanvas();
+      const scaleFactor = 1 / Math.sqrt(model._lastScale);
+      width = Math.ceil(scaleFactor * canvas.width);
+      height = Math.ceil(scaleFactor * canvas.height);
+    }
+    const [scaleX, scaleY] = renNode.getRenderScale();
+    return [
+      Math.max(1, Math.ceil(scaleX * width - SIZE_TOLERANCE)),
+      Math.max(1, Math.ceil(scaleY * height - SIZE_TOLERANCE)),
+    ];
+  };
+
   publicAPI.rayCastPass = (viewNode, renNode, volumes) => {
     const encoder = model._firstGroup
       ? model._clearEncoder
       : model._mergeEncoder;
     encoder.attachTextureViews();
     encoder.begin(viewNode.getCommandEncoder());
-    let width = model._colorTextureView.getTexture().getWidth();
-    let height = model._colorTextureView.getTexture().getHeight();
-    if (model._useSmallViewport) {
-      const canvas = viewNode.getCanvas();
-      const scaleFactor = 1 / Math.sqrt(model._lastScale);
-      model._smallViewportWidth = Math.ceil(scaleFactor * canvas.width);
-      model._smallViewportHeight = Math.ceil(scaleFactor * canvas.height);
-      width = model._smallViewportWidth;
-      height = model._smallViewportHeight;
-    }
+    const [width, height] = publicAPI.getRayCastSize(viewNode, renNode);
     encoder.getHandle().setViewport(0, 0, width, height, 0.0, 1.0);
     // set scissor
     encoder.getHandle().setScissorRect(0, 0, width, height);
