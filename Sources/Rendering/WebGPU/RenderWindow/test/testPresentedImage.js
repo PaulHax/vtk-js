@@ -246,6 +246,29 @@ async function createCompositeScene(gc, options) {
   });
 });
 
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a renderer that stops drawing leaves captures as it leaves the canvas',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      addRenderer(gc, scene, [0, 0, 0.5, 1], [1, 0, 0]);
+      const right = addRenderer(gc, scene, [0.5, 0, 1, 1], [0, 1, 0]);
+      const before = await presentedImages(scene);
+      expectCapturesMatchCanvas(before);
+      expect(rgbaAt(before.shown, 90, 45)).toEqual([0, 255, 0, 255]);
+
+      right.setDraw(false);
+      const after = await presentedImages(scene);
+      expectCapturesMatchCanvas(after);
+      expect(rgbaAt(after.shown, 90, 45)).toEqual(TRANSPARENT);
+      expect(rgbaAt(after.shown, 30, 45)).toEqual([255, 0, 0, 255]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 [1, 4].forEach((multiSample) => {
   it.skipIf(!__VTK_TEST_WEBGPU__)(
     `a capture of one renderer covering the canvas equals the canvas, at ${multiSample} samples`,
