@@ -60,6 +60,13 @@ export class WeakRefMap extends Map {
 function vtkWebGPUDevice(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPUDevice');
+
+  function resolvePipelineWaiters() {
+    const waiters = model.pipelineWaiters;
+    model.pipelineWaiters = [];
+    waiters.forEach((resolve) => resolve());
+  }
+
   publicAPI.initialize = (handle) => {
     if (model.handle === handle) {
       return;
@@ -72,6 +79,7 @@ function vtkWebGPUDevice(publicAPI, model) {
         // Compilations on a lost device never make a usable pipeline, so
         // they no longer count as pending and announce nothing.
         model.pendingPipelines.clear();
+        resolvePipelineWaiters();
         publicAPI.invokeDeviceLost({ info, generation });
       }
     });
@@ -166,7 +174,7 @@ function vtkWebGPUDevice(publicAPI, model) {
       .catch((error) => {
         if (model.pendingPipelines.has(pipeline)) {
           vtkErrorMacro(
-            `WebGPU pipeline ${hash} could not be created: ${
+            `Failed to create render pipeline ${hash}: ${
               error?.message || String(error)
             }`
           );
@@ -177,10 +185,20 @@ function vtkWebGPUDevice(publicAPI, model) {
           model.pendingPipelines.delete(pipeline) &&
           model.pendingPipelines.size === 0
         ) {
+          resolvePipelineWaiters();
           publicAPI.invokePipelinesReady();
         }
       });
   };
+
+  // The browser cannot block until a compilation finishes, so the wait is a
+  // promise. It also resolves when the device is lost.
+  publicAPI.waitForPendingPipelines = () =>
+    model.pendingPipelines.size === 0
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          model.pipelineWaiters.push(resolve);
+        });
 
   publicAPI.hasPendingPipelines = () => model.pendingPipelines.size > 0;
 
@@ -269,6 +287,7 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   model.pipelines = {};
   model.pendingPipelines = new Set();
+  model.pipelineWaiters = [];
 
   model.afterSubmitCallbacks = [];
 

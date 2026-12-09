@@ -250,14 +250,15 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     const second = texturedPlane(gc, scene.renderer, 0.2);
     await settle(scene);
     const compilations = recordAsyncCompilations(scene.view);
-    const ready = nextPipelinesReady(scene.view);
+    const device = scene.view.getDevice();
 
     first.setVisibility(true);
     scene.renderWindow.render();
     const forFirst = compilations.length;
     second.setVisibility(true);
     scene.renderWindow.render();
-    await ready;
+    await device.waitForPendingPipelines();
+    expect(device.hasPendingPipelines()).toBe(false);
 
     expect(forFirst).toBeGreaterThan(0);
     expect(compilations.length).toBe(forFirst);
@@ -343,7 +344,9 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       true
     );
     expect(errors.length).toBe(compilations.length);
-    errors.forEach((error) => expect(error).toMatch(/could not be created/));
+    errors.forEach((error) =>
+      expect(error).toMatch(/Failed to create render pipeline/)
+    );
     pictures.forEach((picture) => expect(picture).toBe(reference.without));
     expect(scene.view.getDevice().hasPendingPipelines()).toBe(false);
   }
@@ -367,13 +370,15 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     object.change();
     scene.renderWindow.render();
     expect(device.hasPendingPipelines()).toBe(true);
+    const waited = device.waitForPendingPipelines();
     device.getHandle().destroy();
     expect((await lost).reason).toBe('destroyed');
+    await waited;
     await Promise.allSettled(compilations.map(({ promise }) => promise));
 
     expect(compilations.length).toBeGreaterThan(0);
     expect(device.hasPendingPipelines()).toBe(false);
-    expect(errors.filter((e) => /could not be created/.test(e))).toEqual([]);
+    expect(errors.filter((e) => /Failed to create/.test(e))).toEqual([]);
   }
 );
 

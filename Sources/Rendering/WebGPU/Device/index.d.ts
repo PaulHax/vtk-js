@@ -123,7 +123,10 @@ export interface vtkWebGPUDevice extends vtkObject {
    * request for the hash does not compile again. A failed compilation is
    * reported once with vtkErrorMacro and leaves the pipeline without a
    * handle; it is not retried. Compilations still pending when the device is
-   * lost are dropped.
+   * lost are dropped. It is the counterpart of createPipeline() as
+   * CreateRenderPipelineAsync() is of CreateRenderPipeline() in VTK's
+   * vtkWebGPURenderPipelineCache, except that the pipeline is found by
+   * getPipeline() while it compiles.
    * @param hash The pipeline hash.
    * @param pipeline The vtkWebGPUPipeline to initialize.
    */
@@ -133,6 +136,14 @@ export interface vtkWebGPUDevice extends vtkObject {
    * Whether a pipeline is still compiling in the background.
    */
   hasPendingPipelines(): boolean;
+
+  /**
+   * Resolves when no pipeline is compiling in the background any more,
+   * at once when none is. Failed compilations count as finished. It also
+   * resolves when the device is lost. This is the promise form of
+   * vtkWebGPURenderPipelineCache::WaitForPendingRenderPipelines() in VTK.
+   */
+  waitForPendingPipelines(): Promise<void>;
 
   /**
    * Register a callback called when the last pipeline compiling in the

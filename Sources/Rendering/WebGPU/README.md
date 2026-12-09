@@ -187,6 +187,12 @@ view.onPipelinesReady(() => renderWindow.render());
 `prepareAndDraw()`, which passes use for their full screen quads, and selection
 renders always create their pipelines synchronously.
 
+`device.waitForPendingPipelines()` resolves once nothing is compiling. It is the
+promise form of `vtkWebGPURenderPipelineCache::WaitForPendingRenderPipelines()`
+in VTK, where mappers request pipelines with `CreateRenderPipelineAsync()` and
+then wait for them before drawing; a browser cannot block there, which is why
+vtk.js skips the draw instead.
+
 ### extraPipelineSettings
 
 `vtkWebGPUPipeline` can take `extraPipelineSettings` to override parts of the
