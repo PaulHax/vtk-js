@@ -104,6 +104,10 @@
     {
       "ref": "webgpu-gaussian-docs",
       "revision": "14145f11be1a5694f3425e8cfa429a83a21cf87d"
+    },
+    {
+      "ref": "webgpu-adapter-limits",
+      "revision": "f195a61e806bb43b03924752a7ca1442a2967aa9"
     }
   ],
   "retainedTopics": [
