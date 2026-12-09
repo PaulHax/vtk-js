@@ -10,10 +10,10 @@ export interface IWebGPUConfigurationInitialValues {
 
   /**
    * Limits that the adapter and the device must supply. When this is undefined,
-   * initialization asks for the largest buffer sizes that the adapter offers.
+   * initialization asks for every limit that the adapter offers.
    * @defaultValue undefined
    */
-  requiredLimits?: GPUSupportedLimits;
+  requiredLimits?: GPUDeviceDescriptor['requiredLimits'];
 
   /**
    * Features to request when the adapter supports them. Without
@@ -112,20 +112,26 @@ export interface vtkWebGPUConfiguration extends vtkObject {
    * Get the limits that the adapter and the device must supply, or undefined
    * if the adapter limits are used.
    */
-  getRequiredLimits(): GPUSupportedLimits | undefined;
+  getRequiredLimits(): GPUDeviceDescriptor['requiredLimits'];
 
   /**
    * Set the limits that the adapter and the device must supply.
    *
    * Set this before initialization. Initialization fails, with a message for
    * each limit that is too small, if the adapter or the device cannot supply
-   * these limits. Set undefined to ask for the largest buffer sizes that the
-   * adapter offers.
+   * these limits. A limit that is not named keeps its WebGPU default.
+   *
+   * Set undefined to ask for every limit that the adapter offers, as the C++
+   * class does. The limits that the device then has are in
+   * `getDevice().limits`. A caller that needs more than a WebGPU default
+   * reads its budget there, because a weaker adapter offers less.
    *
    * @param requiredLimits the limits, or undefined to use the adapter limits
    * @returns true if the value changed
    */
-  setRequiredLimits(requiredLimits: GPUSupportedLimits | undefined): boolean;
+  setRequiredLimits(
+    requiredLimits: GPUDeviceDescriptor['requiredLimits']
+  ): boolean;
 
   /**
    * Get the optional features requested when supported by the adapter.
