@@ -1,0 +1,674 @@
+import { expect, it, vi } from 'vitest';
+
+import 'vtk.js/Sources/Rendering/WebGPU/Profiles/All';
+import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
+import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
+import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
+import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper';
+import vtkPointSpriteMapper from 'vtk.js/Sources/Rendering/Core/PointSpriteMapper';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
+import vtkSphereSource from 'vtk.js/Sources/Filters/Sources/SphereSource';
+import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
+import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
+import {
+  capture,
+  createPolyData,
+  createWebGPUView,
+} from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
+import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
+import vtkWebGPUGaussianPageStorage, {
+  packGaussianTuples,
+} from 'vtk.js/Sources/Rendering/WebGPU/GaussianPageStorage';
+import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
+
+// The canvas is not square and its height divided by 4 / 3 is not a whole
+// number of pixels, so both axes and the rounding of the reduced size are
+// exercised.
+const WIDTH = 200;
+const HEIGHT = 150;
+// Every comparison is made on BLOCK x BLOCK pixel averages: geometry edges
+// move by up to a canvas pixel and are softened by the linear resampling.
+const BLOCK = 5;
+const POISON = [1, 0, 1];
+
+// One world unit is one canvas pixel, with the origin at the canvas center.
+function lookDownZ(renderer) {
+  const camera = renderer.getActiveCamera();
+  camera.setParallelProjection(true);
+  camera.setParallelScale(HEIGHT / 2);
+  camera.setFocalPoint(0, 0, 0);
+  camera.setPosition(0, 0, 100);
+  camera.setClippingRange(1, 200);
+}
+
+// An unlit rectangle between two corners at height z.
+function addRectangle(gc, renderer, [x0, y0], [x1, y1], z, color, opacity) {
+  const source = gc.registerResource(
+    vtkPlaneSource.newInstance({
+      origin: [x0, y0, z],
+      point1: [x1, y0, z],
+      point2: [x0, y1, z],
+    })
+  );
+  const mapper = gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputConnection(source.getOutputPort());
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  actor.getProperty().setLighting(false);
+  actor.getProperty().setColor(...color);
+  actor.getProperty().setOpacity(opacity ?? 1);
+  renderer.addActor(actor);
+  return actor;
+}
+
+// Red point sprites of `size` canvas pixels.
+function addSprites(gc, renderer, points, size) {
+  const polyData = createPolyData(
+    gc,
+    points.flatMap(([x, y]) => [x, y, 2]),
+    points.flatMap(() => [255, 0, 0])
+  );
+  const mapper = gc.registerResource(vtkPointSpriteMapper.newInstance());
+  mapper.setInputData(polyData);
+  mapper.setColorModeToDirectScalars();
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  actor.getProperty().setPointSize(size);
+  renderer.addActor(actor);
+  return actor;
+}
+
+// White Gaussian splats, [x, y, sigma, opacity] in canvas pixels.
+function addGaussians(gc, renderer, view, splats) {
+  const storage = gc.registerResource(
+    vtkWebGPUGaussianPageStorage.newInstance({ pageTupleCount: splats.length })
+  );
+  storage.attachDevice(view.getDevice());
+  const page = storage.allocatePage();
+  storage.writeTuples(
+    page,
+    0,
+    packGaussianTuples({
+      count: splats.length,
+      positions: splats.flatMap(([x, y]) => [x, y, 4]),
+      scales: splats.flatMap(([, , sigma]) => [sigma, sigma, sigma]),
+      opacities: splats.map(([, , , opacity]) => opacity),
+    })
+  );
+  const mapper = gc.registerResource(
+    vtkPointGaussianMapper.newInstance({
+      emissive: false,
+      anisotropic: true,
+      boundScale: 3,
+    })
+  );
+  mapper.setPreparedPointPages({
+    storage,
+    ranges: Uint32Array.of(page, 0, splats.length),
+  });
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  actor.getProperty().setLighting(false);
+  renderer.addActor(actor);
+  return actor;
+}
+
+async function createView(gc, renderWindow, initialValues) {
+  const view = await createWebGPUView(gc, renderWindow, WIDTH);
+  view.setSize(WIDTH, HEIGHT);
+  const forwardPass = gc.registerResource(
+    vtkWebGPUForwardPass.newInstance(initialValues)
+  );
+  view.setRenderPasses([forwardPass]);
+  return { view, forwardPass };
+}
+
+// Opaque meshes touching the right and bottom edges, point sprites, and
+// translucent Gaussians drawn source-over.
+async function createMixedScene(gc) {
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(
+    vtkRenderer.newInstance({ background: [0.1, 0.15, 0.35] })
+  );
+  renderWindow.addRenderer(renderer);
+  const translucentPass = gc.registerResource(
+    vtkWebGPUSourceOverTranslucentPass.newInstance()
+  );
+  const { view, forwardPass } = await createView(gc, renderWindow, {
+    translucentPass,
+  });
+  lookDownZ(renderer);
+  const corner = addRectangle(
+    gc,
+    renderer,
+    [30, -90],
+    [120, -20],
+    0,
+    [0.1, 0.8, 0.2]
+  );
+  const square = addRectangle(
+    gc,
+    renderer,
+    [-90, 15],
+    [-35, 65],
+    0,
+    [0.9, 0.6, 0.1]
+  );
+  addSprites(
+    gc,
+    renderer,
+    [
+      [-60, -40],
+      [-20, 30],
+      [10, -50],
+      [70, 50],
+      [96, -10],
+    ],
+    8
+  );
+  addGaussians(gc, renderer, view, [
+    [-10, 0, 10, 0.8],
+    [40, 30, 6, 0.6],
+    [-70, -60, 14, 0.5],
+    [90, -70, 8, 0.9],
+  ]);
+  return { renderWindow, renderer, view, forwardPass, corner, square };
+}
+
+// Renders a frame and returns what the canvas shows. A WebGPU canvas can be
+// read only in the task that rendered it.
+function show({ renderWindow, view }) {
+  renderWindow.render();
+  const canvas = view.getCanvas();
+  const copy = document.createElement('canvas');
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  const context = copy.getContext('2d');
+  context.drawImage(canvas, 0, 0);
+  return context.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+// Leaves a full size frame of the poison colour in the attachments, so that
+// a later reduced frame shows it wherever it reads texels outside
+// the part it drew.
+async function poison(scene, renderers = [scene.renderer]) {
+  const backgrounds = renderers.map((renderer) => renderer.getBackground());
+  const props = renderers.flatMap((renderer) => renderer.getViewProps());
+  props.forEach((prop) => prop.setVisibility(false));
+  renderers.forEach((renderer) => renderer.setBackground(...POISON));
+  scene.forwardPass.setImageReductionFactor(1);
+  show(scene);
+  renderers.forEach((renderer, i) => renderer.setBackground(...backgrounds[i]));
+  props.forEach((prop) => prop.setVisibility(true));
+}
+
+function blockAverages({ data, width, height }) {
+  const columns = width / BLOCK;
+  const rows = height / BLOCK;
+  const averages = new Float64Array(columns * rows * 3);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const block =
+        (Math.floor(y / BLOCK) * columns + Math.floor(x / BLOCK)) * 3;
+      for (let c = 0; c < 3; c++) {
+        averages[block + c] += data[(y * width + x) * 4 + c] / (BLOCK * BLOCK);
+      }
+    }
+  }
+  return { averages, columns, rows };
+}
+
+// Differences of the block averages of two canvas images, in 8-bit levels:
+// the largest and the mean over all blocks. A block a sharp edge crosses
+// differs by up to about 50 levels from the softening of the resampling.
+function compareBlocks(a, b) {
+  const blocksA = blockAverages(a);
+  const blocksB = blockAverages(b);
+  const { columns, rows } = blocksA;
+  let max = 0;
+  let sum = 0;
+  for (let i = 0; i < columns * rows * 3; i++) {
+    const difference = Math.abs(blocksA.averages[i] - blocksB.averages[i]);
+    max = Math.max(max, difference);
+    sum += difference;
+  }
+  return { max, mean: sum / (columns * rows * 3) };
+}
+
+// The largest difference, in levels, over the pixels of the last two
+// columns and rows where the full size picture is flat, one colour over
+// the 7 x 7 pixels around them. Resampling leaves those unchanged; texels
+// from outside the part a frame drew would not. Also returns how many
+// pixels were compared.
+function flatEdgeDifference(full, half) {
+  const { data, width, height } = full;
+  const at = (x, y, c) => data[(y * width + x) * 4 + c];
+  const isFlat = (x, y) => {
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const u = Math.min(width - 1, Math.max(0, x + dx));
+        const v = Math.min(height - 1, Math.max(0, y + dy));
+        for (let c = 0; c < 3; c++) {
+          if (at(u, v, c) !== at(x, y, c)) return false;
+        }
+      }
+    }
+    return true;
+  };
+  let max = 0;
+  let pixels = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if ((x >= width - 2 || y >= height - 2) && isFlat(x, y)) {
+        pixels++;
+        for (let c = 0; c < 3; c++) {
+          const i = (y * width + x) * 4 + c;
+          max = Math.max(max, Math.abs(data[i] - half.data[i]));
+        }
+      }
+    }
+  }
+  return { max, pixels };
+}
+
+// Pixels of the poison colour in the image.
+function poisonPixels({ data }) {
+  let count = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    count += data[i] > 200 && data[i + 1] < 60 && data[i + 2] > 200 ? 1 : 0;
+  }
+  return count;
+}
+
+const isSpriteRed = ({ data }, i) =>
+  data[i] > 128 && data[i + 1] < 64 && data[i + 2] < 64;
+
+function countRed(image) {
+  let count = 0;
+  for (let i = 0; i < image.data.length; i += 4) {
+    count += isSpriteRed(image, i) ? 1 : 0;
+  }
+  return count;
+}
+
+function report(name, value) {
+  // Recorded with the test log so the tolerances can be checked against the
+  // measured values.
+  console.log(`image reduction ${name}: ${JSON.stringify(value)}`);
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a reduction factor of 1 draws the picture of a pass without one',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createMixedScene(gc);
+      const before = show(scene);
+      const screenshotBefore = await capture(scene);
+      expect(scene.forwardPass.getImageReductionFactor()).toBe(1);
+      expect(scene.forwardPass.setImageReductionFactor(1)).toBe(false);
+
+      scene.forwardPass.setImageReductionFactor(2);
+      show(scene);
+      scene.forwardPass.setImageReductionFactor(1);
+      const after = show(scene);
+      const screenshotAfter = await capture(scene);
+
+      expect(after.width).toBe(WIDTH);
+      expect(Array.from(after.data)).toEqual(Array.from(before.data));
+      expect(Array.from(screenshotAfter.data)).toEqual(
+        Array.from(screenshotBefore.data)
+      );
+      expect(scene.forwardPass.getReducedImageSize()).toEqual([WIDTH, HEIGHT]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'clamps the reduction factor and rounds the reduced size up',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createMixedScene(gc);
+      const { forwardPass, view } = scene;
+
+      forwardPass.setImageReductionFactor(10);
+      expect(forwardPass.getImageReductionFactor()).toBe(4);
+      forwardPass.setImageReductionFactor(0.5);
+      expect(forwardPass.getImageReductionFactor()).toBe(1);
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      expect(forwardPass.setImageReductionFactor(Number.NaN)).toBe(false);
+      errors.mockRestore();
+      expect(forwardPass.getImageReductionFactor()).toBe(1);
+
+      forwardPass.setImageReductionFactor(4 / 3);
+      const shown = show(scene);
+      // 150 / (4 / 3) = 112.5 rounds up to 113 rows.
+      expect(forwardPass.getReducedImageSize()).toEqual([150, 113]);
+      expect(forwardPass.getFullImageSize()).toEqual([WIDTH, HEIGHT]);
+      // Pixels read back from a reduced frame are the full size canvas image.
+      const pixels = await view.getPixelsAsync();
+      expect([pixels.width, pixels.height]).toEqual([WIDTH, HEIGHT]);
+      expect(Array.from(pixels.colorValues)).toEqual(Array.from(shown.data));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'at a reduction factor of 2 meshes, sprites and Gaussians match the full size picture up to the edges',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createMixedScene(gc);
+      const full = show(scene);
+
+      await poison(scene);
+      scene.forwardPass.setImageReductionFactor(2);
+      const half = show(scene);
+
+      expect([half.width, half.height]).toEqual([WIDTH, HEIGHT]);
+      expect(poisonPixels(half)).toBe(0);
+      const difference = compareBlocks(full, half);
+      const edges = flatEdgeDifference(full, half);
+      report('mixed scene factor 2 vs 1', { ...difference, edges });
+      expect(difference.mean).toBeLessThan(2);
+      expect(difference.max).toBeLessThan(64);
+      // Background and the mesh touching the right and bottom edges.
+      expect(edges.pixels).toBeGreaterThan(300);
+      expect(edges.max).toBeLessThanOrEqual(1);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'point sprite sizes are canvas pixels at any reduction factor',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+      const renderer = gc.registerResource(vtkRenderer.newInstance());
+      renderWindow.addRenderer(renderer);
+      const { view, forwardPass } = await createView(gc, renderWindow);
+      lookDownZ(renderer);
+      const points = [
+        [-60, -30],
+        [-20, 40],
+        [30, 10],
+        [70, -40],
+      ];
+      addSprites(gc, renderer, points, 12);
+      const scene = { renderWindow, view };
+
+      const full = countRed(show(scene));
+      expect(full).toBe(points.length * 12 * 12);
+      forwardPass.setImageReductionFactor(2);
+      const half = countRed(show(scene));
+      report('sprite pixels at factors 1 and 2', [full, half]);
+      expect(Math.abs(half - full)).toBeLessThan(0.15 * full);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a pick at a canvas position returns the same prop with and without image reduction',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createMixedScene(gc);
+      const { renderer, view, forwardPass, corner, square } = scene;
+      const selector = view.getSelector();
+      selector.setFieldAssociation(FieldAssociations.FIELD_ASSOCIATION_POINTS);
+      // Display coordinates count rows from the bottom; the square covers
+      // world (-60, 40) and the corner mesh covers world (60, -40).
+      const targets = [
+        [WIDTH / 2 - 60, HEIGHT / 2 + 40, square],
+        [WIDTH / 2 + 60, HEIGHT / 2 - 40, corner],
+      ];
+      const pick = async ([x, y]) => {
+        const selection = await selector.selectAsync(renderer, x, y, x, y);
+        return selection.map((node) => node.getProperties().prop);
+      };
+
+      show(scene);
+      const atFull = [];
+      for (const target of targets) {
+        atFull.push(await pick(target));
+      }
+      forwardPass.setImageReductionFactor(2);
+      const before = show(scene);
+      const atHalf = [];
+      for (const target of targets) {
+        atHalf.push(await pick(target));
+      }
+      const after = show(scene);
+
+      targets.forEach(([, , prop], i) => {
+        expect(atFull[i]).toEqual([prop]);
+        expect(atHalf[i]).toEqual([prop]);
+      });
+      // Picking leaves the reduced rendering as it was.
+      expect(Array.from(after.data)).toEqual(Array.from(before.data));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'changing the reduction factor between frames creates no texture and repeats its pictures',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createMixedScene(gc);
+      const { forwardPass } = scene;
+      show(scene);
+      forwardPass.setImageReductionFactor(2);
+      const first = show(scene);
+
+      const device = scene.view.getDevice().getHandle();
+      const createTexture = vi.spyOn(device, 'createTexture');
+      try {
+        const pictures = [];
+        for (const factor of [4 / 3, 2, 1, 4, 2]) {
+          forwardPass.setImageReductionFactor(factor);
+          pictures.push(show(scene));
+        }
+        expect(createTexture).not.toHaveBeenCalled();
+        expect(Array.from(pictures[1].data)).toEqual(Array.from(first.data));
+        expect(Array.from(pictures[4].data)).toEqual(Array.from(first.data));
+        expect(poisonPixels(pictures[3])).toBe(0);
+        const quarter = compareBlocks(pictures[2], pictures[3]);
+        report('mixed scene factor 4 vs 1', quarter);
+        expect(quarter.mean).toBeLessThan(5);
+        // A screenshot of a reduced frame is the image the canvas shows.
+        const screenshot = await capture(scene);
+        expect(Array.from(screenshot.data)).toEqual(Array.from(first.data));
+      } finally {
+        createTexture.mockRestore();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+// A 16^3 volume whose scalars grow along x.
+function addVolume(gc, renderer) {
+  const image = gc.registerResource(
+    vtkImageData.newInstance({
+      spacing: [6, 6, 6],
+      origin: [-45, -45, -45],
+      extent: [0, 15, 0, 15, 0, 15],
+    })
+  );
+  const values = new Uint8Array(16 * 16 * 16).map((_, i) => (i % 16) * 16);
+  image
+    .getPointData()
+    .setScalars(vtkDataArray.newInstance({ values, numberOfComponents: 1 }));
+  const mapper = gc.registerResource(vtkVolumeMapper.newInstance());
+  mapper.setSampleDistance(1);
+  mapper.setInputData(image);
+  const volume = gc.registerResource(vtkVolume.newInstance());
+  volume.setMapper(mapper);
+  const color = vtkColorTransferFunction.newInstance();
+  color.addRGBPoint(0, 0.2, 0.2, 1);
+  color.addRGBPoint(255, 1, 1, 0.2);
+  const opacity = vtkPiecewiseFunction.newInstance();
+  opacity.addPoint(0, 0.0);
+  opacity.addPoint(255, 0.02);
+  volume.getProperty().setRGBTransferFunction(0, color);
+  volume.getProperty().setScalarOpacity(0, opacity);
+  renderer.addVolume(volume);
+  return volume;
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'side by side renderers with order independent translucency match at a reduction factor of 2',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+      const left = gc.registerResource(
+        vtkRenderer.newInstance({
+          viewport: [0, 0, 0.5, 1],
+          background: [0.2, 0.2, 0.2],
+        })
+      );
+      const right = gc.registerResource(
+        vtkRenderer.newInstance({
+          viewport: [0.5, 0, 1, 1],
+          background: [0.05, 0.1, 0.05],
+        })
+      );
+      renderWindow.addRenderer(left);
+      renderWindow.addRenderer(right);
+      const { view, forwardPass } = await createView(gc, renderWindow);
+
+      lookDownZ(left);
+      lookDownZ(right);
+      addRectangle(gc, left, [-60, -60], [20, 30], 0, [0.9, 0.2, 0.2]);
+      addRectangle(gc, left, [-30, -20], [60, 70], 5, [0.2, 0.4, 1], 0.5);
+      const sphere = gc.registerResource(
+        vtkSphereSource.newInstance({
+          center: [10, -20, 10],
+          radius: 30,
+          thetaResolution: 32,
+          phiResolution: 32,
+        })
+      );
+      const sphereMapper = gc.registerResource(vtkMapper.newInstance());
+      sphereMapper.setInputConnection(sphere.getOutputPort());
+      const sphereActor = gc.registerResource(vtkActor.newInstance());
+      sphereActor.setMapper(sphereMapper);
+      sphereActor.getProperty().setOpacity(0.4);
+      left.addActor(sphereActor);
+      // Meshes up to the shared edge and the right and bottom edges.
+      addRectangle(gc, right, [-60, -100], [40, 0], 0, [0.9, 0.9, 0.9]);
+      addRectangle(gc, right, [0, -20], [70, 40], 5, [1, 0.8, 0.1], 0.5);
+
+      const scene = { renderWindow, view, forwardPass };
+      const full = show(scene);
+      await poison(scene, [left, right]);
+      forwardPass.setImageReductionFactor(2);
+      const half = show(scene);
+
+      expect(poisonPixels(half)).toBe(0);
+      const difference = compareBlocks(full, half);
+      const edges = flatEdgeDifference(full, half);
+      report('two renderers factor 2 vs 1', { ...difference, edges });
+      expect(difference.mean).toBeLessThan(2);
+      expect(difference.max).toBeLessThan(64);
+      expect(edges.pixels).toBeGreaterThan(300);
+      expect(edges.max).toBeLessThanOrEqual(1);
+      // The shared edge: each side of it keeps its own renderer's colours.
+      const column = (image, x) =>
+        Array.from({ length: HEIGHT }, (_, y) =>
+          Array.from(
+            image.data.subarray((y * WIDTH + x) * 4, (y * WIDTH + x) * 4 + 3)
+          )
+        );
+      [WIDTH / 2 - 1, WIDTH / 2].forEach((x) => {
+        const expected = column(full, x);
+        column(half, x).forEach((rgb, y) => {
+          if (
+            expected[Math.max(0, y - 3)].join() ===
+            expected[Math.min(HEIGHT - 1, y + 3)].join()
+          ) {
+            rgb.forEach((value, c) =>
+              expect(Math.abs(value - expected[y][c])).toBeLessThanOrEqual(1)
+            );
+          }
+        });
+      });
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+// SwiftShader loses the device on the volume ray cast shader, so the
+// volume is checked on hardware adapters only.
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a volume behind and in front of an opaque mesh matches at a reduction factor of 2',
+  async (context) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+      const renderer = gc.registerResource(
+        vtkRenderer.newInstance({ background: [0.05, 0.1, 0.05] })
+      );
+      renderWindow.addRenderer(renderer);
+      const { view, forwardPass } = await createView(gc, renderWindow);
+      const info = view.getDevice().getHandle().adapterInfo;
+      if (
+        /swiftshader/i.test(
+          `${info?.vendor} ${info?.architecture} ${info?.description}`
+        )
+      ) {
+        context.skip('The volume ray cast needs a hardware adapter.');
+      }
+      const interactor = gc.registerResource(
+        vtkRenderWindowInteractor.newInstance()
+      );
+      interactor.setView(view);
+      interactor.initialize();
+      lookDownZ(renderer);
+      // The mesh cuts the volume in half and reaches the bottom edge, so a
+      // wrong opaque depth lookup shows as volume colour over the mesh.
+      addRectangle(gc, renderer, [-30, -100], [70, 10], 0, [0.9, 0.9, 0.9]);
+      addVolume(gc, renderer);
+
+      const scene = { renderWindow, view, forwardPass, renderer };
+      const full = show(scene);
+      await poison(scene);
+      forwardPass.setImageReductionFactor(2);
+      const half = show(scene);
+
+      expect(poisonPixels(half)).toBe(0);
+      const difference = compareBlocks(full, half);
+      const edges = flatEdgeDifference(full, half);
+      report('volume factor 2 vs 1', { ...difference, edges });
+      expect(difference.mean).toBeLessThan(3);
+      expect(difference.max).toBeLessThan(64);
+      expect(edges.max).toBeLessThanOrEqual(2);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
