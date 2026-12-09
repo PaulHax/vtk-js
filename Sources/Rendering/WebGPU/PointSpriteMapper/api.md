@@ -67,9 +67,10 @@ own; choose `pageTupleCount` near the typical tile size to limit the unused
 tail of each tile's last page. Camera moves, recentring and new ranges upload
 no tuples, only the 16-byte page translations when they change.
 
-Page points are opaque: their alpha byte is ignored, the mapper reports
-itself opaque, and with an actor opacity of 1 the points draw in the opaque
-pass without blending and write depth. The pipeline is chosen per mapper:
+By default page points are opaque: their alpha byte is ignored, the mapper
+reports itself opaque, and with an actor opacity of 1 the points draw in the
+opaque pass without blending and write depth. The pipeline is chosen per
+mapper:
 
 - When every drawn range has a fade of 1 or -1, square points draw without a
   fragment `discard`, so they keep early depth rejection. Round points
@@ -83,3 +84,56 @@ Several mappers can bind the same storage in one view, for example one for
 the one-pixel tiles, which then get the point list, and one for the rest.
 `order` and `gpuSort` are not available with point pages, and they need a
 `scaleFactor` of 0.
+
+## Translucent point pages
+
+`alphaMode: 'blend'` makes the alpha byte of each tuple, written by
+`packPointTuples` from RGBA colours, the point's opacity:
+
+```js
+mapper.setPreparedPointPages({
+  storage,
+  ranges,
+  rangeAttributes,
+  alphaMode: 'blend', // default 'opaque'
+});
+```
+
+The mapper then reports itself translucent, so the actor draws in the
+renderer's translucent pass, never in the opaque pass. A point's alpha is
+its byte over 255 times the actor opacity. A point of alpha 0 draws no
+fragment. No translucent pass writes depth, so blended points never hide
+anything drawn after them, while opaque geometry in front of them hides them.
+Points are drawn in the order of `ranges`, then of their slots, and are not
+sorted:
+
+- Under the default order-independent pass, overlapping points blend
+  without regard to order through weighted averaging, so the image does not
+  depend on the order. A single point of alpha `a` over a background gives
+  `a * colour + (1 - a) * background`, as alpha blending does; where points
+  overlap, the result approximates their composite, weighted towards nearer
+  points.
+- Under `vtkWebGPUSourceOverTranslucentPass`, each point is blended over
+  what is already drawn, in draw order. Where translucent points overlap,
+  a point drawn later appears in front even when it is farther away. Order
+  the ranges back to front, as far as tiles allow, to limit these errors.
+
+The other options keep their meaning:
+
+- `rangeAttributes`: sizes are unchanged, and a fade strictly between -1 and
+  1 still removes pixels by the ordered dither, now in the translucent pass.
+- `rangeOpacities`, one value in [0, 1] per range as for Gaussian pages,
+  multiplies the alpha of each range's points; ranges that share a page need
+  the same value, and a range at 0 draws nothing. Without `alphaMode:
+  'blend'` point pages reject it.
+- `circle` discards the corners of round points; square points blend their
+  whole square. Blended points always draw as quads, never as a point list.
+- `emissive` keeps drawing additively, weighted by alpha, in the opaque pass.
+- Point pages draw nothing for the hardware selector, opaque or blended, so
+  they cannot be picked.
+
+A mapper draws all its pages in one mode, because an actor draws in either
+the opaque or the translucent pass. For tiles of both kinds, use two
+mappers, each with its own actor, binding the same storage: one with the
+opaque pages, which keep the opaque pass, its fast paths and depth writes,
+and one with `alphaMode: 'blend'` and the translucent pages.

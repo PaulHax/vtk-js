@@ -29,11 +29,16 @@ function vtkPointSpriteMapper(publicAPI, model) {
       normalizePointCount(value, model.maximumPointCount)
     );
 
-  // Point page tuples are drawn opaque; their alpha byte is ignored.
-  publicAPI.getIsOpaque = () =>
-    publicAPI
-      .getPreparedPointPages()
-      ?.storage?.isA?.('vtkWebGPUPointPageStorage') || superClass.getIsOpaque();
+  // Point page tuples are drawn opaque, ignoring their alpha byte, unless
+  // alphaMode is 'blend'.
+  publicAPI.getIsOpaque = () => {
+    const pages = publicAPI.getPreparedPointPages();
+    return (
+      (pages?.storage?.isA?.('vtkWebGPUPointPageStorage') &&
+        pages.alphaMode !== 'blend') ||
+      superClass.getIsOpaque()
+    );
+  };
 }
 
 // ----------------------------------------------------------------------------

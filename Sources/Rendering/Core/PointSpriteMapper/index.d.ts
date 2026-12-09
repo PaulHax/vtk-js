@@ -21,7 +21,8 @@ export type PreparedPointSpritePages = {
    * pointSize is in pixels and replaces the actor point size; worldSize is
    * in model units and replaces the mapper worldSize (0 sizes in pixels);
    * fade in [-1, 1] is the fraction of pixels drawn, by 4x4 ordered
-   * dithering in the opaque pass: 1 or -1 draws the range, 0 skips it, f in
+   * dithering in the pass the points draw in: 1 or -1 draws the range, 0
+   * skips it, f in
    * (0, 1) keeps the pixels whose dither threshold is below f and f in
    * (-1, 0) those whose threshold is at least 1 + f, so ranges at f and
    * f - 1 cover complementary pixels. pointSizeScale applies to both sizes.
@@ -31,6 +32,21 @@ export type PreparedPointSpritePages = {
    * point size and the mapper worldSize.
    */
   readonly rangeAttributes?: Float32Array;
+  /**
+   * 'opaque', the default, ignores the alpha byte of the tuples and draws
+   * in the opaque pass with depth writes. 'blend' uses the alpha byte, times
+   * the actor opacity, as each point's opacity and draws in the translucent
+   * pass, unsorted and without depth writes; a point of alpha 0 draws
+   * nothing. One mapper draws all its pages in one mode, so opaque and
+   * translucent tiles need a mapper each.
+   */
+  readonly alphaMode?: 'opaque' | 'blend';
+  /**
+   * With alphaMode 'blend' only: Float32 values in [0, 1], one per range,
+   * multiplying the alpha of the range's points. Ranges that share a page
+   * need the same value; a range at 0 draws nothing.
+   */
+  readonly rangeOpacities?: Float32Array;
   /** Prop bounds; without them the prop has no bounds. */
   readonly bounds?: Bounds;
 };
@@ -103,9 +119,9 @@ export type vtkPointSpriteMapper = vtkPointGaussianMapper & {
 
   /**
    * Draw points from caller-owned WebGPU page storage. With point page
-   * storage (scaleFactor 0, ranges only), the points are opaque, draw in the
-   * opaque pass and can carry per-range sizes and fades; see
-   * PreparedPointSpritePages. Gaussian page storage keeps the behaviour of
+   * storage (scaleFactor 0, ranges only), the points are opaque and draw in
+   * the opaque pass unless alphaMode is 'blend', and can carry per-range
+   * sizes and fades; see PreparedPointSpritePages. Gaussian page storage keeps the behaviour of
    * vtkPointGaussianMapper. maximumPointCount limits the points drawn across
    * all ranges. OpenGL views ignore it. Pass null to return to the input data.
    */
