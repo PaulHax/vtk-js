@@ -111,6 +111,8 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * space and composition policy; normalized targets need premultiplied alpha
    * to preserve color range before blending. OpacityArray, when specified,
    * replaces this array's alpha as with ordinary mapped colors.
+   * VTK C++ reaches direct colors through the DIRECT_SCALARS color mode,
+   * which converts them to bytes.
    * This vtk.js extension defaults to null, preserving mapped color behavior.
    */
   setDirectColorArray(name: Nullable<string>): boolean;
@@ -128,6 +130,8 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * Call modified() after editing the array in place. Hardware selection
    * returns input point ids. Ignored for simple points (scaleFactor zero).
    * This vtk.js extension does not sort points or select a blending policy.
+   * VTK C++ draws the points listed by the verts cell array instead; here
+   * only the order is uploaded when it changes.
    * Default is null, which uses the ordinary attribute-buffer rendering path.
    */
   setPointOrder(pointOrder: Nullable<vtkDataArray>): boolean;
@@ -413,6 +417,10 @@ export type vtkPointGaussianMapper = vtkMapper & {
    * covariance, so splats smaller than a pixel are filtered rather than
    * aliased. 0.3 is the usual value. Default is 0. Has no effect on point
    * sprites or OpenGL.
+   * This vtk.js extension is the low-pass matrix in pixel units, so it does
+   * not depend on the view size: v square pixels in a view of W by H pixels
+   * equal a low-pass matrix of (4v / W^2, 0, 4v / H^2). Both are added when
+   * both are set.
    * @param {Number} screenDilation
    */
   setScreenDilation(screenDilation: number): boolean;
