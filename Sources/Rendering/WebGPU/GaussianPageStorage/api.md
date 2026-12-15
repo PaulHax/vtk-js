@@ -37,6 +37,51 @@ whose alpha is unused. Tuple `t` of page `p` lives at slot
 tuples inside one allocated page and returns the bytes it queued, which is
 the only tuple upload the storage performs.
 
+## Spherical harmonics
+
+Choose `harmonicDegree` when creating storage. Degree 0 (default) reads
+color from the tuple alone. Higher degrees allocate a separate buffer
+indexed by the same page and slot.
+
+| Degree | Basis terms per vertex | RGB bytes per point | Padded stride |
+| ------ | ---------------------- | ------------------- | ------------- |
+| 1      | 3                      | 9                   | 12            |
+| 2      | 8                      | 24                  | 24            |
+| 3      | 15                     | 45                  | 48            |
+
+Write the base RGB term `0.5 + 0.28209479 * dc` without clamping. Encode
+the remaining terms in KHR/SPZ order as signed RGB bytes multiplied by 128. Use `packGaussianHarmonics` to pad each point to a word boundary.
+
+A point starts at byte `(page * pageTupleCount + slot) * getHarmonicsTupleBytes()`.
+
+```js
+import Pages, {
+  packGaussianHarmonics,
+  packGaussianTuples,
+} from '@kitware/vtk.js/Rendering/WebGPU/GaussianPageStorage';
+
+const degree = 3;
+const pages = Pages.newInstance({
+  pageCount: 128,
+  pageTupleCount: 8192,
+  harmonicDegree: degree,
+});
+pages.attachDevice(view.getDevice());
+const slot = pages.allocatePage();
+const tuples = packGaussianTuples({ count, positions, colors });
+const lighting = packGaussianHarmonics({ count, degree, coefficients });
+pages.writeTuples(slot, 0, tuples);
+pages.writeHarmonics(slot, 0, lighting);
+pages.setPageHarmonicsFrame(slot, sceneToTileRotation);
+```
+
+Page frames default to identity. For placed tiles, supply the inverse of
+the linear placement transform in row-major order. The mapper cancels
+the actor transform and normalizes the direction in the page frame.
+
+Both buffers share a lifetime and grow together. Editing coefficients
+or frames leaves the contents revision and depth order intact.
+
 ## Ownership and release
 
 The caller owns allocation, byte accounting, sorting and the schedule of

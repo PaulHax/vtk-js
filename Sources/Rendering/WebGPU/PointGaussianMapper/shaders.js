@@ -5,6 +5,76 @@ fn powerOpacityRadius(opacity: f32) -> f32 {
 }
 `;
 
+// KHR/SPZ basis order. Tuple RGB supplies the constant term.
+const BASIS_COUNT = [
+  '-0.4886025119029199 * y',
+  '0.4886025119029199 * z',
+  '-0.4886025119029199 * x',
+  '1.092548430592079 * x * y',
+  '-1.092548430592079 * y * z',
+  '0.31539156525252 * (2.0 * z * z - x * x - y * y)',
+  '-1.092548430592079 * x * z',
+  '0.5462742152960395 * (x * x - y * y)',
+  '-0.5900435899266435 * y * (3.0 * x * x - y * y)',
+  '2.890611442640554 * x * y * z',
+  '-0.4570457994644657 * y * (4.0 * z * z - x * x - y * y)',
+  '0.3731763325901154 * z * (2.0 * z * z - 3.0 * x * x - 3.0 * y * y)',
+  '-0.4570457994644657 * x * (4.0 * z * z - x * x - y * y)',
+  '1.445305721320277 * z * (x * x - y * y)',
+  '-0.5900435899266435 * x * (x * x - 3.0 * y * y)',
+];
+const WORDS_PER_SPLAT = [0, 3, 6, 12];
+
+// Sign-extend each packed channel before applying the basis weights.
+export function harmonicsDeclarations(shOrder) {
+  const termCount = (shOrder + 1) ** 2 - 1;
+  return `
+const harmonicsWords = ${WORDS_PER_SPLAT[shOrder]}u;
+
+fn harmonicCoefficient(base: u32, i: u32) -> f32 {
+  let word = splatHarmonics[base + i / 4u];
+  return f32(bitcast<i32>(word << (24u - 8u * (i % 4u))) >> 24u);
+}
+
+fn harmonicsColor(slot: u32, direction: vec3f) -> vec3f {
+  let squaredLength = dot(direction, direction);
+  var unitDirection = vec3f(0.0, 0.0, 1.0);
+  if (squaredLength > 0.0) { unitDirection = direction * inverseSqrt(squaredLength); }
+  let x = unitDirection.x;
+  let y = unitDirection.y;
+  let z = unitDirection.z;
+  var basis = array<f32, ${termCount}>(
+    ${BASIS_COUNT.slice(0, termCount).join(',\n    ')}
+  );
+  let base = slot * harmonicsWords;
+  var rgb = vec3f(0.0);
+  for (var i = 0u; i < ${termCount}u; i++) {
+    rgb += basis[i] * vec3f(
+      harmonicCoefficient(base, 3u * i),
+      harmonicCoefficient(base, 3u * i + 1u),
+      harmonicCoefficient(base, 3u * i + 2u)
+    );
+  }
+  return rgb / 128.0;
+}
+`;
+}
+
+// Normalize in page space so nonuniform actor scale is accounted for.
+export const harmonicsEvaluation = `  {
+    let firstColumn = 1u + 3u * (index / splatUBO.PageTuples);
+    let frame = mat3x3f(
+      harmonicsFrames[firstColumn].xyz,
+      harmonicsFrames[firstColumn + 1u].xyz,
+      harmonicsFrames[firstColumn + 2u].xyz
+    );
+    let direction = frame * (scPosition - harmonicsFrames[0].xyz);
+    output.color = vec4f(
+      max(vec3f(0.0), output.color.rgb + harmonicsColor(index, direction)),
+      output.color.a
+    );
+  }`;
+
 export const vertexShader = `
 //VTK::Renderer::Dec
 //VTK::Mapper::Dec

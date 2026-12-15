@@ -94,6 +94,14 @@ multiplies the alpha the kernel produces and leaves the kernel's shape
 alone. An alpha below `alphaCutoff` after the multiplication is skipped.
 Point page storage does not take range opacities.
 
+## View-dependent color
+
+At degrees 1 to 3, the vertex shader normalizes the eye-to-splat vector
+in the [page basis](../GaussianPageStorage/api.md). Each channel gains
+`sum(Y_i(direction) * coefficient_i / 128)` with a lower bound of zero
+on the final color. KHR and SPZ order begins with `0.4886 * (-y, z, -x)`.
+Degree 0 uses the original bindings.
+
 ## GPU sorting for prepared pages
 
 With a WebGPU ForwardPass and the source-over translucent pass, set

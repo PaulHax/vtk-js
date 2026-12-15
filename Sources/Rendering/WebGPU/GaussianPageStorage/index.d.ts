@@ -1,5 +1,5 @@
 import { vtkObject } from '../../../interfaces';
-import { Vector3 } from '../../../types';
+import { Matrix3x3, Vector3 } from '../../../types';
 import vtkWebGPUBuffer from '../Buffer';
 import vtkWebGPUDevice from '../Device';
 
@@ -7,6 +7,12 @@ import vtkWebGPUDevice from '../Device';
 export const TUPLE_FLOATS: 16;
 /** Bytes per tuple. */
 export const TUPLE_BYTES: 64;
+/** Signed bytes per point before padding, by degree. */
+export const HARMONICS_COEFFICIENTS: readonly [0, 9, 24, 45];
+/** Bytes per point after alignment, by degree. */
+export const HARMONICS_TUPLE_BYTES: readonly [0, 12, 24, 48];
+
+export type HarmonicDegree = 0 | 1 | 2 | 3;
 
 export type GaussianTupleArrays = {
   count: number;
@@ -28,6 +34,21 @@ export type GaussianTupleArrays = {
  */
 export function packGaussianTuples(arrays: GaussianTupleArrays): Float32Array;
 
+export type GaussianHarmonicsArrays = {
+  count: number;
+  degree: 1 | 2 | 3;
+  /**
+   * Unpadded RGB triples in basis order, starting with term 1.
+   * Scale each channel by 128 and store it as a signed byte.
+   */
+  coefficients: ArrayLike<number>;
+};
+
+/** Pad each point to a four-byte boundary. */
+export function packGaussianHarmonics(
+  arrays: GaussianHarmonicsArrays
+): Int8Array;
+
 export type IGaussianPageStorageInitialValues = {
   /** Tuples per page. Default 65536. */
   pageTupleCount?: number;
@@ -35,12 +56,18 @@ export type IGaussianPageStorageInitialValues = {
   pageCount?: number;
   /** GPU buffer label. Default 'gaussianPages'. */
   label?: string;
+  /**
+   * Allocate coefficients for this degree. Leave at zero for tuple
+   * colors.
+   */
+  harmonicDegree?: HarmonicDegree;
 };
 
 export type vtkWebGPUGaussianPageStorage = vtkObject & {
   getPageTupleCount(): number;
   getPageCount(): number;
   getLabel(): string;
+  getHarmonicDegree(): HarmonicDegree;
 
   /** Bytes per page: pageTupleCount * 64. */
   getPageByteLength(): number;
@@ -74,14 +101,7 @@ export type vtkWebGPUGaussianPageStorage = vtkObject & {
   /** One byte per page, 1 when the page is allocated, by reference. */
   getAllocationByReference(): Uint8Array;
 
-  /**
-   * Create the GPU buffer on this device, unless it already exists there.
-   * Each new buffer starts a generation with zeroed pages; allocations and
-   * origins carry over. A mapper attaches its own device before drawing, so
-   * callers compare getGeneration() with the generation they wrote at. The
-   * buffer lives on one device at a time: views on different devices need
-   * separate storages.
-   */
+  /** Bind storage to the device and allocate both buffers as needed. */
   attachDevice(device: vtkWebGPUDevice): number;
   getDevice(): vtkWebGPUDevice | null;
   /** Zero until a buffer exists, then incremented by every new buffer. */
@@ -98,14 +118,44 @@ export type vtkWebGPUGaussianPageStorage = vtkObject & {
   writeTuples(page: number, firstTuple: number, tuples: Float32Array): number;
 
   /**
-   * Add pages at the end, up to pageCount. Existing pages keep their slots,
-   * allocations, origins and contents: the GPU copies them into a larger
-   * buffer, so ranges and orders over them stay valid and the generation is
-   * unchanged. Returns false when the storage already has pageCount pages.
-   * Throws when asked to shrink or when the buffer would exceed the device
-   * limits.
+   * Expand capacity while preserving slots, origins, frames, depth order
+   * and generation. Equal sizes return false. Smaller sizes or sizes above
+   * device limits throw.
    */
   grow(pageCount: number): boolean;
+
+  /** Bytes per padded point. Degree zero returns 0. */
+  getHarmonicsTupleBytes(): number;
+  /** Total padded coefficient bytes per page. */
+  getHarmonicsPageByteLength(): number;
+  /** Null until the device has a coefficient buffer. */
+  getHarmonicsBuffer(): vtkWebGPUBuffer | null;
+
+  /**
+   * Write packed data to an allocated harmonics page. Returns bytes written.
+   * Positions stay fixed, preserving the sort order and
+   * contents revision.
+   */
+  writeHarmonics(
+    pointPage: number,
+    tupleStart: number,
+    payload: Int8Array
+  ): number;
+
+  /**
+   * Map model directions into the page basis with a row-major 3x3 matrix.
+   * Use the inverse linear placement for tiles. Pages default to identity.
+   * Enable harmonics first.
+   */
+  setPageHarmonicsFrame(
+    pointPage: number,
+    frameState: Matrix3x3 | ArrayLike<number>
+  ): void;
+  getPageHarmonicsFrame(pointPage: number): Matrix3x3;
+  /** Revision of the page transforms, independent of sorting. */
+  getHarmonicsFrameRevision(): number;
+  /** Read-only view of row-major transforms indexed by page. */
+  getPageHarmonicsFramesByReference(): Float64Array;
 
   /** Destroy the GPU buffer. The next attachDevice starts a new generation. */
   releaseGraphicsResources(): void;
@@ -125,6 +175,8 @@ declare const vtkWebGPUGaussianPageStorage: {
   newInstance: typeof newInstance;
   extend: typeof extend;
   packGaussianTuples: typeof packGaussianTuples;
+  packGaussianHarmonics: typeof packGaussianHarmonics;
   TUPLE_BYTES: typeof TUPLE_BYTES;
+  HARMONICS_TUPLE_BYTES: typeof HARMONICS_TUPLE_BYTES;
 };
 export default vtkWebGPUGaussianPageStorage;

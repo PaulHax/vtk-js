@@ -9,13 +9,12 @@ export function requireCount(value, name) {
 }
 
 /**
- * Adds fixed-size tuple pages in one WebGPU storage buffer to a vtk object.
- * The layout declares the bytes per tuple, the typed array types writeTuples
- * accepts, and the subject used in error messages. The caller pushes its own
- * class name onto the hierarchy.
+ * The layout controls tuple size and input types. An optional second
+ * buffer follows the same slots and generation. The caller chooses which
+ * plane operations to expose.
  */
 export function extendPageStorage(publicAPI, model, initialValues, layout) {
-  const { tupleBytes, arrayTypes, subject, tupleError } = layout;
+  const { subject, plane } = layout;
   Object.assign(
     model,
     {
@@ -45,33 +44,69 @@ export function extendPageStorage(publicAPI, model, initialValues, layout) {
   let buffer = null;
   let contentsRevision = 0;
 
-  const pageBytes = model.pageTupleCount * tupleBytes;
+  const primaryPageBytes = model.pageTupleCount * layout.tupleBytes;
+  const planeBytesPerPage = model.pageTupleCount * (plane?.tupleBytes ?? 0);
+  let surfaceBuffer = null;
 
   function requirePage(page) {
     if (!Number.isInteger(page) || page < 0 || page >= model.pageCount) {
-      throw new Error(`Page ${page} is outside the storage.`);
+      throw new Error(`Page index ${page} is out of range.`);
     }
     return page;
   }
 
-  function bufferLimit(device) {
-    const { limits } = device.getHandle();
-    return Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize);
+  function checkBufferLimits(device, pageCount) {
+    const { maxBufferSize, maxStorageBufferBindingSize } =
+      device.getHandle().limits;
+    const limit = Math.min(maxBufferSize, maxStorageBufferBindingSize);
+    if (pageCount * Math.max(primaryPageBytes, planeBytesPerPage) > limit) {
+      throw new Error(
+        `${subject} page storage exceeds the WebGPU buffer limit.`
+      );
+    }
   }
 
-  function createBuffer(device) {
-    const next = vtkWebGPUBuffer.newInstance({ device, label: model.label });
-    /* eslint-disable no-undef */
-    next.create(
-      publicAPI.getByteLength(),
-      GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
-    );
-    /* eslint-enable no-undef */
-    return next;
+  function resizeBuffers(device, pageCount) {
+    const encoder =
+      buffer &&
+      device.getHandle().createCommandEncoder({
+        label: `${subject} page storage growth`,
+      });
+
+    function allocate(previous, label, bytesPerPage) {
+      const next = vtkWebGPUBuffer.newInstance({ device, label });
+      next.create(
+        bytesPerPage * pageCount,
+        GPUBufferUsage.STORAGE |
+          GPUBufferUsage.COPY_DST |
+          GPUBufferUsage.COPY_SRC
+      );
+      encoder?.copyBufferToBuffer(
+        previous.getHandle(),
+        0,
+        next.getHandle(),
+        0,
+        model.pageCount * bytesPerPage
+      );
+      return next;
+    }
+
+    const next = allocate(buffer, model.label, primaryPageBytes);
+    const nextPlaneBuffer = plane
+      ? allocate(surfaceBuffer, plane.label, planeBytesPerPage)
+      : null;
+    if (encoder) {
+      device.getHandle().queue.submit([encoder.finish()]);
+      buffer.getHandle().destroy();
+      surfaceBuffer?.getHandle().destroy();
+    }
+    buffer = next;
+    surfaceBuffer = nextPlaneBuffer;
+    contentsRevision++;
   }
 
-  publicAPI.getPageByteLength = () => pageBytes;
-  publicAPI.getByteLength = () => pageBytes * model.pageCount;
+  publicAPI.getPageByteLength = () => primaryPageBytes;
+  publicAPI.getByteLength = () => primaryPageBytes * model.pageCount;
   publicAPI.getSlotCount = () => model.pageTupleCount * model.pageCount;
   publicAPI.getAllocatedPageCount = () =>
     allocated.reduce((count, used) => count + used, 0);
@@ -82,6 +117,7 @@ export function extendPageStorage(publicAPI, model, initialValues, layout) {
   publicAPI.allocatePage = () => {
     const page = allocated.indexOf(0);
     if (page < 0) return null;
+    layout.resetPage?.(page);
     allocated[page] = 1;
     origins.fill(0, page * 3, page * 3 + 3);
     publicAPI.modified();
@@ -118,26 +154,22 @@ export function extendPageStorage(publicAPI, model, initialValues, layout) {
 
   publicAPI.attachDevice = (device) => {
     if (device === model.device && buffer) return model.generation;
+    checkBufferLimits(device, model.pageCount);
     publicAPI.releaseGraphicsResources();
-    if (publicAPI.getByteLength() > bufferLimit(device)) {
-      throw new Error(
-        `${subject} page storage exceeds the WebGPU buffer limit.`
-      );
-    }
-    buffer = createBuffer(device);
+    resizeBuffers(device, model.pageCount);
     model.device = device;
     model.generation++;
-    contentsRevision++;
     publicAPI.modified();
     return model.generation;
   };
 
-  publicAPI.writeTuples = (page, firstTuple, tuples) => {
+  function uploadTuples(target, format, page, firstTuple, tuples) {
+    const { tupleBytes, arrayTypes, tupleError } = format;
     requirePage(page);
     if (!allocated[page]) {
       throw new Error(`Page ${page} is not allocated.`);
     }
-    if (!buffer) {
+    if (!target) {
       throw new Error(`${subject} page storage has no device.`);
     }
     if (
@@ -154,62 +186,48 @@ export function extendPageStorage(publicAPI, model, initialValues, layout) {
     ) {
       throw new Error(`${subject} tuples must fit inside their page.`);
     }
-    const byteOffset = page * pageBytes + firstTuple * tupleBytes;
+    const byteOffset = (page * model.pageTupleCount + firstTuple) * tupleBytes;
     model.device
       .getHandle()
       .queue.writeBuffer(
-        buffer.getHandle(),
+        target.getHandle(),
         byteOffset,
         tuples.buffer,
         tuples.byteOffset,
         tuples.byteLength
       );
-    contentsRevision++;
     return tuples.byteLength;
+  }
+
+  publicAPI.writeTuples = (pointPage, tupleStart, pointTuples) => {
+    const written = uploadTuples(
+      buffer,
+      layout,
+      pointPage,
+      tupleStart,
+      pointTuples
+    );
+    contentsRevision++;
+    return written;
   };
 
-  // Adds pages at the end. Existing slots, allocations and origins keep their
-  // numbers, and the GPU copies the existing pages into the larger buffer,
-  // so orders and ranges over the old pages stay valid and nothing is
-  // uploaded from the CPU. The generation is unchanged.
+  // Keep slot numbers stable across growth to preserve the sort.
   publicAPI.grow = (pageCount) => {
     requireCount(pageCount, 'pageCount');
     if (pageCount < model.pageCount) {
       throw new Error(`${subject} page storage cannot shrink.`);
     }
     if (pageCount === model.pageCount) return false;
-    const previousBytes = publicAPI.getByteLength();
-    if (buffer && pageCount * pageBytes > bufferLimit(model.device)) {
-      throw new Error(
-        `${subject} page storage exceeds the WebGPU buffer limit.`
-      );
-    }
+    if (buffer) checkBufferLimits(model.device, pageCount);
     const nextAllocated = new Uint8Array(pageCount);
     nextAllocated.set(allocated);
     const nextOrigins = new Float64Array(pageCount * 3);
     nextOrigins.set(origins);
+    if (buffer) resizeBuffers(model.device, pageCount);
+    layout.growPages?.(pageCount);
     allocated = nextAllocated;
     origins = nextOrigins;
     model.pageCount = pageCount;
-    if (buffer) {
-      const next = createBuffer(model.device);
-      const device = model.device.getHandle();
-      const encoder = device.createCommandEncoder({
-        label: `${subject} page storage growth`,
-      });
-      encoder.copyBufferToBuffer(
-        buffer.getHandle(),
-        0,
-        next.getHandle(),
-        0,
-        previousBytes
-      );
-      device.queue.submit([encoder.finish()]);
-      // Submitted copies and draws finish before the old buffer is freed.
-      buffer.getHandle().destroy();
-      buffer = next;
-      contentsRevision++;
-    }
     publicAPI.modified();
     return true;
   };
@@ -220,6 +238,8 @@ export function extendPageStorage(publicAPI, model, initialValues, layout) {
     if (!buffer) return;
     buffer.getHandle().destroy();
     buffer = null;
+    surfaceBuffer?.getHandle().destroy();
+    surfaceBuffer = null;
     model.device = null;
     publicAPI.modified();
   };
@@ -228,6 +248,16 @@ export function extendPageStorage(publicAPI, model, initialValues, layout) {
     publicAPI.releaseGraphicsResources,
     publicAPI.delete
   );
+
+  return {
+    getPlaneBuffer: () => surfaceBuffer,
+    getPlanePageByteLength: () => planeBytesPerPage,
+    // Only writes to the primary buffer invalidate depth order.
+    writePlaneTuples: (page, firstTuple, tuples) => {
+      if (!plane) throw new Error('This storage has no coefficient plane.');
+      return uploadTuples(surfaceBuffer, plane, page, firstTuple, tuples);
+    },
+  };
 }
 
 export default { extendPageStorage, requireCount };
