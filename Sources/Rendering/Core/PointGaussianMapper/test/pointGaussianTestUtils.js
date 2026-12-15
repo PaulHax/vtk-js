@@ -123,6 +123,50 @@ export function countLitAlong(image, { row, column }) {
   return count;
 }
 
+// Count all changed pixels, but measure RGB error only in flat regions.
+export function compareAwayFromEdges(
+  referenceImage,
+  framePixels,
+  sampleRadius = 2
+) {
+  const { data: testData, width, height } = referenceImage;
+  const isFlat = (x, y, center) => {
+    const right = Math.min(width - 1, x + sampleRadius);
+    const bottom = Math.min(height - 1, y + sampleRadius);
+    for (let row = Math.max(0, y - sampleRadius); row <= bottom; row++) {
+      for (let col = Math.max(0, x - sampleRadius); col <= right; col++) {
+        const offset = (row * width + col) * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          if (testData[offset + channel] !== testData[center + channel])
+            return false;
+        }
+      }
+    }
+    return true;
+  };
+  let max = 0;
+  let pixels = 0;
+  let changedPixels = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      let delta = 0;
+      for (let c = 0; c < 3; c++) {
+        delta = Math.max(
+          delta,
+          Math.abs(testData[i + c] - framePixels.data[i + c])
+        );
+      }
+      if (delta) changedPixels++;
+      if (isFlat(x, y, i)) {
+        pixels++;
+        max = Math.max(max, delta);
+      }
+    }
+  }
+  return { max, pixels, differing: changedPixels };
+}
+
 // The scene's hardware selector, set to pick points.
 export function createPointSelector({ renderWindow, view }) {
   renderWindow.render();

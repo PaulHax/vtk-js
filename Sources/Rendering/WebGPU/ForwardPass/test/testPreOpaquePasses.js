@@ -15,6 +15,8 @@ import vtkWebGPUTextureView from 'vtk.js/Sources/Rendering/WebGPU/TextureView';
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 import {
   capture,
+  compareAwayFromEdges,
+  countLitPixels,
   createWebGPUView,
   rgbaAt,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
@@ -178,7 +180,7 @@ function expectRGB(actual, expected) {
   const close = expected.every(
     (channel, i) => Math.abs(actual[i] - channel) <= 1
   );
-  expect(close, `${actual} is not ${expected}`).toBe(true);
+  expect(close, `RGB ${actual} differs from ${expected}`).toBe(true);
 }
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
@@ -270,6 +272,88 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(pass.calls).toEqual([right, right]);
     } finally {
       gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'samples the pre-pass texture with and without MSAA',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const renderTarget = resources.registerResource(
+        vtkRenderWindow.newInstance()
+      );
+      const sceneRenderer = resources.registerResource(
+        vtkRenderer.newInstance({ background: [0, 0, 1] })
+      );
+      renderTarget.addRenderer(sceneRenderer);
+      const { view: gpuView, forwardPass: forward } = await createView(
+        resources,
+        renderTarget
+      );
+      const gpuDevice = gpuView.getDevice().getHandle();
+
+      let rgb = [1, 0, 0, 1];
+      const renderPass = createClearPass(() => rgb);
+      addTextureCopyActor(resources, sceneRenderer, () => renderPass.texture);
+      forward.setPreOpaquePasses(sceneRenderer, [renderPass]);
+      // Rotate the square to force partial pixel coverage.
+      const surface = resources.registerResource(
+        vtkPlaneSource.newInstance({
+          origin: [-0.25, -0.25, 0.1],
+          point1: [0.25, -0.25, 0.1],
+          point2: [-0.25, 0.25, 0.1],
+        })
+      );
+      const surfaceMapper = resources.registerResource(vtkMapper.newInstance());
+      surfaceMapper.setInputConnection(surface.getOutputPort());
+      const square = resources.registerResource(vtkActor.newInstance());
+      square.setMapper(surfaceMapper);
+      square.getProperty().setLighting(false);
+      square.rotateZ(30);
+      sceneRenderer.addActor(square);
+      const captureValidated = async () => {
+        gpuDevice.pushErrorScope('validation');
+        const framePixels = await capture({
+          view: gpuView,
+          renderWindow: renderTarget,
+        });
+        expect(await gpuDevice.popErrorScope()).toBeNull();
+        return framePixels;
+      };
+
+      const cornerRGB = (image) => rgbaAt(image, 2, 2).slice(0, 3);
+      const singleSample = await captureValidated();
+      gpuView.setMultiSample(4);
+      const multisampled = await captureValidated();
+      const interior = compareAwayFromEdges(singleSample, multisampled);
+      expect(interior.pixels).toBeGreaterThan((VIEW_SIZE * VIEW_SIZE) / 2);
+      expect(interior.max).toBe(0);
+      expect(interior.differing).toBeGreaterThan(0);
+      const isPartiallyCovered = ([r, g, b]) =>
+        r === 255 && g === b && g > 0 && g < 255;
+      expect(countLitPixels(singleSample, isPartiallyCovered)).toBe(0);
+      expect(countLitPixels(multisampled, isPartiallyCovered)).toBeGreaterThan(
+        0
+      );
+      expectRGB(cornerRGB(multisampled), [255, 0, 0]);
+
+      rgb = [0, 1, 0, 1];
+      expectRGB(cornerRGB(await captureValidated()), [0, 255, 0]);
+
+      gpuView.releaseGraphicsResources();
+      rgb = [1, 1, 0, 1];
+      expectRGB(cornerRGB(await captureValidated()), [255, 255, 0]);
+
+      gpuView.setMultiSample(1);
+      rgb = [1, 0, 0, 1];
+      expect(Array.from((await captureValidated()).data)).toEqual(
+        Array.from(singleSample.data)
+      );
+      expect(renderPass.calls).toHaveLength(5);
+    } finally {
+      resources.releaseResources();
     }
   }
 );

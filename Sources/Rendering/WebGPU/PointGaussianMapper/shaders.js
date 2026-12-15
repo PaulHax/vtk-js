@@ -74,7 +74,17 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
 
   var corner = vec2f(f32(input.cornerId & 1u), f32(input.cornerId >> 1u)) * 2.0 - 1.0;
   if (pointPrimitive) { corner = vec2f(0.0); }
-  let ndc = center.xy / center.w;
+  var ndc = center.xy / center.w;
+  if (snapPointToPixel) {
+    // Snapping keeps all MSAA samples in one pixel.
+    // Rounding at an exact boundary depends on the rasterizer.
+    let scale = rendererUBO.renderScale;
+    let origin = rendererUBO.viewportOrigin * scale;
+    let size = max(rendererUBO.viewportSize * scale, vec2f(1.0));
+    let pixel = origin + vec2f(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y) * size;
+    let snapped = (floor(pixel) + vec2f(0.5) - origin) / size;
+    ndc = vec2f(2.0 * snapped.x - 1.0, 1.0 - 2.0 * snapped.y);
+  }
   var quadOffset: vec2f;
   if (splatUBO.ScaleFactor == 0.0) {
     // The point diameter in pixels.

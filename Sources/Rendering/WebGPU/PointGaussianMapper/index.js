@@ -201,6 +201,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let opaqueSprites = false;
   // One point primitive per sprite instead of an instanced quad.
   let pointPrimitive = false;
+  let snapToPixel = false;
   // Point pages whose alpha byte is blended (alphaMode 'blend').
   let pageAlpha = false;
   // Prepared pages bind caller-owned tuple storage; the mapper never writes
@@ -366,6 +367,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
       `const usePowerOpacity = ${powerOpacity};`,
       `const pointPrimitive = ${pointPrimitive};`,
+      `const snapPointToPixel = ${snapToPixel};`,
     ];
     vertex.setCode(
       vtkWebGPUShaderCache.substitute(
@@ -422,6 +424,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     if (compactSprites) model.pipelineHash += '-compact-sprites';
     if (opaqueSprites) model.pipelineHash += '-opaque';
     if (pointPrimitive) model.pipelineHash += '-points';
+    if (snapToPixel) model.pipelineHash += '-snapped';
   };
 
   publicAPI.getPipelineSettings = () => {
@@ -1064,6 +1067,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     model.topology = pointPrimitive ? 'point-list' : 'triangle-strip';
     model.numberOfVertices = pointPrimitive ? 1 : 4;
     const encoder = model.WebGPURenderer.getRenderEncoder();
+    snapToPixel =
+      pointPrimitive &&
+      (encoder.getPipelineSettings().multisample?.count ?? 1) > 1;
     publicAPI.setNumberOfInstances(count);
     publicAPI.prepareToDraw(encoder);
     encoder.registerDrawCallback(model.pipeline, publicAPI.draw, additive);
