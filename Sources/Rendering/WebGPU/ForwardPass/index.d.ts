@@ -31,12 +31,13 @@ export type WebGPUPreOpaquePass = {
   traverse(renNode: vtkWebGPURenderer, viewNode: vtkWebGPURenderWindow): void;
 
   /**
-   * Called from the forward pass's releaseGraphicsResources.
+   * Cleanup invokes this hook once per shared pass,
+   * including on device loss.
    */
   releaseGraphicsResources?(): void;
 
   /**
-   * A pass that reports itself deleted is not released.
+   * Skip the release hook on deleted passes.
    */
   isDeleted?(): boolean;
 };

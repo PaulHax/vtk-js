@@ -9,6 +9,7 @@ import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkSphereSource from 'vtk.js/Sources/Filters/Sources/SphereSource';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
+import { replaceDevice } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
 
 function addActor(gc, renderer, source, opacity) {
   const mapper = gc.registerResource(vtkMapper.newInstance());
@@ -314,5 +315,48 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     expect(timer.getFrameId()).toBeGreaterThanOrEqual(5);
     expect(timer.getDroppedFrameCount()).toBe(0);
     expect(timer.getLatestFrameTimes()).toBe(null);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'counts dropped frames and times the next device',
+  async (ctx) => {
+    const fixture = await createTimedScene(ctx);
+    const {
+      renderWindow: renderTarget,
+      view: gpuView,
+      timer: frameTimer,
+    } = fixture;
+    const deliveries = recordDeliveries(frameTimer);
+    const firstFrame = frameTimer.getFrameId() + 1;
+    frameTimer.setEnabled(true);
+    await renderUntilDelivered(fixture);
+
+    renderTarget.render();
+    renderTarget.render();
+    const lastFrame = frameTimer.getFrameId();
+    const previousDevice = gpuView.getDevice();
+    expect((await replaceDevice(fixture)).reason).toBe('destroyed');
+    expect(gpuView.getDevice()).not.toBe(previousDevice);
+
+    // Each submitted frame must be delivered or counted as dropped.
+    const completedFrames = deliveries.filter(
+      ({ frameId }) => frameId <= lastFrame
+    );
+    expect(completedFrames.length + frameTimer.getDroppedFrameCount()).toBe(
+      lastFrame - firstFrame + 1
+    );
+    expect(frameTimer.getDroppedFrameCount()).toBeGreaterThan(0);
+
+    expect(frameTimer.isSupported()).toBe(true);
+    const gpuDevice = gpuView.getDevice().getHandle();
+    gpuDevice.pushErrorScope('validation');
+    const nextFrame = await renderUntilDelivered(fixture);
+    expect(await gpuDevice.popErrorScope()).toBeNull();
+    expectValidFrameTimes(nextFrame);
+    expect(nextFrame.frameId).toBeGreaterThan(lastFrame);
+    expect(deliveries.filter(({ frameId }) => frameId <= lastFrame)).toEqual(
+      completedFrames
+    );
   }
 );

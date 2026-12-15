@@ -334,8 +334,7 @@ function vtkForwardPass(publicAPI, model) {
     model.volumes.push(volume);
   };
 
-  // Keyed by the vtkRenderer, so that the passes follow the renderer across
-  // view nodes and devices. The caller owns the passes.
+  // Renderer keys survive view and device replacement.
   model._preOpaquePasses = new Map();
 
   publicAPI.getPreOpaquePasses = (renderer) =>
@@ -359,17 +358,16 @@ function vtkForwardPass(publicAPI, model) {
   };
 
   publicAPI.releaseGraphicsResources = () => {
-    model._preOpaquePasses?.forEach((passes) =>
-      passes
-        .filter((pass) => !pass.isDeleted?.())
-        .forEach((pass) => pass.releaseGraphicsResources?.())
-    );
+    // Deduplicate shared passes before cleanup.
+    [...new Set([...(model._preOpaquePasses?.values() ?? [])].flat())]
+      .filter((pass) => !pass.isDeleted?.())
+      .forEach((pass) => pass.releaseGraphicsResources?.());
     model.opaquePass?.releaseGraphicsResources?.();
     model.translucentPass?.releaseGraphicsResources?.();
     model.volumePass?.releaseGraphicsResources?.();
 
     model.opaquePass = null;
-    // A caller-configured compositing pass also applies on a replacement device.
+    // Keep caller-supplied compositing on device replacement.
     if (model.translucentPass === model.defaultTranslucentPass) {
       model.translucentPass = null;
     }

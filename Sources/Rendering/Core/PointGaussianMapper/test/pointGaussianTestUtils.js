@@ -74,6 +74,24 @@ export async function createWebGPUView(gc, renderWindow, size) {
   return view;
 }
 
+export async function replaceDevice({ view: gpuView }) {
+  const once = (subscribe) =>
+    new Promise((resolve) => {
+      const subscription = subscribe((event) => {
+        subscription.unsubscribe();
+        resolve(event);
+      });
+    });
+
+  const lost = once(gpuView.onDeviceLost);
+  gpuView.getDevice().getHandle().destroy();
+  const info = await lost;
+  const ready = once(gpuView.onInitialized);
+  gpuView.initialize();
+  await ready;
+  return info;
+}
+
 // Looks at the origin from 10 units along +z, with a parallel projection when
 // given its scale: a view of N pixels then shows N / (2 * scale) pixels per
 // unit.

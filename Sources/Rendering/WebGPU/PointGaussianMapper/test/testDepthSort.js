@@ -9,6 +9,7 @@ import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianM
 import {
   createWebGPUView,
   lookDownZ,
+  replaceDevice,
   rgbaAt,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
@@ -480,6 +481,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
       } finally {
         sorter.release();
+        expect(sorter.getNearestDistance()).toBeNull();
       }
     } finally {
       gc.releaseResources();
@@ -539,6 +541,142 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect((await pixel())[0]).toBeGreaterThan(lit[0]);
     } finally {
       gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'rebuilds the expanded sort workspace after device loss',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    const validationErrors = [];
+    macro.setLoggerFunction('error', (...params) =>
+      validationErrors.push(params.join(' '))
+    );
+    try {
+      const fixture = await setup(resources, {
+        pageCount: 2,
+        pageTupleCount: 1000,
+      });
+      const { storage: pageStore, mapper: pointMapper } = fixture;
+      const smallPage = pageStore.allocatePage();
+      const largePage = pageStore.allocatePage();
+      const pointTuples = (total, z) =>
+        packGaussianTuples({
+          count: total,
+          positions: Array.from({ length: total }, () => [0, 0, z]).flat(),
+          scales: new Array(total * 3).fill(0.3),
+          opacities: new Array(total).fill(0.05),
+        });
+      const uploadPages = () => {
+        pageStore.writeTuples(smallPage, 0, pointTuples(10, 0));
+        pageStore.writeTuples(largePage, 0, pointTuples(1000, -0.5));
+      };
+      uploadPages();
+      const onFallback = vi.fn();
+      const gpuSort = { onFallback };
+      pointMapper.setPreparedPointPages({
+        storage: pageStore,
+        ranges: Uint32Array.of(smallPage, 0, 10),
+        gpuSort,
+      });
+      await waitForOrder(fixture);
+      const centerPixel = async () => {
+        fixture.renderWindow.render();
+        const {
+          colorValues: testData,
+          width,
+          height,
+        } = await fixture.view.getPixelsAsync();
+        return rgbaAt({ data: testData, width, height }, 32, 32);
+      };
+      const beforeGrowth = await centerPixel();
+
+      // The larger sort still awaits validation when the device disappears.
+      pointMapper.setPreparedPointPages({
+        storage: pageStore,
+        ranges: Uint32Array.of(smallPage, 0, 10, largePage, 0, 1000),
+        gpuSort,
+      });
+      fixture.renderWindow.render();
+      expect(fixture.viewMapper().getDepthSortResult().count).toBe(10);
+      const previousDevice = fixture.view.getDevice();
+      expect((await replaceDevice(fixture)).reason).toBe('destroyed');
+      await previousDevice.getHandle().lost;
+      expect(fixture.viewMapper().getDepthSortResult()).toBeNull();
+
+      pageStore.attachDevice(fixture.view.getDevice());
+      uploadPages();
+      const gpuDevice = fixture.view.getDevice().getHandle();
+      gpuDevice.pushErrorScope('validation');
+      while ((await waitForOrder(fixture)).count !== 1010) {
+        await new Promise(requestAnimationFrame);
+      }
+      const afterGrowth = await centerPixel();
+      expect(await gpuDevice.popErrorScope()).toBeNull();
+      expect(afterGrowth[0]).toBeGreaterThan(beforeGrowth[0]);
+      expect(onFallback).not.toHaveBeenCalled();
+      expect(validationErrors).toEqual([]);
+    } finally {
+      macro.setLoggerFunction('error', console.error);
+      resources.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'reports device loss to pending and idle sorters',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const fixture = await setup(resources, {
+        pageCount: 1,
+        pageTupleCount: 1000,
+      });
+      const { storage: pageStore, view: gpuView } = fixture;
+      pageStore.allocatePage();
+      const gpuBuffer = pageStore.getBuffer().getHandle();
+      const scratchLimit = 1024 * 1024;
+      const idleSorter = await createReadySorter(
+        gpuView,
+        pageStore,
+        [10, 1, 1],
+        scratchLimit
+      );
+      let notify;
+      const nextSignal = () =>
+        new Promise((resolve) => {
+          notify = resolve;
+        });
+      const pendingSorter = createDepthSorter(gpuView.getDevice(), () =>
+        notify?.()
+      );
+      try {
+        while (true) {
+          const signal = nextSignal();
+          if (pendingSorter.prepare(gpuBuffer, 10, 1, 1, scratchLimit)) break;
+          await signal;
+        }
+        const signal = nextSignal();
+        expect(pendingSorter.prepare(gpuBuffer, 1000, 1, 1, scratchLimit)).toBe(
+          false
+        );
+        const gpuDevice = gpuView.getDevice().getHandle();
+        gpuDevice.destroy();
+        await signal;
+        await gpuDevice.lost;
+
+        expect(pendingSorter.getFailure()).toMatch(/device was lost/);
+        expect(() =>
+          pendingSorter.prepare(gpuBuffer, 1000, 1, 1, scratchLimit)
+        ).toThrow(/device was lost/);
+        expect(idleSorter.getFailure()).toMatch(/device was lost/);
+      } finally {
+        pendingSorter.release();
+        idleSorter.release();
+      }
+    } finally {
+      resources.releaseResources();
     }
   }
 );
@@ -821,7 +959,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'starts a new workspace for a new gpuSort after a failed one',
+  'allocates a fresh workspace after a GPU sort fails',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
