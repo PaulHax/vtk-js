@@ -7,6 +7,7 @@ import vtkRenderer from '../../Core/Renderer';
 import vtkWebGPURenderEncoder from '../RenderEncoder';
 import vtkWebGPURenderer from '../Renderer';
 import vtkWebGPURenderWindow from '../RenderWindow';
+import vtkWebGPUTextureView from '../TextureView';
 import vtkWebGPUOpaquePass from '../OpaquePass';
 import vtkWebGPUOrderIndependentTranslucentPass from '../OrderIndependentTranslucentPass';
 import vtkWebGPUSourceOverTranslucentPass from '../SourceOverTranslucentPass';
@@ -30,13 +31,41 @@ export type WebGPUPreOpaquePass = {
    */
   traverse(renNode: vtkWebGPURenderer, viewNode: vtkWebGPURenderWindow): void;
 
+  /** Discard device state when the forward pass releases its resources. */
+  releaseGraphicsResources?(): void;
+
+  /** Return true to skip cleanup after deletion. */
+  isDeleted?(): boolean;
+};
+
+/** Opaque pass outputs. */
+export type WebGPUPostOpaquePassViews = {
+  /** Resolved color for sampling. */
+  colorTextureView: vtkWebGPUTextureView;
+
+  /** Render into this attachment to preserve multisampling. */
+  colorAttachmentTextureView: vtkWebGPUTextureView;
+
+  /** Depth shares the color attachment sample count. Sample it while detached. */
+  depthTextureView: vtkWebGPUTextureView;
+};
+
+/** Runs after opaque drawing and before blending. */
+export type WebGPUPostOpaquePass = {
+  /** Encode commands for this renderer. */
+  traverse(
+    rendererNode: vtkWebGPURenderer,
+    renderNode: vtkWebGPURenderWindow,
+    gpuViews: WebGPUPostOpaquePassViews
+  ): void;
+
   /**
    * Called from the forward pass's releaseGraphicsResources.
    */
   releaseGraphicsResources?(): void;
 
   /**
-   * A pass that reports itself deleted is not released.
+   * Skip the release hook on deleted passes.
    */
   isDeleted?(): boolean;
 };
@@ -148,10 +177,7 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
    */
   addVolume(volume: vtkWebGPUVolume): void;
 
-  /**
-   * Release the delegate passes, the pre-opaque passes and everything the
-   * final blit owns. The pre-opaque passes stay set.
-   */
+  /** Drop GPU state and keep the registered passes. */
   releaseGraphicsResources(): void;
 
   /**
@@ -177,6 +203,21 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
   setPreOpaquePasses(
     renderer: vtkRenderer,
     passes?: WebGPUPreOpaquePass[]
+  ): boolean;
+
+  /**
+   * List this renderer's post-opaque passes in draw order.
+   */
+  getPostOpaquePasses(sceneRenderer: vtkRenderer): WebGPUPostOpaquePass[];
+
+  /**
+   * Register caller-owned passes in draw order. They run before
+   * translucency and volumes. Clear the list to unregister them.
+
+   */
+  setPostOpaquePasses(
+    sceneRenderer: vtkRenderer,
+    renderPasses?: WebGPUPostOpaquePass[]
   ): boolean;
 
   /**

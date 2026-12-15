@@ -1,0 +1,231 @@
+import macro from 'vtk.js/Sources/macros';
+import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
+import vtkWebGPUFullScreenQuad from 'vtk.js/Sources/Rendering/WebGPU/FullScreenQuad';
+import vtkWebGPURenderEncoder from 'vtk.js/Sources/Rendering/WebGPU/RenderEncoder';
+import vtkWebGPUUniformBuffer from 'vtk.js/Sources/Rendering/WebGPU/UniformBuffer';
+
+const { vtkErrorMacro } = macro;
+
+// Match the depth scale and sample weight in vtkEDLShadeFS.glsl.
+const DEPTH_SCALE = 100;
+
+const fragmentShader = `
+//VTK::Renderer::Dec
+
+//VTK::Mapper::Dec
+
+//VTK::TCoord::Dec
+
+//VTK::RenderEncoder::Dec
+
+//VTK::IOStructs::Dec
+
+// Even indices lie on the axes.
+const sampleDirections = array<vec2f, 8>(
+  vec2f(1.0, 0.0),
+  vec2f(0.70710678, 0.70710678),
+  vec2f(0.0, 1.0),
+  vec2f(-0.70710678, 0.70710678),
+  vec2f(-1.0, 0.0),
+  vec2f(-0.70710678, -0.70710678),
+  vec2f(0.0, -1.0),
+  vec2f(0.70710678, -0.70710678)
+);
+
+// The projection uses canvas pixels, even for a reduced target.
+fn eyeDepth(samplePixel: vec2i, depth: f32) -> f32
+{
+  let canvasPixel =
+    (vec2f(samplePixel) + vec2f(0.5)) / rendererUBO.renderScale;
+  let clipXY = (canvasPixel - rendererUBO.viewportOrigin) /
+    rendererUBO.viewportSize * 2.0 - vec2f(1.0);
+  let eyePos = rendererUBO.SCVCMatrix *
+    (rendererUBO.PCSCMatrix * vec4f(clipXY.x, -clipXY.y, depth, 1.0));
+  return -eyePos.z / eyePos.w;
+}
+
+@fragment
+fn main(
+//VTK::IOStructs::Input
+)
+//VTK::IOStructs::Output
+{
+  var output: fragmentOutput;
+
+  let pixel = vec2i(input.fragPos.xy);
+  let pixelDepth = textureLoad(opaquePassDepthTexture, pixel, 0);
+  if (pixelDepth == 0.0) { discard; }
+
+  let renderScale = rendererUBO.renderScale;
+  let lowerBound = rendererUBO.viewportOrigin * renderScale;
+  let upperBound = (rendererUBO.viewportOrigin + rendererUBO.viewportSize) *
+    renderScale;
+  let firstTexel = vec2i(floor(lowerBound + vec2f(1e-3)));
+  let lastTexel = vec2i(ceil(upperBound - vec2f(1e-3))) - vec2i(1);
+
+  let isPerspective = rendererUBO.VCPCMatrix[2][3] != 0.0;
+  let frustumHeight = 2.0 / abs(rendererUBO.VCPCMatrix[1][1]);
+  let eyeZ = eyeDepth(pixel, pixelDepth);
+  let sampleRadius = max(vec2f(1.0), mapperUBO.radius * renderScale);
+  let directionStep = 8u / mapperUBO.neighbourCount;
+
+  var response = 0.0;
+  for (var i = 0u; i < 8u; i += directionStep)
+  {
+    let delta = round(sampleDirections[i] * sampleRadius);
+    let samplePixel = clamp(pixel + vec2i(delta), firstTexel, lastTexel);
+    if (all(samplePixel == pixel)) { continue; }
+    let depth = textureLoad(opaquePassDepthTexture, samplePixel, 0);
+    if (depth == 0.0) { continue; }
+    let neighborZ = eyeDepth(samplePixel, depth);
+    // Normalize by view height only for parallel cameras.
+
+    var depthGap = 0.0;
+    if (isPerspective) {
+      depthGap = log(max(eyeZ, 1e-30)) - log(max(neighborZ, 1e-30));
+    } else {
+      depthGap = (eyeZ - neighborZ) / frustumHeight;
+    }
+    let distance = length(vec2f(samplePixel - pixel) / renderScale);
+    response += max(0.0, depthGap) / distance;
+  }
+
+  let brightness = exp(-mapperUBO.responseScale * response);
+  var computedColor: vec4f = vec4f(brightness, brightness, brightness, 1.0);
+
+  //VTK::RenderEncoder::Impl
+  return output;
+}
+`;
+
+function createResources(device) {
+  const encoder = vtkWebGPURenderEncoder.newInstance({ label: 'edlPass' });
+  // WebGPU forbids sampling an attached depth texture.
+  encoder.setDescription({
+    colorAttachments: [{ view: null, loadOp: 'load', storeOp: 'store' }],
+  });
+  encoder.setPipelineHash('edl');
+  encoder.setPipelineSettings({
+    primitive: { cullMode: 'none' },
+    fragment: {
+      targets: [
+        {
+          format: 'rgba16float',
+          // Multiply RGB without changing opacity.
+          blend: {
+            color: { srcFactor: 'dst', dstFactor: 'zero' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one' },
+          },
+        },
+      ],
+    },
+  });
+
+  const uniforms = vtkWebGPUUniformBuffer.newInstance({ label: 'mapperUBO' });
+  uniforms.addEntry('responseScale', 'f32');
+  uniforms.addEntry('radius', 'f32');
+  uniforms.addEntry('neighbourCount', 'u32');
+  const quad = vtkWebGPUFullScreenQuad.newInstance();
+  quad.setDevice(device);
+  quad.setPipelineHash('edlfsq');
+  quad.setUBO(uniforms);
+  quad.setFragmentShaderTemplate(fragmentShader);
+  quad.getShaderReplacements().set('replaceShaderTCoord', (hash, pipeline) => {
+    pipeline.getShaderDescription('vertex').addOutput('vec2<f32>', 'tcoordVS');
+    pipeline
+      .getShaderDescription('fragment')
+      .addBuiltinInput('vec4<f32>', '@builtin(position) fragPos');
+  });
+  return { device, encoder, quad, uniforms };
+}
+
+function vtkWebGPUEDLPass(publicAPI, model) {
+  model.classHierarchy.push('vtkWebGPUEDLPass');
+
+  let resources;
+  let reportedSamples;
+
+  publicAPI.traverse = (rendererNode, renderNode, gpuViews) => {
+    if (model.deleted || model.strength === 0) {
+      return;
+    }
+    const sampleCount = renderNode.getMultiSample();
+    if (sampleCount > 1) {
+      if (reportedSamples !== sampleCount) {
+        reportedSamples = sampleCount;
+        vtkErrorMacro(`EDL requires single-sample depth. Got ${sampleCount}.`);
+      }
+      return;
+    }
+    reportedSamples = undefined;
+
+    const gpuDevice = renderNode.getDevice();
+    if (resources?.device !== gpuDevice) {
+      publicAPI.releaseGraphicsResources();
+      resources = createResources(gpuDevice);
+    }
+    const { encoder, quad, uniforms } = resources;
+    if (quad.getTextureViews()[0] !== gpuViews.depthTextureView) {
+      quad.setTextureViews([gpuViews.depthTextureView]);
+    }
+    uniforms.setValue('responseScale', DEPTH_SCALE * model.strength);
+    uniforms.setValue('radius', model.radius);
+    uniforms.setValue('neighbourCount', model.neighbourCount);
+    uniforms.sendIfNeeded(gpuDevice);
+
+    encoder.setColorTextureView(0, gpuViews.colorAttachmentTextureView);
+    encoder.attachTextureViews();
+    encoder.begin(renderNode.getCommandEncoder());
+    rendererNode.scissorAndViewport(encoder);
+    quad.setWebGPURenderer(rendererNode);
+    quad.prepareAndDraw(encoder);
+    encoder.end();
+  };
+
+  publicAPI.setNeighbourCount = (count) => {
+    if (count !== 4 && count !== 8) {
+      vtkErrorMacro(`EDL needs 4 or 8 neighbours. Got ${count}.`);
+      return false;
+    }
+    if (count === model.neighbourCount) {
+      return false;
+    }
+    model.neighbourCount = count;
+    publicAPI.modified();
+    return true;
+  };
+
+  publicAPI.releaseGraphicsResources = () => {
+    resources?.quad.releaseGraphicsResources();
+    resources = null;
+  };
+  publicAPI.delete = macro.chain(
+    publicAPI.releaseGraphicsResources,
+    publicAPI.delete
+  );
+}
+
+const DEFAULT_VALUES = {
+  strength: 1,
+  radius: 1,
+  neighbourCount: 8,
+};
+
+export function extend(publicAPI, model, initialValues = {}) {
+  Object.assign(model, DEFAULT_VALUES, initialValues);
+
+  vtkRenderPass.extend(publicAPI, model, initialValues);
+
+  macro.setGet(publicAPI, model, ['strength', 'radius']);
+  macro.get(publicAPI, model, ['neighbourCount']);
+
+  vtkWebGPUEDLPass(publicAPI, model);
+
+  const { neighbourCount } = model;
+  model.neighbourCount = DEFAULT_VALUES.neighbourCount;
+  publicAPI.setNeighbourCount(neighbourCount);
+}
+
+export const newInstance = macro.newInstance(extend, 'vtkWebGPUEDLPass');
+
+export default { newInstance, extend };

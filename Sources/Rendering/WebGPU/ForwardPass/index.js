@@ -131,6 +131,18 @@ function vtkForwardPass(publicAPI, model) {
             .forEach((pass) => pass.traverse(renNode, viewNode));
           // always do opaque pass to get a valid color and zbuffer, even if empty
           model.opaquePass.traverse(renNode, viewNode);
+          const postOpaquePasses = publicAPI.getPostOpaquePasses(ren);
+          if (postOpaquePasses.length) {
+            const gpuViews = {
+              colorTextureView: model.opaquePass.getColorTextureView(),
+              colorAttachmentTextureView:
+                model.opaquePass.getColorAttachmentTextureView(),
+              depthTextureView: model.opaquePass.getDepthTextureView(),
+            };
+            postOpaquePasses.forEach((renderPass) =>
+              renderPass.traverse(renNode, viewNode, gpuViews)
+            );
+          }
 
           // optional translucent pass
           if (model.translucentActorCount > 0) {
@@ -334,15 +346,14 @@ function vtkForwardPass(publicAPI, model) {
     model.volumes.push(volume);
   };
 
-  // Keyed by the vtkRenderer, so that the passes follow the renderer across
-  // view nodes and devices. The caller owns the passes.
+  // Renderer keys survive view and device replacement.
   model._preOpaquePasses = new Map();
+  model._postOpaquePasses = new Map();
 
-  publicAPI.getPreOpaquePasses = (renderer) =>
-    model._preOpaquePasses.get(renderer) ?? [];
+  const registeredPasses = (registry, renderer) => registry.get(renderer) ?? [];
 
-  publicAPI.setPreOpaquePasses = (renderer, passes = []) => {
-    const current = publicAPI.getPreOpaquePasses(renderer);
+  const setRendererPasses = (registry, renderer, passes) => {
+    const current = registeredPasses(registry, renderer);
     if (
       current.length === passes.length &&
       current.every((pass, index) => pass === passes[index])
@@ -350,26 +361,40 @@ function vtkForwardPass(publicAPI, model) {
       return false;
     }
     if (passes.length) {
-      model._preOpaquePasses.set(renderer, [...passes]);
+      registry.set(renderer, [...passes]);
     } else {
-      model._preOpaquePasses.delete(renderer);
+      registry.delete(renderer);
     }
     publicAPI.modified();
     return true;
   };
 
+  publicAPI.getPreOpaquePasses = (sceneRenderer) =>
+    registeredPasses(model._preOpaquePasses, sceneRenderer);
+
+  publicAPI.setPreOpaquePasses = (sceneRenderer, renderPasses = []) =>
+    setRendererPasses(model._preOpaquePasses, sceneRenderer, renderPasses);
+
+  publicAPI.getPostOpaquePasses = (sceneRenderer) =>
+    registeredPasses(model._postOpaquePasses, sceneRenderer);
+
+  publicAPI.setPostOpaquePasses = (sceneRenderer, renderPasses = []) =>
+    setRendererPasses(model._postOpaquePasses, sceneRenderer, renderPasses);
+
   publicAPI.releaseGraphicsResources = () => {
-    model._preOpaquePasses?.forEach((passes) =>
-      passes
-        .filter((pass) => !pass.isDeleted?.())
-        .forEach((pass) => pass.releaseGraphicsResources?.())
+    [model._preOpaquePasses, model._postOpaquePasses].forEach((passLists) =>
+      passLists?.forEach((passes) =>
+        passes
+          .filter((pass) => !pass.isDeleted?.())
+          .forEach((pass) => pass.releaseGraphicsResources?.())
+      )
     );
     model.opaquePass?.releaseGraphicsResources?.();
     model.translucentPass?.releaseGraphicsResources?.();
     model.volumePass?.releaseGraphicsResources?.();
 
     model.opaquePass = null;
-    // A caller-configured compositing pass also applies on a replacement device.
+    // Keep caller-supplied compositing on device replacement.
     if (model.translucentPass === model.defaultTranslucentPass) {
       model.translucentPass = null;
     }
