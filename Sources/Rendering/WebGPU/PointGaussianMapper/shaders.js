@@ -5,6 +5,17 @@ fn powerOpacityRadius(opacity: f32) -> f32 {
 }
 `;
 
+// The cutoff already accounts for actor and range opacity.
+const cutoffShader = `
+fn cutoffRadius(opacity: f32, cutoff: f32) -> f32 {
+  var gaussian = cutoff / opacity;
+  if (opacity > 1.0) {
+    gaussian = 1.0 - pow(1.0 - cutoff, 1.0 / opacity);
+  }
+  return sqrt(max(-2.0 * log(max(gaussian, 1e-30)), 0.0));
+}
+`;
+
 // KHR/SPZ basis order. Tuple RGB supplies the constant term.
 const BASIS_COUNT = [
   '-0.4886025119029199 * y',
@@ -82,6 +93,7 @@ export const vertexShader = `
 //VTK::IOStructs::Dec
 
 ${powerOpacitySupport}
+${cutoffShader}
 
 fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   var q = vec4f(1.0, 0.0, 0.0, 0.0);
@@ -133,10 +145,12 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   //VTK::Splat::PageOpacity
   output.offset = vec2f(0.0);
 
-  // A splat whose peak alpha is below the cutoff draws no fragment.
+  // Clamp the power kernel peak before applying the actor and range opacities.
+
   let cutoff = splatUBO.AlphaCutoff;
-  let cutByAlpha = !usePowerOpacity && splatUBO.ScaleFactor != 0.0 &&
-    cutoff > 0.0 && output.color.a < cutoff;
+  let alphaScale = select(1.0, splatUBO.Opacity * pageOpacity, usePowerOpacity);
+  let peakAlpha = select(output.color.a, min(output.color.a, 1.0) * alphaScale, usePowerOpacity);
+  let cutByAlpha = splatUBO.ScaleFactor != 0.0 && cutoff > 0.0 && peakAlpha < cutoff;
   if (!(center.w > 0.0) || center.z < 0.0 || center.z > center.w || cutByAlpha || pageOpacity <= 0.0) {
     output.Position = vec4f(0.0, 0.0, 2.0, 1.0);
     return output;
@@ -168,6 +182,9 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
     var bound = splatUBO.BoundScale;
     if (usePowerOpacity) {
       bound = powerOpacityRadius(output.color.a);
+      if (cutoff > 0.0) {
+        bound = min(bound, cutoffRadius(output.color.a, cutoff / alphaScale));
+      }
     } else if (cutoff > 0.0) {
       // Past this radius, in standard deviations, alpha is below the cutoff.
       bound = min(bound, sqrt(2.0 * log(output.color.a / cutoff)));
