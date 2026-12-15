@@ -42,6 +42,7 @@ export interface GaussianDepthSorter {
       readNearest?: boolean;
     }
   ): vtkWebGPUBuffer | null;
+  /** Inspect sort failures. Recreate the sorter after device loss. */
   getFailure(): string | null | undefined;
   /** Bytes of the live workspaces, both of them while one grows. */
   getScratchBytes(): number;

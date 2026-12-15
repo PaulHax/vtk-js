@@ -81,10 +81,8 @@ export type vtkPointSpriteMapper = vtkPointGaussianMapper & {
   getCircle(): boolean;
 
   /**
-   * Set whether points are drawn as discs instead of squares. The corners
-   * are discarded, so they neither draw nor select. Simple points only.
-   * Default is false.
-   * @param {Boolean} circle
+   * Render and pick circular points. With 4x WebGPU sampling, only covered
+   * samples receive color and opaque depth. Off by default.
    */
   setCircle(circle: boolean): boolean;
 

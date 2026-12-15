@@ -48,11 +48,15 @@ These mapper settings apply to WebGPU splats with a nonzero `scaleFactor`.
 They have no effect on point sprites or OpenGL, and their defaults leave
 rendering unchanged.
 
-`alphaCutoff` discards splat fragments whose alpha is below it. Without
-power opacity, each quad also shrinks to the radius where the Gaussian
-falloff reaches the cutoff, never beyond `boundScale`, and a splat whose peak
-alpha is below the cutoff draws nothing. 1 / 255 matches the precision of
-8-bit output. The default 0 keeps `boundScale` for every splat.
+Set `alphaCutoff` to trim quads and discard fragments below an opacity
+threshold. A splat whose peak falls below it disappears. Try `1 / 255`
+for 8-bit color or leave the default of zero to draw the whole quad.
+
+The radius cannot exceed `boundScale` or the power kernel support.
+For power opacity `o`, let `c` be the threshold divided by the actor
+and range opacities. The radius in standard deviations is
+`sqrt(-2 * log(g))`. Use `g = c / o` when `o <= 1` and
+`g = 1 - (1 - c) ** (1 / o)` otherwise.
 
 `screenDilation` adds a variance, in square pixels, to each splat's projected
 covariance, so splats smaller than a pixel are filtered instead of aliased;
@@ -93,6 +97,14 @@ set of tiles out while another fades in. With `usePowerOpacity`, the value
 multiplies the alpha the kernel produces and leaves the kernel's shape
 alone. An alpha below `alphaCutoff` after the multiplication is skipped.
 Point page storage does not take range opacities.
+
+## View-dependent color
+
+At degrees 1 to 3, the vertex shader normalizes the eye-to-splat vector
+in the [page basis](../GaussianPageStorage/api.md). Each channel gains
+`sum(Y_i(direction) * coefficient_i / 128)` with a lower bound of zero
+on the final color. KHR and SPZ order begins with `0.4886 * (-y, z, -x)`.
+Degree 0 uses the original bindings.
 
 ## GPU sorting for prepared pages
 

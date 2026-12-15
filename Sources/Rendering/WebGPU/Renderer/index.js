@@ -56,8 +56,7 @@ function vtkWebGPURenderer(publicAPI, model) {
       publicAPI.updateLights();
       publicAPI.prepareNodes();
       publicAPI.addMissingNode(model.camera);
-      // Translucent passes that composite in submission order follow the
-      // renderer's prop order.
+      // Passes draw props in child order, which must match the renderer prop order.
       publicAPI.addMissingNodes(
         model.renderable.getViewPropsWithNestedProps(),
         true

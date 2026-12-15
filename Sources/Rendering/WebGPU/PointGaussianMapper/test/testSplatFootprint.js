@@ -110,6 +110,53 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps power-opacity pixels within quantization error after clipping',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      // Use disjoint footprints to identify each pixel by grid cell.
+      const alphas = [
+        0.003, 0.006, 0.01, 0.02, 0.03, 0.05, 0.08, 0.12, 0.2, 0.4, 0.7, 1, 1.5,
+        4, 20, 500,
+      ];
+      const fixture = await createScene(
+        resources,
+        alphas.map((alpha, index) => [
+          (index % 4) * 24 - 36,
+          Math.floor(index / 4) * 24 - 36,
+          2,
+          alpha,
+        ]),
+        { usePowerOpacity: true }
+      );
+      // Flip the grid vertically for image coordinates.
+      const cellOpacity = (pixel) =>
+        alphas[
+          Math.floor((pixel % SIZE) / 24) +
+            4 * (3 - Math.floor(pixel / (SIZE * 24)))
+        ];
+      const pointActor = fixture.renderWindow.getRenderers()[0].getActors()[0];
+      for (const actorOpacity of [1, 0.5]) {
+        pointActor.getProperty().setOpacity(actorOpacity);
+        fixture.mapper.setAlphaCutoff(0);
+        const unclipped = red(await capture(fixture));
+        fixture.mapper.setAlphaCutoff(1 / 255);
+        const clipped = red(await capture(fixture));
+        expect(sum(unclipped)).toBeGreaterThan(1000);
+        unclipped.forEach((value, i) => {
+          // The steepest kernels can round two byte values apart.
+
+          const tolerance = cellOpacity(i) > 1 ? 2 : 1;
+          expect(Math.abs(value - clipped[i])).toBeLessThanOrEqual(tolerance);
+        });
+      }
+    } finally {
+      resources.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'screen dilation keeps sub-pixel splats visible with their integrated opacity',
   async () => {
     const gc = testUtils.createGarbageCollector();

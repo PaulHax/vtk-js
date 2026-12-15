@@ -12,6 +12,7 @@ import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import {
   capture,
   lookDownZ,
+  replaceDevice,
   rgbaAt,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
 import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
@@ -397,6 +398,37 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(changedPixels(reference, await capture(replaced))).toEqual([]);
     } finally {
       gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'reproduces the Gaussian image after device replacement',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const fixture = await createScene(resources);
+      fixture.renderer.addActor(createGround(resources, -1.5));
+      const original = await capture(fixture);
+      const previousDevice = fixture.view.getDevice();
+      const previousGeneration = fixture.storage.getGeneration();
+
+      expect((await replaceDevice(fixture)).reason).toBe('destroyed');
+      expect(fixture.view.getDevice()).not.toBe(previousDevice);
+
+      // Only the ground should appear before the next upload.
+      const emptyPages = await capture(fixture);
+      expect(fixture.storage.getGeneration()).toBe(previousGeneration + 1);
+      expect(fixture.storage.getDevice()).toBe(fixture.view.getDevice());
+      expect(rgbaAt(emptyPages, CENTER, 3).slice(0, 3)).toEqual([0, 255, 0]);
+      expect(rgbaAt(emptyPages, ...LEFT).slice(0, 3)).toEqual([0, 0, 0]);
+      expect(rgbaAt(emptyPages, ...OVERLAP).slice(0, 3)).toEqual([0, 0, 0]);
+
+      fixture.storage.writeTuples(fixture.a, 0, TILE_A);
+      fixture.storage.writeTuples(fixture.b, 0, TILE_B);
+      expect(changedPixels(original, await capture(fixture))).toEqual([]);
+    } finally {
+      resources.releaseResources();
     }
   }
 );

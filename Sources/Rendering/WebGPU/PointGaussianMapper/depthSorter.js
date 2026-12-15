@@ -115,6 +115,11 @@ export function getDepthSortScratchBytes(
   );
 }
 
+// The loss promise must not keep a discarded sorter alive.
+function watchDeviceLoss(device, target) {
+  device.lost?.then(() => target.deref()?.onLoss());
+}
+
 export function createDepthSorter(vtkDevice, onSettled) {
   const device = vtkDevice.getHandle();
   const generation = vtkDevice.getGeneration();
@@ -133,13 +138,24 @@ export function createDepthSorter(vtkDevice, onSettled) {
   let drawn = null;
   let resources = null;
   let pending = null;
-  let failure = null;
   let nearest = null;
   // Counts the times the nearest distance was forgotten, so that a readback
   // started before then is not taken for a current measurement.
   let nearestEpoch = 0;
   let readback = null;
   let readbackBusy = false;
+
+  // Notify waiters directly. Validation can still succeed on a lost device.
+
+  const sortStatus = {
+    failure: null,
+    onLoss() {
+      sortStatus.failure ??= 'The device was lost during Gaussian sorting.';
+      onSettled?.();
+    },
+  };
+  const getFailure = () => sortStatus.failure ?? shared?.error;
+  watchDeviceLoss(device, new WeakRef(sortStatus));
 
   function destroy(resourcesToFree) {
     resourcesToFree?.buffers.forEach((buffer) => buffer.getHandle().destroy());
@@ -153,6 +169,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     drawn = null;
     resources = null;
     pending = null;
+    nearest = null;
     readback?.destroy();
     readback = null;
     readbackBusy = false;
@@ -175,7 +192,8 @@ export function createDepthSorter(vtkDevice, onSettled) {
     }
     validateKeyBits(keyBits);
     const quantized = keyBits !== undefined;
-    if (failure || shared?.error) throw new Error(failure || shared.error);
+    const failure = getFailure();
+    if (failure) throw new Error(failure);
     let sizes = scratchSizes(count, rangeCount, pageCount, alignment, keyBits);
     let bytes = sizes.reduce((sum, size) => sum + size, 0);
     if (
@@ -267,7 +285,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
         pending = null;
         if (state.error) {
           destroy(state);
-          failure = state.error;
+          sortStatus.failure ??= state.error;
         } else {
           if (resources !== drawn) destroy(resources);
           resources = state;
@@ -332,8 +350,12 @@ export function createDepthSorter(vtkDevice, onSettled) {
       },
       check,
       () => {
-        if (check.error && state.bindings === bindings) {
-          failure = check.error;
+        if (
+          check.error &&
+          (resources === state || drawn === state) &&
+          state.bindings === bindings
+        ) {
+          sortStatus.failure ??= check.error;
           onSettled();
         }
       }
@@ -390,6 +412,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     readbackBusy = true;
     // Mapping must follow the frame's submission, which ends this task.
     queueMicrotask(() => {
+      if (readback !== target) return;
       target.mapAsync(GPUMapMode.READ).then(
         () => {
           if (readback === target) {
@@ -529,7 +552,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     },
     encode,
     release,
-    getFailure: () => failure || shared?.error,
+    getFailure,
     getScratchBytes: () => live().reduce((sum, state) => sum + state.bytes, 0),
     // Distance from the eye to the nearest splat center at a recent sort that
     // requested it, or null before the first such readback completes.

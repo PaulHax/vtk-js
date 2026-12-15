@@ -1,6 +1,11 @@
 import { mat4 } from 'gl-matrix';
 import macro from 'vtk.js/Sources/macros';
 import {
+  determinant3x3,
+  invert3x3,
+  multiply3x3_mat3,
+} from 'vtk.js/Sources/Common/Core/Math';
+import {
   objectKey,
   sameKey,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/helpers';
@@ -25,7 +30,12 @@ import {
   TUPLE_LENGTH,
 } from './attributes';
 import { createDepthSorter } from './depthSorter';
-import { fragmentShader, vertexShader } from './shaders';
+import {
+  fragmentShader,
+  harmonicsDeclarations,
+  harmonicsEvaluation,
+  vertexShader,
+} from './shaders';
 
 const { vtkErrorMacro, vtkWarningMacro } = macro;
 // A bound array must contain at least one element even when ids are implicit.
@@ -185,6 +195,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   const pageOffsets = newStorageArray('pageOffsets', 'vec4f');
   const matrix = new Float64Array(16);
   model.additionalBindables.push(splatData, splatOrder, pageOffsets);
+  // Keep the base layout stable by placing coefficient bindings last.
+  const coefficientBuffer = newStorageArray('splatHarmonics', 'u32');
+  const renderHarmonics = newStorageArray('harmonicsFrames', 'vec4f');
 
   let dataKey = null;
   let orderKey = null;
@@ -201,6 +214,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let opaqueSprites = false;
   // One point primitive per sprite instead of an instanced quad.
   let pointPrimitive = false;
+  let snapToPixel = false;
   // Point pages whose alpha byte is blended (alphaMode 'blend').
   let pageAlpha = false;
   // Prepared pages bind caller-owned tuple storage; the mapper never writes
@@ -215,6 +229,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let nextOffsets = null;
   let pageOpacities = null;
   let pageOpacitiesKey = null;
+  let shDegree = 0;
+  let basisKey = null;
+  const lastEye = new Float32Array(4);
   let depthSorter = null;
   let sortResult = null;
   let sortKey = null;
@@ -262,6 +279,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   function detachPages() {
     if (pageStorage) splatData.setBuffer(null);
     pageStorage = null;
+    shDegree = 0;
+    basisKey = null;
+    coefficientBuffer.setBuffer(null);
     pageOpacities = null;
     pageOpacitiesKey = null;
     checkedOrderKey = null;
@@ -279,6 +299,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     releaseStorage(splatData);
     releaseStorage(splatOrder);
     releaseStorage(pageOffsets);
+    releaseStorage(renderHarmonics);
     dataKey = null;
     orderKey = null;
     placement = null;
@@ -338,6 +359,12 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     }
   };
 
+  const getBindables = publicAPI.getBindables;
+  publicAPI.getBindables = () =>
+    shDegree
+      ? [...getBindables(), coefficientBuffer, renderHarmonics]
+      : getBindables();
+
   model.shaderReplacements.set('replaceShaderSplat', (hash, pipeline) => {
     const vertex = pipeline.getShaderDescription('vertex');
     vertex.addBuiltinInput('u32', '@builtin(vertex_index) cornerId');
@@ -353,7 +380,10 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       vtkWebGPUShaderCache.substitute(
         vertex.getCode(),
         '//VTK::Splat::PageOpacity',
-        powerOpacity ? ['  output.pageOpacity = pageOpacity;'] : []
+        [
+          ...(powerOpacity ? ['  output.pageOpacity = pageOpacity;'] : []),
+          ...(shDegree ? [harmonicsEvaluation] : []),
+        ]
       ).result
     );
     const declarations = [
@@ -366,6 +396,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
       `const usePowerOpacity = ${powerOpacity};`,
       `const pointPrimitive = ${pointPrimitive};`,
+      `const snapPointToPixel = ${snapToPixel};`,
     ];
     vertex.setCode(
       vtkWebGPUShaderCache.substitute(
@@ -400,15 +431,22 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
             ]
       ).result
     );
-    for (const stage of [vertex, pipeline.getShaderDescription('fragment')]) {
-      stage.setCode(
-        vtkWebGPUShaderCache.substitute(
-          stage.getCode(),
-          '//VTK::Splat::Dec',
-          declarations
-        ).result
-      );
-    }
+    vertex.setCode(
+      vtkWebGPUShaderCache.substitute(
+        vertex.getCode(),
+        '//VTK::Splat::Dec',
+        shDegree
+          ? [...declarations, harmonicsDeclarations(shDegree)]
+          : declarations
+      ).result
+    );
+    fragment.setCode(
+      vtkWebGPUShaderCache.substitute(
+        fragment.getCode(),
+        '//VTK::Splat::Dec',
+        declarations
+      ).result
+    );
   });
 
   // Points or splats uploaded for the current input and order.
@@ -422,6 +460,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     if (compactSprites) model.pipelineHash += '-compact-sprites';
     if (opaqueSprites) model.pipelineHash += '-opaque';
     if (pointPrimitive) model.pipelineHash += '-points';
+    if (shDegree) model.pipelineHash += `-harmonics${shDegree}`;
+    if (snapToPixel) model.pipelineHash += '-snapped';
   };
 
   publicAPI.getPipelineSettings = () => {
@@ -560,6 +600,75 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       setStorageData(model.device, pageOffsets, nextOffsets);
       [offsetValues, nextOffsets] = [nextOffsets, offsetValues];
     }
+  }
+
+  // The first vec4 holds the eye. Each page adds three padded columns.
+  // Camera translation alone needs just the first vec4.
+  function uploadPageBases(storage, actor) {
+    const matrix = actor.getMatrix();
+    const actorBasis = [
+      matrix[0],
+      matrix[1],
+      matrix[2],
+      matrix[4],
+      matrix[5],
+      matrix[6],
+      matrix[8],
+      matrix[9],
+      matrix[10],
+    ];
+    const midpoint =
+      actor.getCoordinateSystem() === vtkProp.CoordinateSystem.WORLD
+        ? model.WebGPURenderer.getStabilizedCenterByReference()
+        : [0, 0, 0];
+    const eyePosition = model.WebGPURenderer.getRenderable()
+      .getActiveCamera()
+      .getPositionByReference();
+    const relativeEye = new Float32Array([
+      eyePosition[0] - midpoint[0],
+      eyePosition[1] - midpoint[1],
+      eyePosition[2] - midpoint[2],
+      0,
+    ]);
+    const nextKey = [
+      storage,
+      storage.getHarmonicsFrameRevision(),
+      ...actorBasis,
+    ];
+    if (sameKey(basisKey, nextKey)) {
+      if (!sameKey(relativeEye, lastEye)) {
+        setStorageData(model.device, renderHarmonics, relativeEye);
+        lastEye.set(relativeEye);
+      }
+      return;
+    }
+
+    if (!(Math.abs(determinant3x3(actorBasis)) > 0)) {
+      throw new Error('Harmonics require an invertible actor transform.');
+    }
+    const worldToModel = new Float64Array(9);
+    invert3x3(actorBasis, worldToModel);
+    const pageBases = storage.getPageHarmonicsFramesByReference();
+    const pageCount = pageBases.length / 9;
+    const packed = new Float32Array(4 + pageCount * 12);
+    packed.set(relativeEye);
+    const worldToPage = new Float64Array(9);
+    for (let pointPage = 0; pointPage < pageCount; pointPage++) {
+      multiply3x3_mat3(
+        pageBases.subarray(pointPage * 9, pointPage * 9 + 9),
+        worldToModel,
+        worldToPage
+      );
+      for (let col = 0; col < 3; col++) {
+        const cursor = 4 + pointPage * 12 + col * 4;
+        packed[cursor] = worldToPage[col];
+        packed[cursor + 1] = worldToPage[3 + col];
+        packed[cursor + 2] = worldToPage[6 + col];
+      }
+    }
+    setStorageData(model.device, renderHarmonics, packed);
+    lastEye.set(relativeEye);
+    basisKey = nextKey;
   }
 
   function updateDepthSort(prepared, actor, renderWindow) {
@@ -806,6 +915,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     }
     storage.attachDevice(model.device);
     splatData.setBuffer(storage.getBuffer());
+    shDegree = storage.getHarmonicDegree?.() ?? 0;
+    coefficientBuffer.setBuffer(shDegree ? storage.getHarmonicsBuffer() : null);
 
     if (gpuOrderBound && (!gpuSort || sortPrepared !== prepared)) {
       dropSortResult();
@@ -889,6 +1000,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       pageOpacitiesKey = nextOpacitiesKey;
     }
     updatePageOffsets(storage, actor);
+    if (shDegree) uploadPageBases(storage, actor);
   }
 
   publicAPI.updateBuffers = () => {
@@ -1064,6 +1176,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     model.topology = pointPrimitive ? 'point-list' : 'triangle-strip';
     model.numberOfVertices = pointPrimitive ? 1 : 4;
     const encoder = model.WebGPURenderer.getRenderEncoder();
+    snapToPixel =
+      pointPrimitive &&
+      (encoder.getPipelineSettings().multisample?.count ?? 1) > 1;
     publicAPI.setNumberOfInstances(count);
     publicAPI.prepareToDraw(encoder);
     encoder.registerDrawCallback(model.pipeline, publicAPI.draw, additive);

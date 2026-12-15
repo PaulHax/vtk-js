@@ -11,11 +11,11 @@ backend with a minimum or no user code changes.
 WebGPU is still being finalized and implemented on major browsers so
 everything is subject to change. This implementation has been tested on
 Chrome Canary when WebGPU is enabled. You have to set --enable-unsafe-webgpu
-there is a test target named test:webgpu that will specificly try to run
+there is a test target named test:webgpu that will specifically try to run
 tests using chrome canary.
 
 Note that as of October 2021 WebGPU is changing daily, so this code may
-break daily as they change and interate on the API.
+break daily as they change and iterate on the API.
 
 Lots of capabilities are currently not implemented.
 
@@ -34,9 +34,11 @@ is needed.
 - add line zbuffer offset to handle coincident
 
 Waiting on fixes/dev in WebGPU spec
+
 - more cross platform testing and bug fixing, firefox and safari
 
 # Recently ToDone
+
 - PBR lighting to replace the simple model currently coded
 - add coordinate systems to Prop
 - update scalarBar actor to not regenerate arrays every camera movement
@@ -54,7 +56,7 @@ Waiting on fixes/dev in WebGPU spec
 - added bind groups
 - actor matrix support with auto shift (handle in renderer?)
 - add an example of customizing WebGPU
-- make all shader replacements programatic, generate
+- make all shader replacements programmatic, generate
   publicAPI.replaceShader\* invocations from shader code
 - add glyphmapper
 - hook up testing
@@ -71,12 +73,41 @@ forwardPass.setPreOpaquePasses(renderer, [
   {
     traverse(renNode, viewNode) {
       const pass = viewNode.getCommandEncoder().beginRenderPass({ ... });
-      // ...
+      // Record draw commands before ending the pass.
       pass.end();
     },
   },
 ]);
 view.setRenderPasses([forwardPass]);
+```
+
+Register per-renderer effects with `setPostOpaquePasses`. They run in list
+order between opaque drawing and translucency. For example,
+`vtkWebGPUEDLPass` darkens edges using the depth buffer.
+
+Each pass receives three views in `traverse(renNode, viewNode, views)`.
+
+- Read resolved color from `colorTextureView`.
+- Draw into `colorAttachmentTextureView` with `loadOp: 'load'` to keep the
+  opaque image. A later MSAA resolve can overwrite edits to resolved color.
+- Sample `depthTextureView` only while detached. It has the same sample
+  count as the color attachment.
+
+The caller owns the passes. Cleanup invokes `releaseGraphicsResources()`
+once per pass when available.
+
+```js
+const overlay = {
+  traverse(rendererNode, viewNode, attachments) {
+    const view = attachments.colorAttachmentTextureView.getHandle();
+    const color = { view, loadOp: 'load', storeOp: 'store' };
+    const encoder = viewNode.getCommandEncoder();
+    const draw = encoder.beginRenderPass({ colorAttachments: [color] });
+    // Record overlay commands here.
+    draw.end();
+  },
+};
+forwardPass.setPostOpaquePasses(renderer, [overlay]);
 ```
 
 Here are some quick notes on the WebGPU classes and how they work together. Classes that typically have one instance are described as such even though you can have multiple instances of them.
@@ -102,9 +133,9 @@ Here are some quick notes on the WebGPU classes and how they work together. Clas
 - Pipeline - many instances, combines shader modules, vertex input, and fragment destinations. Requested by mappers but owned by the Device so they can be shared by multiple mappers
 
 - RenderEncoder - also known as a RenderPassEncoder or RenderPass in WebGPU but
-named RenderEncoder to disambiguate with vtk.js RenderPass. Holds the fragment
-destinations a bit like an opengl framebuffer but it is a command encoder that
-can be used to run a pipeline on those fragment destinations.
+  named RenderEncoder to disambiguate with vtk.js RenderPass. Holds the fragment
+  destinations a bit like an opengl framebuffer but it is a command encoder that
+  can be used to run a pipeline on those fragment destinations.
 
 - SwapChain - a specific fragment destination tied to a canvas/RenderWindow (as opposed to a generic texture fragment destination) A RenderEncoder can be setup to write to generic textures or the textures from a swapchain
 
@@ -112,10 +143,10 @@ can be used to run a pipeline on those fragment destinations.
 
 - Renderer - a viewport or layer into a render window
 
-- Mapper - maps vtkDataSet to graphics primitives (draws them) Creates many objects to get the job done including VertexInputs, Pipelines, Buffers, Textures, Samplers. Typically sets up everything and then registers pipelines to call it back when they render. For example, a single mapper when it renders with lines and triangles would request two pipelines and set up their vertex input etc, and then register a reuqest for those pipelines to call it back when the pipelines render. Later on after all mappers have "rendered" the resulting pipelines would be executed by the renderer and for each pipeline all mappers using that pipeline would get a callback so they can bind and draw their primitives. This is different from OpenGL where each mapper would draw during its render pass lines then triangles. With WebGPU (essentially) all lines are drawn together for all mappers, then all triangles for all mappers. See more down below under "Simple Mapper"
+- Mapper - maps vtkDataSet to graphics primitives (draws them) Creates many objects to get the job done including VertexInputs, Pipelines, Buffers, Textures, Samplers. Typically sets up everything and then registers pipelines to call it back when they render. For example, a single mapper when it renders with lines and triangles would request two pipelines and set up their vertex input etc, and then register a request for those pipelines to call it back when the pipelines render. Later on after all mappers have "rendered" the resulting pipelines would be executed by the renderer and for each pipeline all mappers using that pipeline would get a callback so they can bind and draw their primitives. This is different from OpenGL where each mapper would draw during its render pass lines then triangles. With WebGPU (essentially) all lines are drawn together for all mappers, then all triangles for all mappers. See more down below under "Simple Mapper"
 
 - Bind Group - hold bindables (textures samplers, UBOs SSBOs) and organizes them
-so they can be bound as needed. Typically one for each renderer and one for each mapper.
+  so they can be bound as needed. Typically one for each renderer and one for each mapper.
 
 - UniformBuffer - a UBO in a class, mappers and renderers have them by default, a bindable
 
@@ -131,7 +162,7 @@ This matches WebGPU terminology as they are encoders and sometimes called render
 encoders in the WebGPU spec.
 
 There is a notion of bindable things in this implementation. BingGroups keep an array of
-bindable things that it uses/manages. Right now these unclude UBOs, SSBOs, and TextureViews and Smaplers. A bindable thing must answer to the following interface
+bindable things that it uses/manages. Right now these include UBOs, SSBOs, and TextureViews and Samplers. A bindable thing must answer to the following interface
 
 ```
 set/getName
@@ -172,14 +203,15 @@ encoder.end()
 updatePipeline does something like:
 
 updatePipeline()
-  - computePipelineHash()
-  - pipeline = device.getPipeline(model.pipelineHash)
-  - if (!pipeline)
-    - pipeline = vtkWebGPUPipeline.newInstance()
-    - add bindGroupLayouts to it
-    - generate shader descriptions for it
-    - set topology, renderEncoder, vertexState on the pipeline
-    - create the webgpu pipeline device.createPipeline(pipelineHash, pipeline)
+
+- computePipelineHash()
+- pipeline = device.getPipeline(model.pipelineHash)
+- if (!pipeline)
+  - pipeline = vtkWebGPUPipeline.newInstance()
+  - add bindGroupLayouts to it
+  - generate shader descriptions for it
+  - set topology, renderEncoder, vertexState on the pipeline
+  - create the webgpu pipeline device.createPipeline(pipelineHash, pipeline)
 
 We set the render encoder on the pipeline because the renderEncoder used may add shader code to the fragment shader to direct the computed fragment data to specific outputs/textureViews.
 
@@ -252,20 +284,20 @@ The simple mapper is a viewnode subclass so it can handle render passes. The Ful
 
 ## IndexBuffers
 
-The WebGPU backend supports the standard IndexBuffer and VertexBuffer combination to render primatives. Due to vtk's use of celldata which doesn;t always map well to graphics primitives, the IndexBuffer class has methods to create a index buffer where each primitive has a unique provoking point. That way cell data can be rendered as point data using a flat interpolation. The IndexBuffer class holds array to map between the flat indexbuffer and original vtk data.
+The WebGPU backend supports the standard IndexBuffer and VertexBuffer combination to render primitives. Due to vtk's use of celldata which doesn't always map well to graphics primitives, the IndexBuffer class has methods to create a index buffer where each primitive has a unique provoking point. That way cell data can be rendered as point data using a flat interpolation. The IndexBuffer class holds array to map between the flat indexbuffer and original vtk data.
 
 > :warning: WebGPU spec requires buffer sizes to be aligned to 4 bytes. If your
-data size is not a multiple of 4, you need to pad the buffer size to the next
-multiple of 4. For Float32Array data, this is automatically satisfied since each
-float is 4 bytes.
+> data size is not a multiple of 4, you need to pad the buffer size to the next
+> multiple of 4. For Float32Array data, this is automatically satisfied since each
+> float is 4 bytes.
 
 ## Private API
 
-Note that none of the classes in the WebGPU directory are meant to be accessed directly by application code. These classes implement one view of the data (WebGPU as opposed to WebGL). Typical applicaiton code will interface with the RenderWindowViewNode superclass (in the SceneGraph) directory as the main entry point for a view such as WebGL or WebGPU. As such, changes to the API of the WebGPU classes are considered private changes, internal to the implementation of this view.
+Note that none of the classes in the WebGPU directory are meant to be accessed directly by application code. These classes implement one view of the data (WebGPU as opposed to WebGL). Typical application code will interface with the RenderWindowViewNode superclass (in the SceneGraph) directory as the main entry point for a view such as WebGL or WebGPU. As such, changes to the API of the WebGPU classes are considered private changes, internal to the implementation of this view.
 
 ## Volume Rendering Approach
 
-The volume renderer in WebGPU starts in the ForwardPass, which if it detects volumes invokes a volume pass. The volume pass requests bounding boxes from all volumes and renders them, along with the opaque polygonal depth buffer to create min and max ray depth textures. These textures are bounds for each fragment's ray casting. Then the VolumePassFSQ gets invoked with these two bounding textures to actually perfom the ray casting of the voxels between the min and max.
+The volume renderer in WebGPU starts in the ForwardPass, which if it detects volumes invokes a volume pass. The volume pass requests bounding boxes from all volumes and renders them, along with the opaque polygonal depth buffer to create min and max ray depth textures. These textures are bounds for each fragment's ray casting. Then the VolumePassFSQ gets invoked with these two bounding textures to actually perform the ray casting of the voxels between the min and max.
 
 The ray casting is done for all volumes at once and the VolumePassFSQ class is where all the complexity and work is done.
 
@@ -277,11 +309,11 @@ The depth buffer is stored as a 32bit float and ranges from 1.0 to 0.0. The dist
 
 For orthographic projections the zbuffer ranges from 1.0 at the near plane to 0.0 at the far plane. The depth value in both the vertex and fragment shader is given as
 
-```position.z = (zVC + f)/(f - n)```
+`position.z = (zVC + f)/(f - n)`
 
 within the fragment shader you can get the z value (in view coordinates)
 
-```zVC = position.z * (far - near) - far```
+`zVC = position.z * (far - near) - far`
 
 The depth values are linear in depth.
 
@@ -296,19 +328,19 @@ position.w = -zVC
 
 and in the fragment after division by w as
 
-```position.z = -near / zVC```
+`position.z = -near / zVC`
 
 within the shader you can get the z value (in view coordinates)
 
-```zVC = -near / position.z```
+`zVC = -near / position.z`
 
 The depth values are not linear in depth.
 
-You can offset geometry by a factor cF ranging from 0.0 to 1.0 using the following forumla
+You can offset geometry by a factor cF ranging from 0.0 to 1.0 using the following formula
 
-```z' = 1.0 - (1.0 - cF)*(1.0 - z)```
-```z' = z + cF - cF*z```
-```z' = (1.0 - cF)*z + cF```
+`z' = 1.0 - (1.0 - cF)*(1.0 - z)`
+`z' = z + cF - cF*z`
+`z' = (1.0 - cF)*z + cF`
 
 ### Physically Based Rendering
 

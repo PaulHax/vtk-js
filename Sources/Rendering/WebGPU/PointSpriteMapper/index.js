@@ -105,6 +105,9 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     model.renderable.getPreparedPointPages()?.rangeAttributes ? rowState : null;
   // Whether a drawn range has a fade strictly between -1 and 1.
   const isDithered = () => activeRows()?.dithered === true;
+  const usesDiscMask = () =>
+    model.renderable.getCircle() &&
+    model.renderEncoder?.getPipelineSettings().multisample?.count === 4;
 
   publicAPI.getNumberOfDrawnPoints = () => {
     const uploaded = superClass.getNumberOfDrawnPoints();
@@ -187,18 +190,25 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     );
   });
 
-  // Only round points and fading ranges discard fragments, so square opaque
-  // points at full fade keep early depth rejection.
-  //
-  // A fade f in (0, 1) keeps the pixels whose 4x4 ordered-dither threshold,
-  // anchored to the framebuffer, is below f; a fade in (-1, 0) keeps those
-  // whose threshold is at least 1 + f. Ranges at f and f - 1 therefore cover
-  // complementary pixels, so a node fading in over one fading out leaves
-  // neither holes nor overlaps, and both stay opaque and write depth.
+  // Fully opaque squares can use early depth testing.
+  // Discs mask individual MSAA samples. Opposite 4x4 dither masks let
+  // fades f and f - 1 cover each pixel exactly once.
   model.shaderReplacements.set('replaceShaderPointShape', (hash, pipeline) => {
     const fragment = pipeline.getShaderDescription('fragment');
     const code = [];
-    if (model.renderable.getCircle()) {
+    if (usesDiscMask()) {
+      fragment.addBuiltinOutput('u32', '@builtin(sample_mask) sampleMask');
+      code.push(
+        '  let coordDx = dpdx(input.pointCoord);',
+        '  let coordDy = dpdy(input.pointCoord);',
+        '  let sampleOffsets = array<vec2f, 4>(vec2f(-0.125, -0.375), vec2f(0.375, -0.125), vec2f(-0.375, 0.125), vec2f(0.125, 0.375));',
+        '  output.sampleMask = 0u;',
+        '  for (var i = 0u; i < 4u; i++) {',
+        '    let position = input.pointCoord + sampleOffsets[i].x * coordDx + sampleOffsets[i].y * coordDy;',
+        '    if (dot(position, position) <= 1.0) { output.sampleMask |= 1u << i; }',
+        '  }'
+      );
+    } else if (model.renderable.getCircle()) {
       code.push(
         '  if (dot(input.pointCoord, input.pointCoord) > 1.0) { discard; }'
       );
@@ -243,6 +253,7 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     superClass.computePipelineHash();
     model.pipelineHash = `point-sprite-${model.pipelineHash}`;
     if (model.renderable.getCircle()) model.pipelineHash += '-circle';
+    if (usesDiscMask()) model.pipelineHash += '-sample-mask';
     if (isDithered()) model.pipelineHash += '-dither';
   };
 

@@ -5,6 +5,87 @@ fn powerOpacityRadius(opacity: f32) -> f32 {
 }
 `;
 
+// The cutoff already accounts for actor and range opacity.
+const cutoffShader = `
+fn cutoffRadius(opacity: f32, cutoff: f32) -> f32 {
+  var gaussian = cutoff / opacity;
+  if (opacity > 1.0) {
+    gaussian = 1.0 - pow(1.0 - cutoff, 1.0 / opacity);
+  }
+  return sqrt(max(-2.0 * log(max(gaussian, 1e-30)), 0.0));
+}
+`;
+
+// KHR/SPZ basis order. Tuple RGB supplies the constant term.
+const BASIS_COUNT = [
+  '-0.4886025119029199 * y',
+  '0.4886025119029199 * z',
+  '-0.4886025119029199 * x',
+  '1.092548430592079 * x * y',
+  '-1.092548430592079 * y * z',
+  '0.31539156525252 * (2.0 * z * z - x * x - y * y)',
+  '-1.092548430592079 * x * z',
+  '0.5462742152960395 * (x * x - y * y)',
+  '-0.5900435899266435 * y * (3.0 * x * x - y * y)',
+  '2.890611442640554 * x * y * z',
+  '-0.4570457994644657 * y * (4.0 * z * z - x * x - y * y)',
+  '0.3731763325901154 * z * (2.0 * z * z - 3.0 * x * x - 3.0 * y * y)',
+  '-0.4570457994644657 * x * (4.0 * z * z - x * x - y * y)',
+  '1.445305721320277 * z * (x * x - y * y)',
+  '-0.5900435899266435 * x * (x * x - 3.0 * y * y)',
+];
+const WORDS_PER_SPLAT = [0, 3, 6, 12];
+
+// Sign-extend each packed channel before applying the basis weights.
+export function harmonicsDeclarations(shOrder) {
+  const termCount = (shOrder + 1) ** 2 - 1;
+  return `
+const harmonicsWords = ${WORDS_PER_SPLAT[shOrder]}u;
+
+fn harmonicCoefficient(base: u32, i: u32) -> f32 {
+  let word = splatHarmonics[base + i / 4u];
+  return f32(bitcast<i32>(word << (24u - 8u * (i % 4u))) >> 24u);
+}
+
+fn harmonicsColor(slot: u32, direction: vec3f) -> vec3f {
+  let squaredLength = dot(direction, direction);
+  var unitDirection = vec3f(0.0, 0.0, 1.0);
+  if (squaredLength > 0.0) { unitDirection = direction * inverseSqrt(squaredLength); }
+  let x = unitDirection.x;
+  let y = unitDirection.y;
+  let z = unitDirection.z;
+  var basis = array<f32, ${termCount}>(
+    ${BASIS_COUNT.slice(0, termCount).join(',\n    ')}
+  );
+  let base = slot * harmonicsWords;
+  var rgb = vec3f(0.0);
+  for (var i = 0u; i < ${termCount}u; i++) {
+    rgb += basis[i] * vec3f(
+      harmonicCoefficient(base, 3u * i),
+      harmonicCoefficient(base, 3u * i + 1u),
+      harmonicCoefficient(base, 3u * i + 2u)
+    );
+  }
+  return rgb / 128.0;
+}
+`;
+}
+
+// Normalize in page space so nonuniform actor scale is accounted for.
+export const harmonicsEvaluation = `  {
+    let firstColumn = 1u + 3u * (index / splatUBO.PageTuples);
+    let frame = mat3x3f(
+      harmonicsFrames[firstColumn].xyz,
+      harmonicsFrames[firstColumn + 1u].xyz,
+      harmonicsFrames[firstColumn + 2u].xyz
+    );
+    let direction = frame * (scPosition - harmonicsFrames[0].xyz);
+    output.color = vec4f(
+      max(vec3f(0.0), output.color.rgb + harmonicsColor(index, direction)),
+      output.color.a
+    );
+  }`;
+
 export const vertexShader = `
 //VTK::Renderer::Dec
 //VTK::Mapper::Dec
@@ -12,6 +93,7 @@ export const vertexShader = `
 //VTK::IOStructs::Dec
 
 ${powerOpacitySupport}
+${cutoffShader}
 
 fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   var q = vec4f(1.0, 0.0, 0.0, 0.0);
@@ -63,10 +145,12 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
   //VTK::Splat::PageOpacity
   output.offset = vec2f(0.0);
 
-  // A splat whose peak alpha is below the cutoff draws no fragment.
+  // Clamp the power kernel peak before applying the actor and range opacities.
+
   let cutoff = splatUBO.AlphaCutoff;
-  let cutByAlpha = !usePowerOpacity && splatUBO.ScaleFactor != 0.0 &&
-    cutoff > 0.0 && output.color.a < cutoff;
+  let alphaScale = select(1.0, splatUBO.Opacity * pageOpacity, usePowerOpacity);
+  let peakAlpha = select(output.color.a, min(output.color.a, 1.0) * alphaScale, usePowerOpacity);
+  let cutByAlpha = splatUBO.ScaleFactor != 0.0 && cutoff > 0.0 && peakAlpha < cutoff;
   if (!(center.w > 0.0) || center.z < 0.0 || center.z > center.w || cutByAlpha || pageOpacity <= 0.0) {
     output.Position = vec4f(0.0, 0.0, 2.0, 1.0);
     return output;
@@ -74,7 +158,17 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
 
   var corner = vec2f(f32(input.cornerId & 1u), f32(input.cornerId >> 1u)) * 2.0 - 1.0;
   if (pointPrimitive) { corner = vec2f(0.0); }
-  let ndc = center.xy / center.w;
+  var ndc = center.xy / center.w;
+  if (snapPointToPixel) {
+    // Snapping keeps all MSAA samples in one pixel.
+    // Rounding at an exact boundary depends on the rasterizer.
+    let scale = rendererUBO.renderScale;
+    let origin = rendererUBO.viewportOrigin * scale;
+    let size = max(rendererUBO.viewportSize * scale, vec2f(1.0));
+    let pixel = origin + vec2f(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y) * size;
+    let snapped = (floor(pixel) + vec2f(0.5) - origin) / size;
+    ndc = vec2f(2.0 * snapped.x - 1.0, 1.0 - 2.0 * snapped.y);
+  }
   var quadOffset: vec2f;
   if (splatUBO.ScaleFactor == 0.0) {
     // The point diameter in pixels.
@@ -98,6 +192,9 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
     var bound = splatUBO.BoundScale;
     if (usePowerOpacity) {
       bound = powerOpacityRadius(output.color.a);
+      if (cutoff > 0.0) {
+        bound = min(bound, cutoffRadius(output.color.a, cutoff / alphaScale));
+      }
     } else if (cutoff > 0.0) {
       // Past this radius, in standard deviations, alpha is below the cutoff.
       bound = min(bound, sqrt(2.0 * log(output.color.a / cutoff)));

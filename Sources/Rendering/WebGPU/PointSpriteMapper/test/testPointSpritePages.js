@@ -14,6 +14,7 @@ import {
   capture,
   countLitPixels,
   createWebGPUView,
+  replaceDevice,
   rgbaAt,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
 import vtkWebGPUPointPageStorage, {
@@ -459,6 +460,59 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       }
     } finally {
       gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'draws sprites again only after pages reach the replacement device',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const fixture = await createView(resources);
+      fixture.renderer.setBackground(0.25, 0.5, 0.75);
+      const background = (await captureChecked(fixture)).image;
+      const { storage: pageStore, pages } = createStorage(
+        resources,
+        fixture.view
+      );
+      const { mapper: pointMapper } = addPagedActor(
+        resources,
+        fixture.renderer,
+        { circle: true }
+      );
+      pointMapper.setPreparedPointPages(
+        pagesFor(
+          pageStore,
+          pages,
+          [...PIXEL_SIZES.slice(0, 3), ...WORLD_SIZES.slice(3)],
+          (node) => (node === 2 ? 0.5 : 1)
+        )
+      );
+      const beforeLoss = (await captureChecked(fixture)).image;
+      expect(beforeLoss.data).not.toEqual(background.data);
+      const deviceGeneration = pageStore.getGeneration();
+
+      const previousDevice = fixture.view.getDevice();
+      expect((await replaceDevice(fixture)).reason).toBe('destroyed');
+      expect(fixture.view.getDevice()).not.toBe(previousDevice);
+
+      const beforeUpload = await captureChecked(fixture);
+      expect(beforeUpload.image.data).toEqual(background.data);
+      expect(beforeUpload.created).not.toContain('pointPages');
+      expect(pageStore.getDevice()).toBe(previousDevice);
+
+      expect(pageStore.attachDevice(fixture.view.getDevice())).toBe(
+        deviceGeneration + 1
+      );
+      NODES.forEach((node, itemIndex) =>
+        writeNode(pageStore, pages[itemIndex], node)
+      );
+      const afterUpload = await captureChecked(fixture);
+      expect(afterUpload.created).toContain('pageRows');
+      expect(afterUpload.image.data).toEqual(beforeLoss.data);
+    } finally {
+      resources.releaseResources();
     }
   }
 );

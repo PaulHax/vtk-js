@@ -18,6 +18,7 @@ import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
 import {
   capture,
+  compareAwayFromEdges,
   createPolyData,
   createWebGPUView,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
@@ -395,6 +396,56 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'matches solid colors across sample counts at half size',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const fixture = await createMixedScene(resources);
+      await poison(fixture);
+      fixture.forwardPass.setImageReductionFactor(2);
+      const singleSample = show(fixture);
+
+      fixture.view.setMultiSample(4);
+      fixture.forwardPass.setImageReductionFactor(1);
+      const fullFrame = show(fixture);
+      await poison(fixture);
+      fixture.forwardPass.setImageReductionFactor(2);
+      const gpuDevice = fixture.view.getDevice().getHandle();
+      gpuDevice.pushErrorScope('validation');
+      const multisampled = show(fixture);
+      expect(await gpuDevice.popErrorScope()).toBeNull();
+
+      expect([multisampled.width, multisampled.height]).toEqual([
+        WIDTH,
+        HEIGHT,
+      ]);
+      expect(poisonPixels(multisampled)).toBe(0);
+      const interior = compareAwayFromEdges(singleSample, multisampled, 3);
+      const reduction = compareBlocks(fullFrame, multisampled);
+      const edges = flatEdgeDifference(fullFrame, multisampled);
+      report('Half size, four samples vs one', interior);
+      report('Four samples at half and full size', {
+        ...reduction,
+        edges,
+      });
+      expect(interior.pixels).toBeGreaterThan((WIDTH * HEIGHT) / 4);
+      expect(interior.max).toBeLessThanOrEqual(1);
+      expect(interior.differing).toBeGreaterThan(0);
+      expect(reduction.mean).toBeLessThan(2);
+      expect(reduction.max).toBeLessThan(64);
+      expect(edges.pixels).toBeGreaterThan(300);
+      expect(edges.max).toBeLessThanOrEqual(1);
+      expect(fixture.forwardPass.getReducedImageSize()).toEqual([
+        WIDTH / 2,
+        HEIGHT / 2,
+      ]);
+    } finally {
+      resources.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'point sprite sizes are canvas pixels at any reduction factor',
   async () => {
     const gc = testUtils.createGarbageCollector();
@@ -538,54 +589,70 @@ function addVolume(gc, renderer) {
   return volume;
 }
 
+// Translucent geometry touches the boundary between views.
+async function createSplitViewScene(resources) {
+  const renderTarget = resources.registerResource(
+    vtkRenderWindow.newInstance()
+  );
+  const left = resources.registerResource(
+    vtkRenderer.newInstance({
+      viewport: [0, 0, 0.5, 1],
+      background: [0.2, 0.2, 0.2],
+    })
+  );
+  const right = resources.registerResource(
+    vtkRenderer.newInstance({
+      viewport: [0.5, 0, 1, 1],
+      background: [0.05, 0.1, 0.05],
+    })
+  );
+  renderTarget.addRenderer(left);
+  renderTarget.addRenderer(right);
+  const { view: gpuView, forwardPass: forward } = await createView(
+    resources,
+    renderTarget
+  );
+
+  lookDownZ(left);
+  lookDownZ(right);
+  addRectangle(resources, left, [-60, -60], [20, 30], 0, [0.9, 0.2, 0.2]);
+  addRectangle(resources, left, [-30, -20], [60, 70], 5, [0.2, 0.4, 1], 0.5);
+  const sphere = resources.registerResource(
+    vtkSphereSource.newInstance({
+      center: [10, -20, 10],
+      radius: 30,
+      thetaResolution: 32,
+      phiResolution: 32,
+    })
+  );
+  const sphereMapper = resources.registerResource(vtkMapper.newInstance());
+  sphereMapper.setInputConnection(sphere.getOutputPort());
+  const ballActor = resources.registerResource(vtkActor.newInstance());
+  ballActor.setMapper(sphereMapper);
+  ballActor.getProperty().setOpacity(0.4);
+  left.addActor(ballActor);
+  addRectangle(resources, right, [-60, -100], [40, 0], 0, [0.9, 0.9, 0.9]);
+  addRectangle(resources, right, [0, -20], [70, 40], 5, [1, 0.8, 0.1], 0.5);
+
+  return {
+    renderWindow: renderTarget,
+    view: gpuView,
+    forwardPass: forward,
+    left,
+    right,
+  };
+}
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'side by side renderers with order independent translucency match at a reduction factor of 2',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
-      const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
-      const left = gc.registerResource(
-        vtkRenderer.newInstance({
-          viewport: [0, 0, 0.5, 1],
-          background: [0.2, 0.2, 0.2],
-        })
-      );
-      const right = gc.registerResource(
-        vtkRenderer.newInstance({
-          viewport: [0.5, 0, 1, 1],
-          background: [0.05, 0.1, 0.05],
-        })
-      );
-      renderWindow.addRenderer(left);
-      renderWindow.addRenderer(right);
-      const { view, forwardPass } = await createView(gc, renderWindow);
-
-      lookDownZ(left);
-      lookDownZ(right);
-      addRectangle(gc, left, [-60, -60], [20, 30], 0, [0.9, 0.2, 0.2]);
-      addRectangle(gc, left, [-30, -20], [60, 70], 5, [0.2, 0.4, 1], 0.5);
-      const sphere = gc.registerResource(
-        vtkSphereSource.newInstance({
-          center: [10, -20, 10],
-          radius: 30,
-          thetaResolution: 32,
-          phiResolution: 32,
-        })
-      );
-      const sphereMapper = gc.registerResource(vtkMapper.newInstance());
-      sphereMapper.setInputConnection(sphere.getOutputPort());
-      const sphereActor = gc.registerResource(vtkActor.newInstance());
-      sphereActor.setMapper(sphereMapper);
-      sphereActor.getProperty().setOpacity(0.4);
-      left.addActor(sphereActor);
-      // Meshes up to the shared edge and the right and bottom edges.
-      addRectangle(gc, right, [-60, -100], [40, 0], 0, [0.9, 0.9, 0.9]);
-      addRectangle(gc, right, [0, -20], [70, 40], 5, [1, 0.8, 0.1], 0.5);
-
-      const scene = { renderWindow, view, forwardPass };
+      const scene = await createSplitViewScene(gc);
+      const { left, right, forwardPass: forward } = scene;
       const full = show(scene);
       await poison(scene, [left, right]);
-      forwardPass.setImageReductionFactor(2);
+      forward.setImageReductionFactor(2);
       const half = show(scene);
 
       expect(poisonPixels(half)).toBe(0);
@@ -618,6 +685,35 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       });
     } finally {
       gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps both translucent views intact after MSAA upsampling',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const scene = await createSplitViewScene(resources);
+      const { left, right, forwardPass: forward, view: gpuView } = scene;
+      forward.setImageReductionFactor(2);
+      const singleSample = show(scene);
+      gpuView.setMultiSample(4);
+      await poison(scene, [left, right]);
+      forward.setImageReductionFactor(2);
+      const gpuDevice = gpuView.getDevice().getHandle();
+      gpuDevice.pushErrorScope('validation');
+      const multisampled = show(scene);
+      expect(await gpuDevice.popErrorScope()).toBeNull();
+
+      expect(poisonPixels(multisampled)).toBe(0);
+      const interior = compareAwayFromEdges(singleSample, multisampled, 3);
+      report('Split view at half size, four samples vs one', interior);
+      expect(interior.pixels).toBeGreaterThan((WIDTH * HEIGHT) / 4);
+      expect(interior.max).toBeLessThanOrEqual(1);
+      expect(interior.differing).toBeGreaterThan(0);
+    } finally {
+      resources.releaseResources();
     }
   }
 );
