@@ -64,32 +64,19 @@ function vtkCellArray(publicAPI, model) {
     return model.cellSizes;
   };
 
-  /**
-   * When `resize()` is being used, you then MUST use `insertNextCell()`.
-   * @see vtkCellArray#insertNextCell
-   * @see vtkDataArray#allocate
-   */
-  publicAPI.resize = (requestedNumTuples) => {
-    const oldNumTuples = publicAPI.getNumberOfTuples();
-    superClass.resize(requestedNumTuples);
-    const newNumTuples = publicAPI.getNumberOfTuples();
-    if (newNumTuples < oldNumTuples) {
-      if (newNumTuples === 0) {
-        model.numberOfCells = 0;
-        model.cellSizes = [];
-      } else {
-        // We do not know how many cells are left.
-        // Set to undefined to ensure insertNextCell works correctly.
-        model.numberOfCells = undefined;
-        model.cellSizes = undefined;
-      }
-    }
+  publicAPI.dataChange = () => {
+    model.numberOfCells = undefined;
+    model.cellSizes = undefined;
+    superClass.dataChange();
   };
 
   publicAPI.setData = (typedArray) => {
     superClass.setData(typedArray, 1);
-    model.numberOfCells = undefined;
-    model.cellSizes = undefined;
+  };
+
+  publicAPI.deepCopy = (other) => {
+    superClass.deepCopy(other);
+    model.cellSizes = model.cellSizes?.slice();
   };
 
   publicAPI.getCell = (loc) => {
@@ -106,21 +93,16 @@ function vtkCellArray(publicAPI, model) {
       cellPointIds = cell;
     }
     const cellId = publicAPI.getNumberOfCells();
-    // Build the [count, ...pointIds] record without the spread operator, which
-    // would walk the iterator protocol and allocate an extra intermediate for
-    // every inserted cell.
+    // Update cached sizes before notifying observers without rescanning the
+    // full connectivity array on every append.
     const numberOfPoints = cellPointIds.length;
-    const cellRecord = new Array(numberOfPoints + 1);
-    cellRecord[0] = numberOfPoints;
-    for (let i = 0; i < numberOfPoints; ++i) {
-      cellRecord[i + 1] = cellPointIds[i];
-    }
-    publicAPI.insertNextTuples(cellRecord);
-    // By computing the number of cells earlier, we made sure that numberOfCells is defined
-    ++model.numberOfCells;
-    if (model.cellSizes != null) {
-      model.cellSizes.push(cellPointIds.length);
-    }
+    publicAPI.allocate(numberOfPoints + 1);
+    model.values[model.size] = numberOfPoints;
+    model.values.set(cellPointIds, model.size + 1);
+    model.size += numberOfPoints + 1;
+    model.numberOfCells = cellId + 1;
+    model.cellSizes?.push(numberOfPoints);
+    superClass.dataChange();
     return cellId;
   };
 
@@ -135,6 +117,8 @@ function vtkCellArray(publicAPI, model) {
 function defaultValues(initialValues) {
   return {
     empty: true,
+    numberOfCells: undefined,
+    cellSizes: undefined,
     numberOfComponents: 1,
     dataType: VtkDataTypes.UNSIGNED_INT,
     ...initialValues,

@@ -104,6 +104,15 @@ function getDataType(typedArray) {
   return Object.prototype.toString.call(typedArray).slice(8, -1);
 }
 
+// Views of one buffer share memory only where their byte ranges overlap.
+function sharesMemory(a, b) {
+  return (
+    a.buffer === b.buffer &&
+    a.byteOffset < b.byteOffset + b.byteLength &&
+    b.byteOffset < a.byteOffset + a.byteLength
+  );
+}
+
 function getMaxNorm(normArray) {
   const numComps = normArray.getNumberOfComponents();
   let maxNorm = 0.0;
@@ -549,13 +558,13 @@ function vtkDataArray(publicAPI, model) {
     const currentArray = model.values;
     publicAPI.shallowCopy(other);
 
-    const ranges = structuredClone(other.getRanges(false));
+    const ranges = other.getRanges(false);
 
-    // Avoid array reallocation if size already sufficient
-    // and dataTypes match.
+    // Reuse storage only if the destination is independent of the source.
     if (
       currentArray?.length >= other.getNumberOfValues() &&
-      currentType === other.getDataType()
+      currentType === other.getDataType() &&
+      !sharesMemory(currentArray, model.values)
     ) {
       currentArray.set(other.getData());
       model.values = currentArray;

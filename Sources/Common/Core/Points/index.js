@@ -19,12 +19,22 @@ function vtkPoints(publicAPI, model) {
   publicAPI.getNumberOfPoints = publicAPI.getNumberOfTuples;
 
   publicAPI.setNumberOfPoints = (nbPoints, dimension = 3) => {
-    if (publicAPI.getNumberOfPoints() !== nbPoints) {
-      model.size = nbPoints * dimension;
-      model.values = macro.newTypedArray(model.dataType, model.size);
-      publicAPI.setNumberOfComponents(dimension);
-      publicAPI.modified();
+    if (
+      publicAPI.getNumberOfPoints() !== nbPoints ||
+      publicAPI.getNumberOfComponents() !== dimension
+    ) {
+      publicAPI.setData(
+        macro.newTypedArray(model.dataType, nbPoints * dimension),
+        dimension
+      );
     }
+  };
+
+  // deepCopy() starts with a shallow copy: neither may share the bounds.
+  const superShallowCopy = publicAPI.shallowCopy;
+  publicAPI.shallowCopy = (other, debug = false) => {
+    superShallowCopy(other, debug);
+    model.bounds = model.bounds.slice();
   };
 
   publicAPI.setPoint = (idx, ...xyz) => {
