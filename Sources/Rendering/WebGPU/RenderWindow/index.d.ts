@@ -124,8 +124,8 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
 
   /**
    * Start acquiring the adapter, the device and the canvas context, unless
-   * that is already under way. The initialized event fires once they are
-   * available.
+   * already initialized or initializing. The initialized event fires once
+   * they are available.
    */
   initialize(): void;
 
@@ -153,10 +153,10 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
 
   /**
    * Request the adapter and the device, watch the device for loss, and get
-   * the WebGPU context of the canvas. Resolves once the context is ready, or
-   * early when the render window was deleted while waiting.
+   * the WebGPU context of the canvas. Resolves to true when ready, or false
+   * if the window was released or deleted while waiting.
    */
-  create3DContextAsync(): Promise<void>;
+  create3DContextAsync(): Promise<boolean>;
 
   /**
    * Release the resources of the render passes and of every view node, and
@@ -195,7 +195,8 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   /**
    * Traverse the render passes, submitting the command encoder of the frame
    * when they are done. Queues the traversal until the device is available
-   * when the render window is not initialized yet.
+   * when the render window is not initialized yet. Requests made while
+   * initializing share one pending traversal, canceled by resource release.
    */
   traverseAllPasses(): void;
 
