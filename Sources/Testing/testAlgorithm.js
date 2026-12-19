@@ -131,3 +131,90 @@ it('Macro shouldUpdate handles an output that is not a vtk object', () => {
   expect(algo.publicAPI.getOutputData()).toBe('file 3');
   expect(writes).toBe(3);
 });
+
+function newFilter() {
+  const filter = {};
+  const state = {};
+  macro.obj(filter, state);
+  macro.algo(filter, state, 1, 1);
+  filter.requestData = ([input], output) => {
+    const data = { input };
+    macro.obj(data, {});
+    output[0] = data;
+  };
+  return filter;
+}
+
+it('checks each filter once when reading a clean chain', () => {
+  const filters = Array.from({ length: 15 }, newFilter);
+  let checks = 0;
+  filters.forEach((filter, index) => {
+    if (index) {
+      filter.setInputConnection(filters[index - 1].getOutputPort());
+    }
+    const shouldUpdate = filter.shouldUpdate;
+    filter.shouldUpdate = () => {
+      checks++;
+      return shouldUpdate();
+    };
+  });
+
+  const last = filters.at(-1);
+  const output = last.getOutputData();
+  checks = 0;
+  expect(last.getOutputData()).toBe(output);
+  expect(checks).toBe(filters.length);
+
+  filters[0].modified();
+  expect(last.shouldUpdate()).toBe(true);
+  expect(filters[0].shouldUpdate()).toBe(true);
+  expect(last.getOutputData()).not.toBe(output);
+});
+
+it('sees replacement and modification of a shared producer output', () => {
+  const source = newFilter();
+  const consumer = newFilter();
+  consumer.setInputConnection(source.getOutputPort());
+  const sibling = newFilter();
+  sibling.setInputConnection(source.getOutputPort());
+  const first = consumer.getOutputData();
+  expect(sibling.getOutputData().input).toBe(first.input);
+
+  source.modified();
+  const replacement = sibling.getOutputData().input;
+  expect(replacement).not.toBe(first.input);
+  const second = consumer.getOutputData();
+  expect(second.input).toBe(replacement);
+
+  replacement.modified();
+  expect(consumer.getOutputData()).not.toBe(second);
+});
+
+it('invalidates a filter when switching between already computed inputs', () => {
+  const first = newFilter();
+  const second = newFilter();
+  const firstOutput = first.getOutputData();
+  const secondOutput = second.getOutputData();
+  const consumer = newFilter();
+  consumer.setInputConnection(first.getOutputPort());
+  expect(consumer.getOutputData().input).toBe(firstOutput);
+
+  consumer.setInputConnection(second.getOutputPort());
+  const output = consumer.getOutputData();
+  expect(output.input).toBe(secondOutput);
+  consumer.setInputConnection(second.getOutputPort());
+  expect(consumer.getOutputData()).toBe(output);
+
+  consumer.setInputConnection(null);
+  expect(consumer.getOutputData().input).toBeNull();
+});
+
+it('accepts a custom input connection without a filter', () => {
+  const source = newFilter();
+  const consumer = newFilter();
+  consumer.setInputConnection(() => source.getOutputData());
+  const output = consumer.getOutputData();
+  expect(consumer.getOutputData()).toBe(output);
+  source.modified();
+  expect(consumer.getOutputData().input).not.toBe(output.input);
+});

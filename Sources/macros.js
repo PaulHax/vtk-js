@@ -728,6 +728,8 @@ export function moveToProtected(publicAPI, model, fieldNames) {
 // vtkAlgorithm: setInputData(), setInputConnection(), getOutputData(), getOutputPort()
 // ----------------------------------------------------------------------------
 
+const outputPortReaders = new WeakMap();
+
 export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
   if (model.inputData) {
     model.inputData = model.inputData.map(vtk);
@@ -798,8 +800,18 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       vtkErrorMacro(msg);
       return;
     }
-    model.inputData[port] = null;
-    model.inputConnection[port] = outputPort;
+    if (
+      model.inputConnection[port] !== outputPort ||
+      (!outputPort && model.inputData[port] != null)
+    ) {
+      model.inputData[port] = null;
+      model.inputConnection[port] = outputPort;
+      // Only algorithms with outputs need to invalidate computed data.
+      // Sinks such as mappers manage their own modification times.
+      if (numberOfOutputs) {
+        publicAPI.modified?.();
+      }
+    }
   }
 
   function getInputConnection(port = 0) {
@@ -875,10 +887,17 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
 
     count = model.numberOfInputs;
     while (count--) {
-      if (
-        model.inputConnection[count]?.filter.shouldUpdate() ||
-        publicAPI.getInputData(count)?.getMTime() > minOutputMTime
-      ) {
+      const connection = model.inputConnection[count];
+      if (connection?.filter?.shouldUpdate()) {
+        return true;
+      }
+      // Read the producer's current output without checking its pipeline twice.
+      // A separate update may have replaced the data since our last request.
+      const readOutput =
+        publicAPI.getInputData === getInputData &&
+        outputPortReaders.get(connection);
+      const input = readOutput ? readOutput() : publicAPI.getInputData(count);
+      if (input?.getMTime() > minOutputMTime) {
         return true;
       }
     }
@@ -886,11 +905,15 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
     return false;
   };
 
+  const outputPorts = [];
   function getOutputPort(port = 0) {
-    const outputPortAccess = () => getOutputData(port);
-    // Add reference to filter
-    outputPortAccess.filter = publicAPI;
-    return outputPortAccess;
+    if (!outputPorts[port]) {
+      const outputPortAccess = () => getOutputData(port);
+      outputPortAccess.filter = publicAPI;
+      outputPortReaders.set(outputPortAccess, () => model.output[port]);
+      outputPorts[port] = outputPortAccess;
+    }
+    return outputPorts[port];
   }
 
   // Handle input if needed
