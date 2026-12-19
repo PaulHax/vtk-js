@@ -141,11 +141,15 @@ export function extend(publicAPI, model, initialValues = {}) {
   vtkWebGPUVolume(publicAPI, model);
 
   // The volume pass gets the volume texture with this node as its owner.
-  publicAPI.delete = macro.chain(() => {
+  publicAPI.releaseGraphicsResources = () => {
     model.WebGPURenderWindow?.getDevice()
       ?.getTextureManager()
       .releaseTexture(publicAPI);
-  }, publicAPI.delete);
+  };
+  publicAPI.delete = macro.chain(
+    publicAPI.releaseGraphicsResources,
+    publicAPI.delete
+  );
 }
 
 // ----------------------------------------------------------------------------
