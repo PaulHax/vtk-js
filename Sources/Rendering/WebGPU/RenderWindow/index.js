@@ -807,17 +807,24 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     return superSetMultiSample(count);
   };
 
-  publicAPI.delete = macro.chain(
-    publicAPI.releaseGraphicsResources,
-    publicAPI.setViewStream,
-    model.frameTimer.delete,
-    () => {
+  const deleteView = publicAPI.delete;
+  publicAPI.delete = () => {
+    if (model.deleted) return;
+    if (model.device || model.initializing || model.initialized) {
+      publicAPI.releaseGraphicsResources();
+    } else {
+      cancelPendingRender();
       if (model.ownsWebGPUConfiguration) {
-        model.webGPUConfiguration.delete();
+        model.webGPUConfiguration.finalize();
       }
-    },
-    publicAPI.delete
-  );
+    }
+    publicAPI.setViewStream();
+    model.frameTimer.delete();
+    if (model.ownsWebGPUConfiguration) {
+      model.webGPUConfiguration.delete();
+    }
+    deleteView();
+  };
 }
 
 // ----------------------------------------------------------------------------

@@ -85,3 +85,13 @@ it('deletes an owned WebGPU configuration with its view', () => {
   view.delete();
   expect(configuration.isDeleted()).toBe(true);
 });
+
+it('releases render passes once when detaching and deleting a view', () => {
+  const view = vtkWebGPURenderWindow.newInstance();
+  const release = vi.fn();
+  view.setRenderPasses([{ releaseGraphicsResources: release }]);
+  view.releaseGraphicsResources();
+  view.delete();
+  expect(release).toHaveBeenCalledOnce();
+  expect(() => view.delete()).not.toThrow();
+});
