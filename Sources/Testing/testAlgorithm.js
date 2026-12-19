@@ -1,5 +1,7 @@
 import { it, expect } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
+import vtkAppendPolyData from 'vtk.js/Sources/Filters/General/AppendPolyData';
+import vtkConeSource from 'vtk.js/Sources/Filters/Sources/ConeSource';
 
 const model = {};
 const publicAPI = {};
@@ -217,4 +219,40 @@ it('accepts a custom input connection without a filter', () => {
   expect(consumer.getOutputData()).toBe(output);
   source.modified();
   expect(consumer.getOutputData().input).not.toBe(output.input);
+});
+
+it('caches pass-through outputs and follows reconnections to older data', () => {
+  const older = vtkConeSource.newInstance({ resolution: 4 });
+  const newer = vtkConeSource.newInstance({ resolution: 8 });
+  older.update();
+  newer.update();
+
+  const append = vtkAppendPolyData.newInstance();
+  append.setInputConnection(newer.getOutputPort());
+  const writer = newFilter();
+  let writes = 0;
+  writer.requestData = ([polyData], output) => {
+    writes++;
+    output[0] = `file ${writes}: ${polyData.getNumberOfPoints()} points`;
+  };
+  writer.setInputConnection(append.getOutputPort());
+  expect(writer.getOutputData()).toBe('file 1: 9 points');
+  expect(writer.getOutputData()).toBe('file 1: 9 points');
+
+  append.setInputConnection(older.getOutputPort());
+  append.update();
+  expect(writer.getOutputData()).toBe('file 2: 5 points');
+  expect(writer.getOutputData()).toBe('file 2: 5 points');
+});
+
+it('notices an older dataset through a custom connection after an input read', () => {
+  const older = newFilter().getOutputData();
+  let current = newFilter().getOutputData();
+  const consumer = newFilter();
+  consumer.setInputConnection(() => current);
+  expect(consumer.getOutputData().input).toBe(current);
+
+  current = older;
+  expect(consumer.getInputData()).toBe(older);
+  expect(consumer.getOutputData().input).toBe(older);
 });

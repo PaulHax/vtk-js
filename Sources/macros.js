@@ -861,6 +861,7 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
   }
 
   let dataComputeTime = 0;
+  let lastInputs;
 
   publicAPI.shouldUpdate = () => {
     const localMTime = publicAPI.getMTime();
@@ -869,14 +870,16 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
     let count = numberOfOutputs;
     while (count--) {
       const output = model.output[count];
-      // Outputs that are not vtk objects (a writer's file content, a reader's
-      // plain object) have no mtime: use the time requestData produced them.
       // isA() cannot be used here: delete() clears the class hierarchy.
       const isTracked = typeof output?.isDeleted === 'function';
       if (!output || (isTracked && output.isDeleted())) {
         return true;
       }
-      const mt = isTracked ? output.getMTime() : dataComputeTime;
+      // Pass-through data can predate this request, and a writer's output
+      // may have no modification time at all.
+      const mt = isTracked
+        ? Math.max(output.getMTime(), dataComputeTime)
+        : dataComputeTime;
       if (mt < localMTime) {
         return true;
       }
@@ -897,7 +900,19 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
         publicAPI.getInputData === getInputData &&
         outputPortReaders.get(connection);
       const input = readOutput ? readOutput() : publicAPI.getInputData(count);
-      if (input?.getMTime() > minOutputMTime) {
+      // A producer can switch to older data. getInputData() may already have
+      // refreshed model.inputData since the last successful request.
+      if (lastInputs) {
+        const previous = lastInputs[count];
+        if (
+          previous instanceof WeakRef
+            ? !input || previous.deref() !== input
+            : previous !== input
+        ) {
+          return true;
+        }
+      }
+      if (input?.getMTime?.() > minOutputMTime) {
         return true;
       }
     }
@@ -955,6 +970,11 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
     ) {
       publicAPI.requestData(ins, model.output);
       dataComputeTime = getCurrentGlobalMTime();
+      if (ins.length) {
+        lastInputs = ins.map((input) =>
+          input && typeof input === 'object' ? new WeakRef(input) : input
+        );
+      }
     }
   };
 
