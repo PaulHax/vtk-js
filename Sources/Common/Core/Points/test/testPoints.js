@@ -42,3 +42,39 @@ it('Test incomplete point tuples are dropped', () => {
   );
   expect(points.getBounds()).toEqual([1, 3, 1, 3, 1, 3]);
 });
+
+it('recomputes ranges and bounds after replacing point storage', () => {
+  const points = vtkPoints.newInstance({
+    values: new Float32Array([1, 2, 3]),
+  });
+  expect(points.getBounds()).toEqual([1, 1, 2, 2, 3, 3]);
+
+  points.setNumberOfPoints(2);
+  expect(points.getRange(0)).toEqual([0, 0]);
+  expect(points.getBounds()).toEqual([0, 0, 0, 0, 0, 0]);
+});
+
+it('changes point dimension independently of point count', () => {
+  const points = vtkPoints.newInstance({ size: 3 });
+  points.setNumberOfPoints(1, 2);
+  points.setPoint(0, 4, 5);
+  expect(points.getPoint(0)).toEqual([4, 5]);
+  expect(points.getBounds()).toEqual([4, 4, 5, 5, 0, 0]);
+
+  points.setNumberOfPoints(1, 2);
+  expect(points.getPoint(0)).toEqual([4, 5]);
+  points.setNumberOfPoints(1, 3);
+  expect(points.getPoint(0)).toEqual([0, 0, 0]);
+});
+
+it('keeps point bounds independent after deepCopy', () => {
+  const source = vtkPoints.newInstance({
+    values: new Float32Array([1, 2, 3]),
+  });
+  const original = source.getBounds();
+  const copy = vtkPoints.newInstance();
+  copy.deepCopy(source);
+  copy.setPoint(0, 4, 5, 6);
+  expect(copy.getBounds()).toEqual([4, 4, 5, 5, 6, 6]);
+  expect(source.getBounds()).toEqual(original);
+});

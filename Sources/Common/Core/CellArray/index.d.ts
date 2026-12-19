@@ -9,8 +9,8 @@ export interface ICellArrayInitialValues extends IDataArrayInitialValues {
 }
 
 /**
- * You are NOT allowed to modify the cell array via `getData()`.
- * Only via `setData` or `insertNextCell`
+ * Call `dataChange()` after editing the connectivity returned by `getData()`
+ * to invalidate cached cell counts and sizes.
  */
 export interface vtkCellArray extends vtkDataArray {
   /**

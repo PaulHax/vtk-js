@@ -549,13 +549,13 @@ function vtkDataArray(publicAPI, model) {
     const currentArray = model.values;
     publicAPI.shallowCopy(other);
 
-    const ranges = structuredClone(other.getRanges(false));
+    const ranges = other.getRanges(false);
 
-    // Avoid array reallocation if size already sufficient
-    // and dataTypes match.
+    // Reuse storage only if the destination is independent of the source.
     if (
       currentArray?.length >= other.getNumberOfValues() &&
-      currentType === other.getDataType()
+      currentType === other.getDataType() &&
+      currentArray.buffer !== model.values.buffer
     ) {
       currentArray.set(other.getData());
       model.values = currentArray;

@@ -19,12 +19,21 @@ function vtkPoints(publicAPI, model) {
   publicAPI.getNumberOfPoints = publicAPI.getNumberOfTuples;
 
   publicAPI.setNumberOfPoints = (nbPoints, dimension = 3) => {
-    if (publicAPI.getNumberOfPoints() !== nbPoints) {
-      model.size = nbPoints * dimension;
-      model.values = macro.newTypedArray(model.dataType, model.size);
-      publicAPI.setNumberOfComponents(dimension);
-      publicAPI.modified();
+    if (
+      publicAPI.getNumberOfPoints() !== nbPoints ||
+      publicAPI.getNumberOfComponents() !== dimension
+    ) {
+      publicAPI.setData(
+        macro.newTypedArray(model.dataType, nbPoints * dimension),
+        dimension
+      );
     }
+  };
+
+  const superDeepCopy = publicAPI.deepCopy;
+  publicAPI.deepCopy = (other) => {
+    superDeepCopy(other);
+    model.bounds = model.bounds.slice();
   };
 
   publicAPI.setPoint = (idx, ...xyz) => {
