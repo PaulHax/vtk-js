@@ -51,3 +51,51 @@ it('Test vtkCellArray insertNextCell', () => {
     Uint16Array.from([3, 0, 1, 2, 4, 3, 4, 5, 6])
   );
 });
+
+it('refreshes cell counts and sizes when connectivity changes', () => {
+  const cells = vtkCellArray.newInstance({ values: [3, 0, 1, 2] });
+  expect(cells.getNumberOfCells()).toBe(1);
+  expect(cells.getCellSizes()).toEqual([3]);
+
+  cells.getData()[0] = 1;
+  cells.dataChange();
+  expect(cells.getNumberOfCells()).toBe(2);
+  expect(cells.getCellSizes()).toEqual([1, 1]);
+  expect(cells.getMaxCellSize()).toBe(1);
+
+  cells.setValue(0, 3);
+  expect(cells.getCellSizes()).toEqual([3]);
+  expect(cells.getNumberOfCells()).toBe(1);
+});
+
+it('reports current connectivity to observers during replacement and append', () => {
+  const cells = vtkCellArray.newInstance({ values: [3, 0, 1, 2] });
+  expect(cells.getNumberOfCells()).toBe(1);
+  expect(cells.getCellSizes()).toEqual([3]);
+
+  const observed = [];
+  cells.onModified(() => {
+    observed.push([cells.getNumberOfCells(), ...cells.getCellSizes()]);
+  });
+  cells.setData(new Uint32Array([1, 0, 1, 2]));
+  expect(cells.insertNextCell([3, 4])).toBe(2);
+  expect(observed).toEqual([
+    [2, 1, 1],
+    [3, 1, 1, 2],
+  ]);
+  expect(cells.getCellSizes()).toEqual([1, 1, 2]);
+});
+
+it('keeps cell sizes independent when copying and appending cells', () => {
+  const source = vtkCellArray.newInstance({ values: [2, 0, 1] });
+  const copy = vtkCellArray.newInstance();
+  expect(source.getCellSizes()).toEqual([2]);
+  copy.deepCopy(source);
+  expect(copy.insertNextCell([2])).toBe(1);
+  expect(copy.getCellSizes()).toEqual([2, 1]);
+  expect(source.getCellSizes()).toEqual([2]);
+
+  copy.deepCopy(vtkCellArray.newInstance({ values: [1, 3] }));
+  expect(copy.getNumberOfCells()).toBe(1);
+  expect(copy.getCellSizes()).toEqual([1]);
+});

@@ -796,3 +796,14 @@ it('Test vtkDataArray deepCopy preserves independent cached ranges', () => {
   source.setRange({ min: -2, max: 4 }, 0);
   expect(target.getRanges(false)).toEqual([{ min: -1, max: 3 }, null]);
 });
+
+it('detaches shared storage when deep copying after a shallow copy', () => {
+  const source = vtkDataArray.newInstance({
+    values: new Float32Array([1, 2]),
+  });
+  const target = vtkDataArray.newInstance({ empty: true });
+  target.shallowCopy(source);
+  target.deepCopy(source);
+  target.setValue(0, 3);
+  expect(source.getValue(0)).toBe(1);
+});
