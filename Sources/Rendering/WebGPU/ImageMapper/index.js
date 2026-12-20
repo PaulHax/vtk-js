@@ -244,12 +244,17 @@ function vtkWebGPUImageMapper(publicAPI, model) {
     }
     model.UBO.setValue('PropID', propID);
     const clippingPlanesMTime = model.renderable.getClippingPlanesMTime();
+    // New scalars can change the texture format, and with it the scale,
+    // without modifying the mapper or the property.
+    const tScale = model.textureViews[0].getTexture().getScale();
     if (
       publicAPI.getMTime() > utime ||
       model.renderable.getMTime() > utime ||
       actor.getProperty().getMTime() > utime ||
-      clippingPlanesMTime > utime
+      clippingPlanesMTime > utime ||
+      tScale !== model.imageTextureScale
     ) {
+      model.imageTextureScale = tScale;
       // compute the SCTCMatrix
       const image = volMapr.getCurrentImage();
       const center = model.WebGPURenderer.getStabilizedCenterByReference();
@@ -371,8 +376,6 @@ function vtkWebGPUImageMapper(publicAPI, model) {
       componentWeight[1] = 1.0;
       componentWeight[2] = 1.0;
       componentWeight[3] = 1.0;
-      const tView = model.textureViews[0];
-      const tScale = tView.getTexture().getScale();
       const imageState = publicAPI.getImageState();
       const { numberOfComponents: numComp, independentComponents: iComps } =
         imageState;
@@ -412,6 +415,7 @@ function vtkWebGPUImageMapper(publicAPI, model) {
       model.UBO.setArray('oShift', oShift);
       model.UBO.setArray('componentWeight', componentWeight);
       model.UBO.setValue('Opacity', ppty.getOpacity());
+      model.UBO.setValue('LabelScale', tScale);
       const cp = publicAPI.getCoincidentParameters();
       model.UBO.setValue('CoincidentFactor', cp.factor);
       model.UBO.setValue('CoincidentOffset', cp.offset);
@@ -797,7 +801,7 @@ function vtkWebGPUImageMapper(publicAPI, model) {
             '      imgTextureSampler,',
             '      centerCoord,',
             '      0.0).r;',
-            '    let segmentIndex: i32 = i32(round(centerValue * 255.0));',
+            '    let segmentIndex: i32 = i32(round(centerValue * mapperUBO.LabelScale));',
             '    if (segmentIndex == 0) {',
             '      computedColor = vec4<f32>(0.0);',
             '    } else {',
@@ -1184,6 +1188,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('oShift', 'vec4<f32>');
   model.UBO.addEntry('componentWeight', 'vec4<f32>');
   model.UBO.addEntry('Opacity', 'f32');
+  // Turns a sample of the image texture back into its label value.
+  model.UBO.addEntry('LabelScale', 'f32');
   model.UBO.addEntry('CoincidentFactor', 'f32');
   model.UBO.addEntry('CoincidentOffset', 'f32');
   model.UBO.addEntry('PropID', 'u32');
