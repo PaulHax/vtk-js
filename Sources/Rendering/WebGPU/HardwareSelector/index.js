@@ -311,11 +311,8 @@ function vtkWebGPUHardwareSelector(publicAPI, model) {
     // then we can do this in core
     model._WebGPURenderWindow.getRenderable().preRender();
 
-    if (!model._WebGPURenderWindow.getInitialized()) {
-      model._WebGPURenderWindow.initialize();
-      await new Promise((resolve) => {
-        model._WebGPURenderWindow.onInitialized(resolve);
-      });
+    if (!(await model._WebGPURenderWindow.initialize())) {
+      return false;
     }
 
     const webGPURenderer = model._WebGPURenderWindow.getViewNodeFor(renderer);
