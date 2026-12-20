@@ -172,15 +172,12 @@ function getCachedInputTexture(model, imageData, index, property) {
     return cachedInfo.texture;
   }
 
-  // Updated extents are valid for one upload. Reuse the current texture and
-  // then clear the extents to prevent repeated writes.
-  const existingTexture = cachedInfo?.texture;
-
+  // Updated extents are valid for one upload. Clear them after the request to
+  // prevent repeated writes.
   const texture = model.device
     .getTextureManager()
     .getTextureForImageData(imageData, {
       updatedExtents,
-      existingTexture,
       preferSizeOverAccuracy,
       owner: getScalarTextureOwner(model, index),
     });
