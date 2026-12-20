@@ -439,6 +439,7 @@ function vtkWebGPURenderer(publicAPI, model) {
     }
     model.clearFSQ?.releaseGraphicsResources?.();
     model.clearFSQ = null;
+    model.background.releaseGraphicsResources();
     model.bindGroup.releaseGraphicsResources?.();
     model.UBO.releaseGraphicsResources?.();
     model.SSBO.releaseGraphicsResources?.();
