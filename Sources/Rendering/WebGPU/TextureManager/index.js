@@ -563,6 +563,19 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     }
   }
 
+  // A partial write keeps the texels outside of the updated extents, so the
+  // target must already hold this data array. The texture of a different
+  // array can have the same size and format.
+  function _isLiveTexture(scalars, texture) {
+    if (!texture) {
+      return false;
+    }
+    const liveTextures = _getScalarState(scalars).liveTextures;
+    return [...liveTextures.values()].some(
+      (liveTexture) => liveTexture.deref() === texture
+    );
+  }
+
   // get a texture or create it if not cached.
   // this is the main entry point
   publicAPI.getTexture = (req) => {
@@ -577,10 +590,13 @@ function vtkWebGPUTextureManager(publicAPI, model) {
 
   function _getTextureForImageData(imgData, options) {
     const treq = { time: imgData.getMTime() };
-    const { updatedExtents, existingTexture } = options;
+    const { updatedExtents } = options;
     treq.imageData = imgData;
     treq.preferSizeOverAccuracy = !!options.preferSizeOverAccuracy;
     const scalars = imgData.getPointData().getScalars();
+    const existingTexture = _isLiveTexture(scalars, options.existingTexture)
+      ? options.existingTexture
+      : undefined;
     const { previousContentFitsHalfFloat, version } = _updateContentState(
       scalars,
       imgData.getMTime()
@@ -699,7 +715,9 @@ function vtkWebGPUTextureManager(publicAPI, model) {
 
   /**
    * Return a texture for an image. Patch `existingTexture` when
-   * `updatedExtents` contains all modified regions.
+   * `updatedExtents` contains all modified regions and `existingTexture` is a
+   * texture that this manager created or last wrote for the scalars of the
+   * image. If it is not, upload the full image.
    *
    * `preferSizeOverAccuracy` permits binary16 storage when the scalar range is
    * not exact in that format.
