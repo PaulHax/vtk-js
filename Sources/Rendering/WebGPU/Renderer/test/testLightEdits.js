@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { mat4 } from 'gl-matrix';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
@@ -7,13 +8,18 @@ import vtkLight from 'vtk.js/Sources/Rendering/Core/Light';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
-import testUtils, { centerPixel } from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  centerPixel,
+  pixelAt,
+} from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 32;
 
 const RED = [255, 0, 0];
 const GREEN = [0, 255, 0];
 const YELLOW = [255, 255, 0];
+const WHITE = [255, 255, 255];
+const BLACK = [0, 0, 0];
 
 // A white diffuse plane facing a parallel camera, with a function that
 // renders a frame and returns the RGBA at the center of the view.
@@ -53,12 +59,13 @@ async function createScene(gc) {
   camera.setPosition(0, 0, 4);
   camera.setClippingRange(1, 8);
 
-  const renderCenter = async () => {
+  const renderImage = async () => {
     const image = view.captureNextImage();
     renderWindow.render();
-    return centerPixel(await testUtils.getImageDataFromURI(await image));
+    return testUtils.getImageDataFromURI(await image);
   };
-  return { renderer, renderCenter };
+  const renderCenter = async () => centerPixel(await renderImage());
+  return { renderer, actor, camera, renderImage, renderCenter };
 }
 
 // A light in front of the plane, shining straight at it
@@ -69,6 +76,31 @@ function createLight(rgb) {
   light.setFocalPoint(0, 0, 0);
   light.setColor(...rgb.map((c) => c / 255));
   return light;
+}
+
+// The world point that a positional light of the tests below sits above,
+// and the pixels that show that point and the opposite one while the view
+// up of the camera is +y. A view up of -y swaps the two pixels.
+const LIT_WC = [0.6, 0.6, 0];
+const LIT_PIXEL = [25, 6];
+const OPPOSITE_PIXEL = [6, 25];
+
+function createPositionalLight(position) {
+  const light = vtkLight.newInstance();
+  light.setPositional(true);
+  light.setConeAngle(90);
+  light.setPosition(...position);
+  light.setFocalPoint(position[0], position[1], 0);
+  return light;
+}
+
+// Renders a frame and checks which of the two pixels the light is above
+async function expectLitAt(scene, litPixel, darkPixel) {
+  const image = await scene.renderImage();
+  const lit = pixelAt(image, ...litPixel)[0];
+  const dark = pixelAt(image, ...darkPixel)[0];
+  expect(lit, `lit pixel ${lit}, dark pixel ${dark}`).toBeGreaterThan(240);
+  expect(dark, `lit pixel ${lit}, dark pixel ${dark}`).toBeLessThan(80);
 }
 
 async function expectCenter(scene, expected) {
@@ -100,6 +132,82 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 
       scene.renderer.removeLight(first);
       await expectCenter(scene, RED);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU positional scene light stays in place when the camera turns',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const light = createPositionalLight([LIT_WC[0], LIT_WC[1], 0.3]);
+      scene.renderer.addLight(light);
+      await expectLitAt(scene, LIT_PIXEL, OPPOSITE_PIXEL);
+
+      scene.camera.setViewUp(0, -1, 0);
+      await expectLitAt(scene, OPPOSITE_PIXEL, LIT_PIXEL);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU light is placed by its transform matrix',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const light = createPositionalLight([0, 0, 0.3]);
+      light.setTransformMatrix(mat4.fromTranslation(mat4.create(), LIT_WC));
+      scene.renderer.addLight(light);
+      await expectLitAt(scene, LIT_PIXEL, OPPOSITE_PIXEL);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU light is turned by its transform matrix',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const light = createLight(WHITE);
+      scene.renderer.addLight(light);
+      await expectCenter(scene, WHITE);
+
+      // A quarter turn about x makes the light shine along the plane
+      light.setTransformMatrix(mat4.fromXRotation(mat4.create(), Math.PI / 2));
+      await expectCenter(scene, BLACK);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU positional light keeps its place far from the world origin',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      // At this distance single precision floats are 0.5 apart, and the
+      // light is 0.21875 away from the nearest one.
+      const far = 4.5e6;
+      const litY = 0.71875;
+      scene.actor.setPosition(0, far, 0);
+      scene.camera.setFocalPoint(0, far, 0);
+      scene.camera.setPosition(0, far, 4);
+      scene.renderer.addLight(
+        createPositionalLight([LIT_WC[0], far + litY, 0.3])
+      );
+      await expectLitAt(scene, [25, 4], OPPOSITE_PIXEL);
     } finally {
       gc.releaseResources();
     }
