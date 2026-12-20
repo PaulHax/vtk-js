@@ -1572,13 +1572,13 @@ export function extend(publicAPI, model, initialValues = {}) {
     publicAPI.modified();
   };
 
+  const superReleaseGraphicsResources = publicAPI.releaseGraphicsResources;
   publicAPI.releaseGraphicsResources = () => {
     for (let i = 0; i < model.scalarTextureOwners.length; i++) {
       releaseScalarTexture(model, i);
     }
     model.scalarTextures = [];
-    model.vertexInput.releaseGraphicsResources();
-    model.textureViews.length = 0;
+    superReleaseGraphicsResources();
     model.imageState = null;
     model.pipelineHash = null;
     model._labelOutlineThicknessHash = null;

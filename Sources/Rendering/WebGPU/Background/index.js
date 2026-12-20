@@ -283,6 +283,13 @@ function vtkWebGPUBackground(publicAPI, model) {
     publicAPI.updateUBO(device, rendererNode, renderer);
     model.quad.prepareAndDraw(renderEncoder);
   };
+
+  publicAPI.releaseGraphicsResources = () => {
+    model.quad?.releaseGraphicsResources?.();
+    model.quad = null;
+    model.UBO = null;
+    model.webgpuCamera = null;
+  };
 }
 
 const DEFAULT_VALUES = {
