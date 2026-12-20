@@ -1194,6 +1194,11 @@ export function extend(publicAPI, model, initialValues = {}) {
   publicAPI.releaseGraphicsResources = () => {
     model.device?.getTextureManager().releaseTexture(model.imageTextureOwner);
     superReleaseGraphicsResources();
+    // The texture views are gone, so each lookup texture has to be rebuilt.
+    model.colorTextureString = undefined;
+    model.opacityTextureString = undefined;
+    model.labelOutlineThicknessString = undefined;
+    model.labelOutlineOpacityString = undefined;
   };
   publicAPI.delete = macro.chain(() => {
     model.device?.getTextureManager().releaseTexture(model.imageTextureOwner);
