@@ -983,6 +983,14 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       publicAPI.setNumberOfInstances(1);
     }
   };
+
+  const superReleaseGraphicsResources = publicAPI.releaseGraphicsResources;
+  publicAPI.releaseGraphicsResources = () => {
+    superReleaseGraphicsResources();
+    // Entries pair with model.textureViews by index.
+    model.textures.length = 0;
+    model._transmissionBgView = null;
+  };
 }
 
 // ----------------------------------------------------------------------------
