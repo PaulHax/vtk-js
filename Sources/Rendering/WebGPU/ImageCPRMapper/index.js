@@ -1009,6 +1009,11 @@ export function extend(publicAPI, model, initialValues = {}) {
   publicAPI.releaseGraphicsResources = () => {
     model.device?.getTextureManager().releaseTexture(model.volumeTextureOwner);
     superReleaseGraphicsResources();
+    // The texture views are gone, so each lookup texture has to be rebuilt.
+    model.colorTextureString = null;
+    model.pwfTextureString = null;
+    // The sampler is tied to the device.
+    model.cprSampler = null;
   };
   publicAPI.delete = macro.chain(() => {
     model.device?.getTextureManager().releaseTexture(model.volumeTextureOwner);
