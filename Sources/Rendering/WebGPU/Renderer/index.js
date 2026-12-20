@@ -30,6 +30,20 @@ function getLightTypeIndex(light) {
   return 1;
 }
 
+// World position of a light and the unit vector from its focal point to
+// that position, both with the transform matrix of the light applied.
+function getLightGeometry(light) {
+  // The transformed getters of the light share one result vector. The copy
+  // is a plain array to keep double precision.
+  const position = [...light.getTransformedPosition()];
+  const direction = vec3.subtract(
+    [],
+    position,
+    light.getTransformedFocalPoint()
+  );
+  return { position, direction: vec3.normalize(direction, direction) };
+}
+
 // ----------------------------------------------------------------------------
 // vtkWebGPURenderer methods
 // ----------------------------------------------------------------------------
@@ -189,7 +203,7 @@ function vtkWebGPURenderer(publicAPI, model) {
 
     let lightTimeString = `${model.renderable.getMTime()}`;
     for (let i = 0; i < lights.length; i++) {
-      lightTimeString += lights[i].getMTime();
+      lightTimeString += `,${lights[i].getMTime()}`;
     }
 
     if (lightTimeString !== model.lightTimeString) {
@@ -203,10 +217,10 @@ function vtkWebGPURenderer(publicAPI, model) {
         const offset = i * 4;
 
         // Position
-        const viewCoordinatePosition = lights[i].getPosition();
-        vec3.transformMat4(
-          viewCoordinatePosition,
-          viewCoordinatePosition,
+        const { position, direction } = getLightGeometry(lights[i]);
+        const viewCoordinatePosition = vec3.transformMat4(
+          [],
+          position,
           keyMats.wcvc
         );
         // viewCoordinatePosition
@@ -215,10 +229,10 @@ function vtkWebGPURenderer(publicAPI, model) {
         lightPosArray[offset + 2] = viewCoordinatePosition[2];
         lightPosArray[offset + 3] = 0;
 
-        // Rotation (All are negative to correct for -Z being forward)
-        lightDirArray[offset] = -lights[i].getDirection()[0];
-        lightDirArray[offset + 1] = -lights[i].getDirection()[1];
-        lightDirArray[offset + 2] = -lights[i].getDirection()[2];
+        // World unit vector from the focal point to the light
+        lightDirArray[offset] = direction[0];
+        lightDirArray[offset + 1] = direction[1];
+        lightDirArray[offset + 2] = direction[2];
         lightDirArray[offset + 3] = 0;
 
         // Color
