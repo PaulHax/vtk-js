@@ -77,6 +77,19 @@ export interface vtkWebGPUVolumePass extends vtkRenderPass {
   ): void;
 
   /**
+   * The size in pixels of the ray cast image in the top left of the volume
+   * color texture: the canvas size, reduced while interacting and by the
+   * image reduction factor of the forward pass.
+   *
+   * @param {vtkWebGPURenderWindow} viewNode
+   * @param {vtkWebGPURenderer} renNode
+   */
+  getRayCastSize(
+    viewNode: vtkWebGPURenderWindow,
+    renNode: vtkWebGPURenderer
+  ): [number, number];
+
+  /**
    * Ray cast one group of volumes into the volume color texture.
    *
    * @param {vtkWebGPURenderWindow} viewNode

@@ -14,9 +14,10 @@ const SIZE = 32;
 const RED = [255, 0, 0];
 const GREEN = [0, 255, 0];
 const YELLOW = [255, 255, 0];
+const WHITE = [255, 255, 255];
 
 // A white diffuse plane facing a parallel camera, with a function that
-// renders a frame and returns the RGBA at the center of the view.
+// renders a frame and returns the RGB at the center of the view.
 async function createScene(gc) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
   const renderer = gc.registerResource(
@@ -27,6 +28,13 @@ async function createScene(gc) {
   view.setContainer(testUtils.createRenderContainer(gc, SIZE));
   renderWindow.addView(view);
   view.setSize(SIZE, SIZE);
+  await new Promise((resolve) => {
+    const ready = view.onInitialized(() => {
+      ready.unsubscribe();
+      resolve();
+    });
+    view.initialize();
+  });
 
   const source = gc.registerResource(
     vtkPlaneSource.newInstance({
@@ -53,12 +61,15 @@ async function createScene(gc) {
   camera.setPosition(0, 0, 4);
   camera.setClippingRange(1, 8);
 
-  const renderCenter = async () => {
+  const centerRGB = async () => {
     const image = view.captureNextImage();
     renderWindow.render();
-    return centerPixel(await testUtils.getImageDataFromURI(await image));
+    return centerPixel(await testUtils.getImageDataFromURI(await image)).slice(
+      0,
+      3
+    );
   };
-  return { renderer, renderCenter };
+  return { renderer, centerRGB };
 }
 
 // A light in front of the plane, shining straight at it
@@ -71,14 +82,17 @@ function createLight(rgb) {
   return light;
 }
 
-async function expectCenter(scene, expected) {
-  const actual = await scene.renderCenter();
-  expected.forEach((channel, i) => {
-    expect(
-      Math.abs(actual[i] - channel),
-      `${actual} expected ${expected}`
-    ).toBeLessThanOrEqual(4);
-  });
+// Three frames in a row, so frames that follow a change draw the same.
+async function expectFrames(scene, expected) {
+  for (let frame = 0; frame < 3; frame++) {
+    const actual = await scene.centerRGB();
+    expected.forEach((channel, i) => {
+      expect(
+        Math.abs(actual[i] - channel),
+        `${actual} expected ${expected}`
+      ).toBeLessThanOrEqual(4);
+    });
+  }
 }
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
@@ -89,17 +103,20 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       const scene = await createScene(gc);
       const first = createLight(RED);
       scene.renderer.addLight(first);
-      await expectCenter(scene, RED);
+      await expectFrames(scene, RED);
 
       first.setColor(0, 1, 0);
-      await expectCenter(scene, GREEN);
+      await expectFrames(scene, GREEN);
 
       const second = createLight(RED);
       scene.renderer.addLight(second);
-      await expectCenter(scene, YELLOW);
+      await expectFrames(scene, YELLOW);
 
       scene.renderer.removeLight(first);
-      await expectCenter(scene, RED);
+      await expectFrames(scene, RED);
+
+      second.setColor(1, 1, 1);
+      await expectFrames(scene, WHITE);
     } finally {
       gc.releaseResources();
     }

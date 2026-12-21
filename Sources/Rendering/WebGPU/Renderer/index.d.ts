@@ -69,10 +69,30 @@ export interface vtkWebGPURenderer extends vtkViewNode {
 
   /**
    * Set the viewport and the scissor rectangle of an encoder to this
-   * renderer's viewport.
+   * renderer's viewport in the render target, which is the viewport from
+   * `getScaledYInvertedTiledSizeAndOrigin()`. With an image reduction factor
+   * above 1 the viewport can be fractional, and the scissor covers every
+   * pixel it overlaps. A pass that draws into the forward pass
+   * attachments must set its viewport with this method.
    * @param {vtkWebGPURenderEncoder} encoder
    */
   scissorAndViewport(encoder: vtkWebGPURenderEncoder): void;
+
+  /**
+   * Reduced image pixels per canvas pixel, per axis, of the passes in
+   * progress. It is `[1, 1]` except while a forward pass with an image
+   * reduction factor above 1 renders; see
+   * `vtkWebGPUForwardPass.setImageReductionFactor`. Shaders read
+   * the same value as `rendererUBO.renderScale`.
+   */
+  getRenderScale(): [number, number];
+
+  /**
+   * The viewport of `getYInvertedTiledSizeAndOrigin()` multiplied by the
+   * render scale: where this renderer draws in the render target. The values
+   * can be fractional.
+   */
+  getScaledYInvertedTiledSizeAndOrigin(): IWebGPUTiledSizeAndOrigin;
 
   /**
    * Bind the renderer bind group, holding the uniform and light buffers.
@@ -125,7 +145,9 @@ export interface vtkWebGPURenderer extends vtkViewNode {
 
   /**
    * The pixel size and origin of this renderer's viewport, with the origin
-   * measured from the top of the render window.
+   * measured from the top of the render window. It is in canvas pixels at
+   * any render scale, as are the `viewportSize` and `viewportOrigin`
+   * uniforms.
    */
   getYInvertedTiledSizeAndOrigin(): IWebGPUTiledSizeAndOrigin;
 

@@ -1,0 +1,378 @@
+import { expect, it } from 'vitest';
+
+import 'vtk.js/Sources/Rendering/WebGPU/Profiles/All';
+import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
+import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
+import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
+import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
+import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
+import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
+import { createWebGPUView } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
+import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
+import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+
+const WIDTH = 120;
+const HEIGHT = 90;
+const TRANSPARENT = [0, 0, 0, 0];
+
+async function createScene(gc, { translucentPass, multiSample = 1 } = {}) {
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const view = await createWebGPUView(gc, renderWindow, WIDTH);
+  view.setSize(WIDTH, HEIGHT);
+  view.setMultiSample(multiSample);
+  const forwardPass = gc.registerResource(
+    vtkWebGPUForwardPass.newInstance(
+      translucentPass
+        ? { translucentPass: gc.registerResource(translucentPass) }
+        : {}
+    )
+  );
+  view.setRenderPasses([forwardPass]);
+  return { renderWindow, view, forwardPass };
+}
+
+function addRenderer(gc, { renderWindow }, viewport, background, layer = 0) {
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  renderer.setViewport(...viewport);
+  renderer.setBackground(...background);
+  renderer.setLayer(layer);
+  renderWindow.addRenderer(renderer);
+  // One world unit is one canvas pixel, with the origin at the viewport
+  // center.
+  const camera = renderer.getActiveCamera();
+  camera.setParallelProjection(true);
+  camera.setParallelScale(((viewport[3] - viewport[1]) * HEIGHT) / 2);
+  camera.setFocalPoint(0, 0, 0);
+  camera.setPosition(0, 0, 100);
+  camera.setClippingRange(1, 200);
+  return renderer;
+}
+
+// An unlit square of the given half size around the viewport center.
+function addSquare(gc, renderer, half, z, color, opacity = 1) {
+  const source = gc.registerResource(
+    vtkPlaneSource.newInstance({
+      origin: [-half, -half, z],
+      point1: [half, -half, z],
+      point2: [-half, half, z],
+    })
+  );
+  const mapper = gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputConnection(source.getOutputPort());
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  actor.getProperty().setLighting(false);
+  actor.getProperty().setColor(...color);
+  actor.getProperty().setOpacity(opacity);
+  renderer.addActor(actor);
+  return actor;
+}
+
+// A 16^3 volume whose scalars grow along x, centered on the origin.
+function addVolume(gc, renderer) {
+  const image = gc.registerResource(vtkImageData.newInstance());
+  image.setDimensions(16, 16, 16);
+  image.setSpacing(4, 4, 4);
+  image.setOrigin(-30, -30, -30);
+  const values = new Float32Array(16 * 16 * 16).map((_, i) => i % 16);
+  image
+    .getPointData()
+    .setScalars(vtkDataArray.newInstance({ values, numberOfComponents: 1 }));
+  const mapper = gc.registerResource(vtkVolumeMapper.newInstance());
+  mapper.setInputData(image);
+  mapper.setSampleDistance(1);
+  const volume = gc.registerResource(vtkVolume.newInstance());
+  volume.setMapper(mapper);
+  const color = gc.registerResource(vtkColorTransferFunction.newInstance());
+  color.addRGBPoint(0, 0, 0, 1);
+  color.addRGBPoint(15, 1, 1, 0);
+  const opacity = gc.registerResource(vtkPiecewiseFunction.newInstance());
+  opacity.addPoint(0, 0.2);
+  opacity.addPoint(15, 0.8);
+  volume.getProperty().setRGBTransferFunction(0, color);
+  volume.getProperty().setScalarOpacity(0, opacity);
+  renderer.addVolume(volume);
+  return volume;
+}
+
+// What the canvas shows after the last render. A WebGPU canvas can be read
+// only in the task that rendered it.
+function readCanvas({ view }) {
+  const canvas = view.getCanvas();
+  const copy = document.createElement('canvas');
+  copy.width = canvas.width;
+  copy.height = canvas.height;
+  const context = copy.getContext('2d');
+  context.drawImage(canvas, 0, 0);
+  return context.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+// Renders a frame and returns the canvas image.
+function show(scene) {
+  scene.renderWindow.render();
+  return readCanvas(scene);
+}
+
+// RGBA at canvas pixel coordinates, rows counted from the top.
+function rgbaAt({ data, width }, x, y) {
+  const i = (y * width + x) * 4;
+  return Array.from(data.subarray(i, i + 4));
+}
+
+const bytes = (color) => [...color.map((c) => Math.round(c * 255)), 255];
+
+function expectRgbaNear(actual, expected, tolerance = 1) {
+  actual.forEach((value, c) =>
+    expect(
+      Math.abs(value - expected[c]),
+      `${actual} vs ${expected}`
+    ).toBeLessThanOrEqual(tolerance)
+  );
+}
+
+// The canvas image of a frame, the pixels read back after it and a
+// screenshot of the next frame of the same scene.
+async function presentedImages(scene) {
+  const shown = show(scene);
+  const pixels = await scene.view.getPixelsAsync();
+  const screenshot = scene.view.captureNextImage();
+  scene.renderWindow.render();
+  const captured = await testUtils.getImageDataFromURI(await screenshot);
+  return { shown, pixels, captured };
+}
+
+function expectCapturesMatchCanvas({ shown, pixels, captured }) {
+  expect([pixels.width, pixels.height]).toEqual([WIDTH, HEIGHT]);
+  expect([captured.width, captured.height]).toEqual([WIDTH, HEIGHT]);
+  expect(Array.from(pixels.colorValues)).toEqual(Array.from(shown.data));
+  expect(Array.from(captured.data)).toEqual(Array.from(shown.data));
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a frame starts from a cleared canvas, so a second render in the same task leaves nothing of the first outside its viewport',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const renderer = addRenderer(gc, scene, [0, 0, 1, 1], [1, 0, 0]);
+      addSquare(gc, renderer, 10, 0, [0, 1, 0]);
+      const first = show(scene);
+      expect(rgbaAt(first, 2, 2)).toEqual([255, 0, 0, 255]);
+
+      renderer.setViewport(0.25, 0.25, 0.75, 0.75);
+      renderer.setBackground(0, 0, 1);
+      renderer.getActiveCamera().setParallelScale(HEIGHT / 4);
+      // The same task: the canvas texture is the one the first render drew.
+      const second = show(scene);
+      [
+        [2, 2],
+        [WIDTH - 3, 2],
+        [2, HEIGHT - 3],
+        [WIDTH - 3, HEIGHT - 3],
+        [WIDTH / 2, 5],
+      ].forEach(([x, y]) => expect(rgbaAt(second, x, y)).toEqual(TRANSPARENT));
+      expect(rgbaAt(second, 34, 50)).toEqual([0, 0, 255, 255]);
+      expect(rgbaAt(second, WIDTH / 2, HEIGHT / 2)).toEqual([0, 255, 0, 255]);
+
+      const pixels = await scene.view.getPixelsAsync();
+      expect(Array.from(pixels.colorValues)).toEqual(Array.from(second.data));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+// Left and right renderers that leave a strip of the canvas uncovered, and a
+// smaller renderer on layer 1 over both. The left renderer has translucent
+// geometry.
+async function createCompositeScene(gc, options) {
+  const scene = await createScene(gc, options);
+  scene.renderWindow.setNumberOfLayers(2);
+  const left = addRenderer(gc, scene, [0, 0, 0.5, 1], [0.6, 0.1, 0.1]);
+  addSquare(gc, left, 12, 0, [1, 1, 1]);
+  addSquare(gc, left, 20, 5, [0, 0, 1], 0.5);
+  const right = addRenderer(gc, scene, [0.5, 0, 1, 0.8], [0.1, 0.6, 0.1]);
+  addSquare(gc, right, 10, 0, [1, 1, 0]);
+  const overlay = addRenderer(gc, scene, [0.4, 0.3, 0.6, 0.5], [0, 0, 0], 1);
+  addSquare(gc, overlay, 4, 0, [1, 0, 1]);
+  return { ...scene, left, right, overlay };
+}
+
+[
+  ['the default translucent pass', () => undefined],
+  [
+    'the source-over translucent pass',
+    () => vtkWebGPUSourceOverTranslucentPass.newInstance(),
+  ],
+].forEach(([passName, createPass]) => {
+  [1, 2].forEach((factor) => {
+    it.skipIf(!__VTK_TEST_WEBGPU__)(
+      `captures return the composited canvas of every renderer, viewport and layer, with ${passName} at a reduction factor of ${factor}`,
+      async () => {
+        const gc = testUtils.createGarbageCollector();
+        try {
+          const scene = await createCompositeScene(gc, {
+            translucentPass: createPass(),
+          });
+          scene.forwardPass.setImageReductionFactor(factor);
+          const images = await presentedImages(scene);
+          expectCapturesMatchCanvas(images);
+
+          const { shown } = images;
+          // Outside every viewport: the cleared canvas.
+          expect(rgbaAt(shown, 100, 3)).toEqual(TRANSPARENT);
+          // Each renderer's own background and geometry.
+          expectRgbaNear(rgbaAt(shown, 3, 45), bytes([0.6, 0.1, 0.1]));
+          expectRgbaNear(rgbaAt(shown, 117, 80), bytes([0.1, 0.6, 0.1]));
+          expectRgbaNear(rgbaAt(shown, 90, 54), bytes([1, 1, 0]));
+          // The translucent square over the opaque one, under the overlay.
+          expectRgbaNear(rgbaAt(shown, 30, 45), bytes([0.5, 0.5, 1]), 2);
+          // The overlay draws over the renderers below it, and its
+          // transparent background keeps their pixels.
+          expectRgbaNear(rgbaAt(shown, 60, 54), bytes([1, 0, 1]));
+          expectRgbaNear(rgbaAt(shown, 53, 47), bytes([0.6, 0.1, 0.1]));
+        } finally {
+          gc.releaseResources();
+        }
+      }
+    );
+  });
+});
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a renderer that stops drawing leaves captures as it leaves the canvas',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      addRenderer(gc, scene, [0, 0, 0.5, 1], [1, 0, 0]);
+      const right = addRenderer(gc, scene, [0.5, 0, 1, 1], [0, 1, 0]);
+      const before = await presentedImages(scene);
+      expectCapturesMatchCanvas(before);
+      expect(rgbaAt(before.shown, 90, 45)).toEqual([0, 255, 0, 255]);
+
+      right.setDraw(false);
+      const after = await presentedImages(scene);
+      expectCapturesMatchCanvas(after);
+      expect(rgbaAt(after.shown, 90, 45)).toEqual(TRANSPARENT);
+      expect(rgbaAt(after.shown, 30, 45)).toEqual([255, 0, 0, 255]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+[1, 4].forEach((multiSample) => {
+  it.skipIf(!__VTK_TEST_WEBGPU__)(
+    `a capture of one renderer covering the canvas equals the canvas, at ${multiSample} samples`,
+    async () => {
+      const gc = testUtils.createGarbageCollector();
+      try {
+        const scene = await createScene(gc, { multiSample });
+        const renderer = addRenderer(gc, scene, [0, 0, 1, 1], [0.2, 0.3, 0.4]);
+        addSquare(gc, renderer, 30, 0, [0.9, 0.5, 0.1]);
+        addSquare(gc, renderer, 20, 5, [0.1, 0.2, 0.9], 0.4);
+        expectCapturesMatchCanvas(await presentedImages(scene));
+      } finally {
+        gc.releaseResources();
+      }
+    }
+  );
+});
+
+// SwiftShader loses the device on the volume ray cast shader, so the
+// volume is checked on hardware adapters only.
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a capture of a volume renderer beside a mesh renderer equals the canvas',
+  async (context) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const info = scene.view.getDevice().getHandle().adapterInfo;
+      if (
+        /swiftshader/i.test(
+          `${info?.vendor} ${info?.architecture} ${info?.description}`
+        )
+      ) {
+        context.skip('The volume ray cast needs a hardware adapter.');
+      }
+      const interactor = gc.registerResource(
+        vtkRenderWindowInteractor.newInstance()
+      );
+      interactor.setView(scene.view);
+      interactor.initialize();
+      const volumes = addRenderer(gc, scene, [0, 0, 0.6, 1], [0.05, 0.1, 0.05]);
+      addSquare(gc, volumes, 15, 0, [0.9, 0.9, 0.9]);
+      addVolume(gc, volumes);
+      const meshes = addRenderer(gc, scene, [0.6, 0, 1, 0.7], [0.3, 0.1, 0.3]);
+      addSquare(gc, meshes, 8, 0, [0, 1, 1]);
+      for (const factor of [1, 2]) {
+        scene.forwardPass.setImageReductionFactor(factor);
+        // eslint-disable-next-line no-await-in-loop
+        const images = await presentedImages(scene);
+        // The volume ray cast jitters, so the screenshot of the next frame
+        // is not compared; the pixels of the same frame are.
+        expect(Array.from(images.pixels.colorValues)).toEqual(
+          Array.from(images.shown.data)
+        );
+        expect(rgbaAt(images.shown, 100, 5)).toEqual(TRANSPARENT);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+[
+  ['on a higher layer', 1, [0.9, 0.9, 0.9], [0.2, 0.4, 0.6]],
+  ['later on the same layer', 0, [0.9, 0.9, 0.9], [0.9, 0.9, 0.9]],
+].forEach(([placement, layer, background, inside]) => {
+  [1, 2].forEach((factor) => {
+    it.skipIf(!__VTK_TEST_WEBGPU__)(
+      `a layer 0 renderer covering the canvas colours the bars around a smaller renderer ${placement}, at a reduction factor of ${factor}`,
+      async () => {
+        const gc = testUtils.createGarbageCollector();
+        try {
+          const scene = await createScene(gc);
+          scene.renderWindow.setNumberOfLayers(2);
+          addRenderer(gc, scene, [0, 0, 1, 1], [0.2, 0.4, 0.6]);
+          const letterboxed = addRenderer(
+            gc,
+            scene,
+            [0.2, 0, 0.8, 1],
+            background,
+            layer
+          );
+          addSquare(gc, letterboxed, 20, 0, [1, 0.5, 0]);
+          scene.forwardPass.setImageReductionFactor(factor);
+          const images = await presentedImages(scene);
+          expectCapturesMatchCanvas(images);
+
+          const { shown } = images;
+          [
+            [2, 2],
+            [10, 80],
+            [117, 2],
+            [110, 80],
+          ].forEach(([x, y]) =>
+            expectRgbaNear(rgbaAt(shown, x, y), bytes([0.2, 0.4, 0.6]))
+          );
+          // The letterboxed picture: its square, and around it either its
+          // own background or, when it is on a layer above and so does not
+          // clear, the background of the renderer below.
+          expectRgbaNear(rgbaAt(shown, 60, 45), bytes([1, 0.5, 0]));
+          expectRgbaNear(rgbaAt(shown, 30, 10), bytes(inside));
+        } finally {
+          gc.releaseResources();
+        }
+      }
+    );
+  });
+});

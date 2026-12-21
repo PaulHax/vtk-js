@@ -1,0 +1,106 @@
+import macro from 'vtk.js/Sources/macros';
+import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
+import vtkWebGPURenderEncoder from 'vtk.js/Sources/Rendering/WebGPU/RenderEncoder';
+
+// This pass is opt-in. Callers supply the draw order within a mapper, and
+// renderer traversal order determines composition between translucent actors.
+function vtkWebGPUSourceOverTranslucentPass(publicAPI, model) {
+  model.classHierarchy.push('vtkWebGPUSourceOverTranslucentPass');
+
+  publicAPI.traverse = (renNode) => {
+    if (model.deleted) return;
+
+    const depth = model.depthTextureView;
+    const color = model.colorAttachmentTextureView ?? model.colorTextureView;
+    const samples = color.getTexture().getSampleCount();
+    const colorFormat = color.getTexture().getFormat();
+    const depthFormat = depth.getTexture().getFormat();
+    const key = `source-over:${samples}:${colorFormat}:${depthFormat}`;
+
+    let encoder = model.encoder;
+    if (encoder?.getPipelineHash() !== key) {
+      encoder = vtkWebGPURenderEncoder.newInstance({
+        label: 'source-over translucent',
+        preserveDrawOrder: true,
+      });
+      encoder.setPipelineHash(key);
+      encoder.setPipelineSettings({
+        primitive: { cullMode: 'none' },
+        multisample: { count: samples },
+        depthStencil: {
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+          format: depthFormat,
+        },
+        fragment: {
+          targets: [
+            {
+              format: colorFormat,
+              blend: {
+                color: {
+                  srcFactor: 'src-alpha',
+                  dstFactor: 'one-minus-src-alpha',
+                },
+                alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
+              },
+            },
+          ],
+        },
+      });
+      const description = encoder.getDescription();
+      description.depthStencilAttachment.depthLoadOp = 'load';
+      model.encoder = encoder;
+    }
+    encoder.setColorTextureView(0, color);
+    if (samples > 1) {
+      encoder.setResolveTextureView(0, model.colorTextureView);
+    }
+    encoder.setDepthTextureView(depth);
+    encoder.attachTextureViews();
+    if (samples > 1) {
+      // A later renderer may load the same attachment for another viewport
+      // or layer. Keep the samples as well as the resolved result.
+      encoder.getDescription().colorAttachments[0].storeOp = 'store';
+    }
+
+    // This pass draws onto opaque color, so exposing it as a sampled
+    // texture to a translucent material would create a feedback loop.
+    renNode.setOpaqueColorTextureView(null);
+    publicAPI.setCurrentOperation('translucentPass');
+    renNode.setRenderEncoder(encoder);
+    renNode.traverse(publicAPI);
+  };
+
+  publicAPI.releaseGraphicsResources = () => {
+    model.encoder = null;
+    model.colorTextureView = null;
+    model.colorAttachmentTextureView = null;
+    model.depthTextureView = null;
+  };
+}
+
+export function extend(publicAPI, model, initialValues = {}) {
+  Object.assign(
+    model,
+    {
+      encoder: null,
+      colorTextureView: null,
+      colorAttachmentTextureView: null,
+      depthTextureView: null,
+    },
+    initialValues
+  );
+  vtkRenderPass.extend(publicAPI, model, initialValues);
+  macro.setGet(publicAPI, model, [
+    'colorTextureView',
+    'colorAttachmentTextureView',
+    'depthTextureView',
+  ]);
+  vtkWebGPUSourceOverTranslucentPass(publicAPI, model);
+}
+
+export const newInstance = macro.newInstance(
+  extend,
+  'vtkWebGPUSourceOverTranslucentPass'
+);
+export default { newInstance, extend };
