@@ -483,6 +483,8 @@ function replaceShaderLight(publicAPI, model, hash, pipeline, vertexInput) {
         const transmissionThickness = hasVolume ? 'thickness' : '0.0';
         // Max available mip level of the transmission framebuffer
         // Base UV from rasterizer builtin position (always correct)
+        // The image fills the top left renderScale part of the background
+        // texture, so offsets and clamps in its UVs scale with it.
         lightingCode.push(
           '  let transmissionMaxMip = f32(max(i32(textureNumLevels(TransmissionBgTexture)) - 1, 0));',
           '  let transmissionBaseUV = input.fragPos.xy / rendererUBO.viewportSize;'
@@ -506,8 +508,8 @@ function replaceShaderLight(publicAPI, model, hash, pipeline, vertexInput) {
             '  let clipR = rendererUBO.VCPCMatrix * vec4<f32>(exitR, 1.0);',
             '  let invWR = select(0.0, 1.0 / clipR.w, abs(clipR.w) > epsilon);',
             '  let ndcR = clipR.xy * invWR;',
-            '  var uvR = transmissionBaseUV + (ndcR - baseNDC) * vec2<f32>(0.5, -0.5);',
-            '  uvR = clamp(uvR, vec2<f32>(0.001), vec2<f32>(0.999));',
+            '  var uvR = transmissionBaseUV + (ndcR - baseNDC) * (vec2<f32>(0.5, -0.5) * rendererUBO.renderScale);',
+            '  uvR = clamp(uvR, vec2<f32>(0.001), 0.999 * rendererUBO.renderScale);',
             '  let mipR = min(log2(f32(textureDimensions(TransmissionBgTexture, 0).x)) * applyIorToRoughness(roughness, iorR), transmissionMaxMip);',
             '  // Green channel',
             '  let refractG = refract(-V, normal, 1.0 / max(iorG, epsilon));',
@@ -517,8 +519,8 @@ function replaceShaderLight(publicAPI, model, hash, pipeline, vertexInput) {
             '  let clipG = rendererUBO.VCPCMatrix * vec4<f32>(exitG, 1.0);',
             '  let invWG = select(0.0, 1.0 / clipG.w, abs(clipG.w) > epsilon);',
             '  let ndcG = clipG.xy * invWG;',
-            '  var uvG = transmissionBaseUV + (ndcG - baseNDC) * vec2<f32>(0.5, -0.5);',
-            '  uvG = clamp(uvG, vec2<f32>(0.001), vec2<f32>(0.999));',
+            '  var uvG = transmissionBaseUV + (ndcG - baseNDC) * (vec2<f32>(0.5, -0.5) * rendererUBO.renderScale);',
+            '  uvG = clamp(uvG, vec2<f32>(0.001), 0.999 * rendererUBO.renderScale);',
             '  let mipG = min(log2(f32(textureDimensions(TransmissionBgTexture, 0).x)) * applyIorToRoughness(roughness, iorG), transmissionMaxMip);',
             '  // Blue channel',
             '  let refractB = refract(-V, normal, 1.0 / max(iorB, epsilon));',
@@ -528,8 +530,8 @@ function replaceShaderLight(publicAPI, model, hash, pipeline, vertexInput) {
             '  let clipB = rendererUBO.VCPCMatrix * vec4<f32>(exitB, 1.0);',
             '  let invWB = select(0.0, 1.0 / clipB.w, abs(clipB.w) > epsilon);',
             '  let ndcB = clipB.xy * invWB;',
-            '  var uvB = transmissionBaseUV + (ndcB - baseNDC) * vec2<f32>(0.5, -0.5);',
-            '  uvB = clamp(uvB, vec2<f32>(0.001), vec2<f32>(0.999));',
+            '  var uvB = transmissionBaseUV + (ndcB - baseNDC) * (vec2<f32>(0.5, -0.5) * rendererUBO.renderScale);',
+            '  uvB = clamp(uvB, vec2<f32>(0.001), 0.999 * rendererUBO.renderScale);',
             '  let mipB = min(log2(f32(textureDimensions(TransmissionBgTexture, 0).x)) * applyIorToRoughness(roughness, iorB), transmissionMaxMip);',
             '  var transmittedColor = vec3<f32>(',
             '    textureSampleLevel(TransmissionBgTexture, TransmissionBgTextureSampler, uvR, mipR).r,',
@@ -550,7 +552,7 @@ function replaceShaderLight(publicAPI, model, hash, pipeline, vertexInput) {
             `  let transmissionRay = (refractedDir / refractedDirLen) * ${transmissionThickness};`,
             `  let offsetScale = 1.0 - smoothstep(0.3, 0.5, ${thicknessExpr});`,
             `  let refractionStrength = (1.0 - eta) * ${thicknessExpr} * offsetScale / max(abs(fragPos.z), 0.01);`,
-            '  var refractionUV = clamp(transmissionBaseUV + normal.xy * refractionStrength, vec2<f32>(0.001), vec2<f32>(0.999));',
+            '  var refractionUV = clamp(transmissionBaseUV + normal.xy * (refractionStrength * rendererUBO.renderScale), vec2<f32>(0.001), 0.999 * rendererUBO.renderScale);',
             '  let iorRoughness = applyIorToRoughness(roughness, ior);',
             '  let transmissionMipLevel = min(log2(f32(textureDimensions(TransmissionBgTexture, 0).x)) * iorRoughness, transmissionMaxMip);',
             '  var transmittedColor = textureSampleLevel(TransmissionBgTexture, TransmissionBgTextureSampler, refractionUV, transmissionMipLevel).rgb;'

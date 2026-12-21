@@ -389,8 +389,16 @@ function scalarColoring(publicAPI, model) {
     }
 
     // we want to only recompute when something has changed
-    const toString = `${publicAPI.getMTime()}${scalars.getMTime()}${alpha}`;
-    if (model.colorBuildString === toString) return;
+    const buildState = model.colorBuildState;
+    if (
+      buildState[0] === publicAPI.getMTime() &&
+      buildState[1] === scalars &&
+      buildState[2] === scalars.getMTime() &&
+      buildState[3] === alpha &&
+      buildState[4] === input.getReferenceByName('mtime')
+    ) {
+      return;
+    }
 
     if (!model.useLookupTableScalarRange) {
       publicAPI
@@ -416,7 +424,13 @@ function scalarColoring(publicAPI, model) {
         );
       }
     }
-    model.colorBuildString = `${publicAPI.getMTime()}${scalars.getMTime()}${alpha}`;
+    model.colorBuildState = [
+      publicAPI.getMTime(),
+      scalars,
+      scalars.getMTime(),
+      alpha,
+      input.getReferenceByName('mtime'),
+    ];
   };
 
   // Protected method
@@ -628,6 +642,8 @@ function scalarColoring(publicAPI, model) {
 // are preserved.
 const DEFAULT_VALUES = {
   colorMapColors: null, // Same as this->Colors
+  // mapper mtime, scalars, scalars mtime, alpha and input mtime of the colors
+  colorBuildState: [],
   areScalarsMappedFromCells: false,
 
   lookupTable: null,

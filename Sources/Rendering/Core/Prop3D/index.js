@@ -286,12 +286,13 @@ function vtkProp3D(publicAPI, model) {
 
   publicAPI.getMTime = () => {
     let mt = model.mtime;
-    model.properties.forEach((property) => {
-      if (property !== null) {
+    for (let i = 0; i < model.properties.length; i++) {
+      const property = model.properties[i];
+      if (property) {
         const time = property.getMTime();
         mt = time > mt ? time : mt;
       }
-    });
+    }
     return mt;
   };
 }
