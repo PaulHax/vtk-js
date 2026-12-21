@@ -7,6 +7,7 @@ import vtkDataArray from '../../../Common/Core/DataArray';
 import vtkOpenGLTexture from '../../OpenGL/Texture';
 import vtkPoints from '../../../Common/Core/Points';
 import vtkRenderer from '../../Core/Renderer';
+import type vtkActor from '../../Core/Actor';
 import vtkRenderPass from '../../SceneGraph/RenderPass';
 import vtkTexture from '../../Core/Texture';
 import vtkViewNode from '../../SceneGraph/ViewNode';
@@ -57,6 +58,18 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
    * @param {Boolean} prepass
    */
   buildPass(prepass: boolean): void;
+
+  /** Changes when WebGL resources need recreation on the same context. */
+  getGraphicsResourceGeneration(): number;
+
+  /** Current live WebGL context once initialized. */
+  getContext(): WebGL2RenderingContext | null;
+
+  /** Upload polygonal geometry for an actor attached to the given renderer. */
+  preparePolygonalGeometry(
+    renderer: vtkRenderer,
+    actor: vtkActor
+  ): { bytes: number; release(): void };
 
   /**
    * Initialize the rendering window. This will setup all system-specific
@@ -118,7 +131,7 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
   /**
    * When true (default), vtk.js owns the canvas: it resizes and styles it and
    * installs webglcontextlost/webglcontextrestored handlers. Set false when
-   * the canvas belongs to another library (see vtkSharedRenderWindow).
+   * the canvas belongs to another library (see vtkExternalContextRenderWindow).
    */
   getManageCanvas(): boolean;
 
@@ -383,9 +396,9 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
    * size.  If no `size` or `scale` are provided, the current renderwindow
    * size is assumed.  The default format is "image/png". Returns a promise
    * that resolves to the captured screenshot. When an explicit `size` or
-   * `scale` is given while `manageCanvas` is false, it is ignored with a
-   * warning and the capture happens at the current size, since honoring it
-   * would resize the canvas.
+   * `scale` is given while `manageCanvas` is false, the returned promise
+   * rejects because honoring the request would resize an externally owned
+   * canvas.
    * @param {String} format
    * @param {ICaptureOptions} options
    */

@@ -11,6 +11,35 @@ import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'releases staged geometry while preserving live external bindings',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderer, renderWindow, view } = createTrackedRenderView(gc);
+    const gl = view.getContext();
+    const actor = createConeActor(gc);
+    renderer.addActor(actor);
+    renderer.resetCamera();
+    const staged = view.preparePolygonalGeometry(renderer, actor);
+    renderWindow.render();
+    staged.release();
+    expect(gl.getError()).toBe(gl.NO_ERROR);
+
+    const externalVAO = gl.createVertexArray();
+    const externalBuffer = gl.createBuffer();
+    gl.bindVertexArray(externalVAO);
+    gl.bindBuffer(gl.ARRAY_BUFFER, externalBuffer);
+    view.preparePolygonalGeometry(renderer, actor).release();
+    expect(gl.getParameter(gl.VERTEX_ARRAY_BINDING)).toBe(externalVAO);
+    expect(gl.getParameter(gl.ARRAY_BUFFER_BINDING)).toBe(externalBuffer);
+    expect(gl.getError()).toBe(gl.NO_ERROR);
+
+    gl.deleteVertexArray(externalVAO);
+    gl.deleteBuffer(externalBuffer);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'frees the render passes it no longer renders through',
   () => {
     const gc = testUtils.createGarbageCollector();

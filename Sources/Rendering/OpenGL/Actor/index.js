@@ -13,34 +13,59 @@ function vtkOpenGLActor(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLActor');
 
-  // Builds myself.
-  publicAPI.buildPass = (prepass) => {
-    if (prepass) {
-      model._openGLRenderWindow = publicAPI.getLastAncestorOfType(
-        'vtkOpenGLRenderWindow'
-      );
-      model._openGLRenderer =
-        publicAPI.getFirstAncestorOfType('vtkOpenGLRenderer');
-      model.context = model._openGLRenderWindow.getContext();
-      publicAPI.prepareNodes();
-      publicAPI.addMissingNodes(model.renderable.getTextures());
-      publicAPI.addMissingNode(model.renderable.getMapper());
-      publicAPI.removeUnusedNodes();
+  const superTraverse = publicAPI.traverse;
+  publicAPI.traverse = (renderPass) => {
+    if (!model.renderable || !model.renderable.getNestedVisibility()) {
+      return;
+    }
+    superTraverse(renderPass);
+  };
 
-      // we store textures and mapper
-      model.ogltextures = null;
-      model.activeTextures = null;
-      for (let index = 0; index < model.children.length; index++) {
-        const child = model.children[index];
-        if (child.isA('vtkOpenGLTexture')) {
-          if (!model.ogltextures) {
-            model.ogltextures = [];
-          }
-          model.ogltextures.push(child);
-        } else {
-          model.oglmapper = child;
+  // Builds myself.
+  function buildResources() {
+    model._openGLRenderWindow = publicAPI.getLastAncestorOfType(
+      'vtkOpenGLRenderWindow'
+    );
+    model._openGLRenderer =
+      publicAPI.getFirstAncestorOfType('vtkOpenGLRenderer');
+    model.context = model._openGLRenderWindow.getContext();
+    publicAPI.prepareNodes();
+    publicAPI.addMissingNodes(model.renderable.getTextures());
+    publicAPI.addMissingNode(model.renderable.getMapper());
+    publicAPI.removeUnusedNodes();
+
+    // we store textures and mapper
+    model.ogltextures = null;
+    model.oglmapper = null;
+    model.activeTextures = null;
+    for (let index = 0; index < model.children.length; index++) {
+      const child = model.children[index];
+      if (child.isA('vtkOpenGLTexture')) {
+        if (!model.ogltextures) {
+          model.ogltextures = [];
         }
+        model.ogltextures.push(child);
+      } else {
+        model.oglmapper = child;
       }
+    }
+  }
+
+  publicAPI.buildPass = (prepass) => {
+    if (prepass && model.renderable && model.renderable.getNestedVisibility())
+      buildResources();
+  };
+
+  publicAPI.preparePolygonalGeometry = () => {
+    buildResources();
+    // The mapper needs texture coordinates when the actor has a texture,
+    // even while the texture itself is inactive.
+    model.activeTextures = model.ogltextures;
+    try {
+      model.oglmapper.buildPass(true);
+      return model.oglmapper.prepareGeometry();
+    } finally {
+      model.activeTextures = null;
     }
   };
 
@@ -48,6 +73,7 @@ function vtkOpenGLActor(publicAPI, model) {
   publicAPI.traverseZBufferPass = (renderPass) => {
     if (
       !model.renderable ||
+      !model.oglmapper ||
       !model.renderable.getNestedVisibility() ||
       (model._openGLRenderer.getSelector() &&
         !model.renderable.getNestedPickable())
@@ -69,6 +95,7 @@ function vtkOpenGLActor(publicAPI, model) {
   publicAPI.traverseOpaquePass = (renderPass) => {
     if (
       !model.renderable ||
+      !model.oglmapper ||
       !model.renderable.getNestedVisibility() ||
       !model.renderable.getIsOpaque() ||
       (model._openGLRenderer.getSelector() &&
@@ -88,6 +115,7 @@ function vtkOpenGLActor(publicAPI, model) {
   publicAPI.traverseTranslucentPass = (renderPass) => {
     if (
       !model.renderable ||
+      !model.oglmapper ||
       !model.renderable.getNestedVisibility() ||
       model.renderable.getIsOpaque() ||
       (model._openGLRenderer.getSelector() &&
