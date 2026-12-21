@@ -150,7 +150,8 @@ export function createDataTextures() {
         );
         Object.assign(texture, { width, height, internalFormat });
       }
-      const uploadRows = (first, length, source = first) => {
+      const uploadRows = (first, length, sourceStart = first) => {
+        let source = sourceStart;
         let cursor = first;
         let remaining = length;
         while (remaining > 0) {
