@@ -31,6 +31,39 @@ export interface ITextureInitialValues {
   flipY?: boolean;
 }
 
+export interface TextureSampler {
+  magFilter: 'nearest' | 'linear';
+  minFilter:
+    | 'nearest'
+    | 'linear'
+    | 'nearest-mipmap-nearest'
+    | 'linear-mipmap-nearest'
+    | 'nearest-mipmap-linear'
+    | 'linear-mipmap-linear';
+  wrapS: 'clamp-to-edge' | 'mirrored-repeat' | 'repeat';
+  wrapT: 'clamp-to-edge' | 'mirrored-repeat' | 'repeat';
+}
+
+export type CompressedTextureFormat =
+  | 'astc-4x4'
+  | 'bc7'
+  | 'etc2-rgba8'
+  | 's3tc-dxt5';
+
+export interface CompressedTextureLevel {
+  width: number;
+  height: number;
+  data: Uint8Array;
+}
+
+export interface CompressedTextureData {
+  format: CompressedTextureFormat;
+  width: number;
+  height: number;
+  srgb: boolean;
+  levels: CompressedTextureLevel[];
+}
+
 type vtkTextureBase = vtkObject &
   Omit<vtkAlgorithm, 'getOutputData' | 'getOutputPort'>;
 
@@ -46,6 +79,56 @@ export interface vtkTexture extends vtkTextureBase {
 
   /** Return the number of non-singleton dimensions in the texture input. */
   getDimensionality(): number;
+
+  /** Returns a copy of the sampler, or null when it was not set. */
+  getSampler(): Nullable<TextureSampler>;
+
+  /**
+   * Sets the filters and wrap modes to use instead of those that follow from
+   * repeat and interpolate, or null to go back to these. WebGL only.
+   *
+   * A mipmap filter needs a mip chain. Images and 8 bit input data get one when
+   * they are uploaded, compressed data must bring one that reaches 1x1. Other
+   * textures use `nearest` or `linear`, whichever the filter begins with.
+   */
+  setSampler(sampler: Nullable<TextureSampler>): boolean;
+  /** Returns whether this texture currently owns a compressed payload. */
+  hasCompressedData(): boolean;
+
+  /** Returns whether the compressed mip prefix reaches 1x1. */
+  isCompressedDataComplete(): boolean;
+
+  /**
+   * Returns an owned copy of the compressed 2D texture payload, if present.
+   */
+  getCompressedData(): Nullable<CompressedTextureData>;
+
+  /**
+   * Returns the compressed payload of this texture itself, without a copy.
+   * Its content must not be changed.
+   */
+  getCompressedDataByReference(): Nullable<CompressedTextureData>;
+
+  /**
+   * Sets an ordered compressed mip prefix. The first level must match the base
+   * dimensions and each following level must halve both logical dimensions.
+   * This source is mutually exclusive with image, canvas, and pipeline inputs.
+   * WebGL only: a WebGPU view draws the mesh without the texture. So does a
+   * WebGL view, which reports an error, when its context does not support the
+   * format, or `bc7` and `s3tc-dxt5` with a width or height that is not a
+   * multiple of 4.
+   */
+  setCompressedData(data: Nullable<CompressedTextureData>): boolean;
+
+  /**
+   * Returns the modification time of the compressed payload alone. It only
+   * advances when `setCompressedData` accepts a different payload, so sampler
+   * and other property changes can be told apart from a new payload.
+   */
+  getCompressedDataMTime(): number;
+
+  /** Clears the compressed texture payload. */
+  clearCompressedData(): boolean;
 
   /**
    * Returns the canvas used by the texture.

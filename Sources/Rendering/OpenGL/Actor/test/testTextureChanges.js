@@ -1,4 +1,5 @@
-import { it, expect } from 'vitest';
+import { it, expect, onTestFinished, vi } from 'vitest';
+import * as macro from 'vtk.js/Sources/macros';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
   createTrackedRenderView,
@@ -52,6 +53,36 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       .setScalars(vtkDataArray.newInstance({ values: Uint8Array.of(51) }));
     texture.setInputData(image);
     expect(draw()).toEqual(GRAY);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'draws the mesh alone while its texture cannot be decoded',
+  () => {
+    const reported = vi.fn();
+    macro.setLoggerFunction('error', reported);
+    onTestFinished(() => macro.setLoggerFunction('error', console.error));
+    const gc = testUtils.createGarbageCollector();
+    const texture = gc.registerResource(vtkTexture.newInstance());
+    const image = new ImageData(new Uint8ClampedArray(RED), 1, 1);
+    texture.setJsImageData(image);
+    const draw = createTexturedSquare(gc, texture);
+    expect(draw()).toEqual(RED);
+
+    // No context takes this size, whether it supports the format or not
+    texture.setCompressedData({
+      format: 'bc7',
+      width: 2,
+      height: 2,
+      srgb: false,
+      levels: [{ width: 2, height: 2, data: new Uint8Array(16) }],
+    });
+    expect(draw()).toEqual(WHITE);
+    expect(reported).toHaveBeenCalledTimes(1);
+
+    texture.setJsImageData(image);
+    expect(draw()).toEqual(RED);
     gc.releaseResources();
   }
 );
