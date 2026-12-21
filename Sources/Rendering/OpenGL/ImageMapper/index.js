@@ -391,7 +391,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
                   float scalarOpacity = texture2D(pwfTexture1, vec2(centerValue * pwfscale0 + pwfshift0, 0.5)).r;
                   float opacityToUse = scalarOpacity * opacity;
                   int segmentIndex = int(round(centerValue * labelScale + labelShift));
-                  float textureCoordinate = float(segmentIndex - 1) / labelOutlineTextureWidth;
+                  float textureCoordinate = (float(segmentIndex) - 0.5) / labelOutlineTextureWidth;
                   float textureValue = texture2D(labelOutlineTexture1, vec2(textureCoordinate, 0.5)).r;
                   float outlineOpacity = texture2D(labelOutlineOpacityTexture1, vec2(textureCoordinate, 0.5)).r;
                   int actualThickness = int(textureValue * 255.0);
@@ -1148,15 +1148,13 @@ function vtkOpenGLImageMapper(publicAPI, model) {
       }
 
       if (firstPwFunc) {
-        const pwfFloatTable = new Float32Array(pwfSize);
+        // Rows of a component without a function stay fully opaque
+        const pwfFloatTable = new Float32Array(pwfSize).fill(1.0);
         const tmpTable = new Float32Array(pwfWidth);
 
         for (let c = 0; c < numIComps; ++c) {
           const pwfun = actorProperty.getPiecewiseFunction(c);
-          if (pwfun === null) {
-            // Piecewise constant max if no function supplied for this component
-            pwfFloatTable.fill(1.0);
-          } else {
+          if (pwfun) {
             const pwfRange = pwfun.getRange();
             pwfun.getTable(pwfRange[0], pwfRange[1], pwfWidth, tmpTable, 1);
             // adjust for sample distance etc

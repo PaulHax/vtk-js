@@ -7,7 +7,7 @@ import vtkLight from 'vtk.js/Sources/Rendering/Core/Light';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, { centerPixel } from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 32;
 
@@ -64,11 +64,10 @@ async function createScene(gc) {
   const centerRGB = async () => {
     const image = view.captureNextImage();
     renderWindow.render();
-    const { data, width, height } = await testUtils.getImageDataFromURI(
-      await image
+    return centerPixel(await testUtils.getImageDataFromURI(await image)).slice(
+      0,
+      3
     );
-    const at = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
-    return Array.from(data.subarray(at, at + 3));
   };
   return { renderer, centerRGB };
 }

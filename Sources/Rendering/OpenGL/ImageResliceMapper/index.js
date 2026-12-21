@@ -355,6 +355,8 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       const tex =
         model._openGLRenderWindow.getGraphicsResourceForObject(scalars);
       const scalarsHash = getImageDataHash(imageData, scalars);
+      const preferSizeOverAccuracy =
+        model.renderable.getPreferSizeOverAccuracy();
       const reBuildTex =
         !tex?.oglObject?.getHandle() || tex?.hash !== scalarsHash;
 
@@ -380,6 +382,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
           height: dims[1],
           depth: dims[2],
           dataArray: scalars,
+          preferSizeOverAccuracy,
         });
         model._openGLRenderWindow.setGraphicsResourceForObject(
           scalars,
@@ -402,6 +405,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
           height: dims[1],
           depth: dims[2],
           dataArray: scalars,
+          preferSizeOverAccuracy,
           updatedExtents,
         });
       }
@@ -578,16 +582,14 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       const newOpacityTexture = vtkOpenGLTexture.newInstance();
       newOpacityTexture.setOpenGLRenderWindow(model._openGLRenderWindow);
       if (firstPwFunc) {
-        const pwfFloatTable = new Float32Array(pwfSize);
+        // Rows of a component without a function stay fully opaque
+        const pwfFloatTable = new Float32Array(pwfSize).fill(1.0);
         const tmpTable = new Float32Array(pwfWidth);
 
         for (let c = 0; c < numIComps; ++c) {
           // Use pre-collected opacity functions (handles both single and multi-texture modes)
           const pwfun = opacityFunctions[c];
-          if (pwfun === null) {
-            // Piecewise constant max if no function supplied for this component
-            pwfFloatTable.fill(1.0);
-          } else {
+          if (pwfun) {
             const pwfRange = pwfun.getRange();
             pwfun.getTable(pwfRange[0], pwfRange[1], pwfWidth, tmpTable, 1);
             // adjust for sample distance etc
@@ -996,13 +998,10 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         model.labelOutlineOpacityTexture.getTextureUnit();
       program.setUniformi('labelOutlineOpacityTexture', outlineOpacityUnit);
 
-      let textureWidth = model.renderable.getLabelOutlineTextureWidth();
-      if (textureWidth <= 0) {
-        textureWidth = model.context.getParameter(
-          model.context.MAX_TEXTURE_SIZE
-        );
-      }
-      program.setUniformf('labelOutlineTextureWidth', textureWidth);
+      program.setUniformf(
+        'labelOutlineTextureWidth',
+        model.labelOutlineThicknessTexture.getWidth()
+      );
       program.setUniformf('numLabelmaps', model.labelOutlineProperties.length);
 
       // Labels are read back at their value, whatever the texture's storage
@@ -1191,7 +1190,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
           int segmentIndex = int(round(labelValue * labelScale${inputIdx} + labelOffset${inputIdx}));
 
           if (segmentIndex > 0) {
-            float textureCoordinate = float(segmentIndex - 1) / labelOutlineTextureWidth;
+            float textureCoordinate = (float(segmentIndex) - 0.5) / labelOutlineTextureWidth;
             float labelmapRow = (float(${labelArrayIdx}) + 0.5) / numLabelmaps;
             float thicknessValue = texture2D(labelOutlineThicknessTexture, vec2(textureCoordinate, labelmapRow)).r;
             float labelOutlineOpacityValue = texture2D(labelOutlineOpacityTexture, vec2(textureCoordinate, labelmapRow)).r;
@@ -1462,7 +1461,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
           int neighborMask = 0;
           for (int s = 1; s < 32; ++s) {
             if ((centerMask & (1 << s)) == 0) { continue; }
-            float thicknessCoordinate = (float(s) - 1.0) / labelOutlineTextureWidth;
+            float thicknessCoordinate = (float(s) - 0.5) / labelOutlineTextureWidth;
             int segmentThickness = max(1, int(texture2D(labelOutlineThicknessTexture, vec2(thicknessCoordinate, labelmapRow)).r * 255.0));
             if (segmentThickness != prevThickness) {
               vec3 outlineOffset1 = outlineTangent1_0 * texelSize0 * float(segmentThickness);
@@ -1494,7 +1493,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
             }
             float labelValue = (float(edgeLabel) - labelOffset0) / labelScale0;
             vec3 edgeColor = texture2D(colorTexture1, vec2(labelValue * cscale0 + cshift0, 0.5)).rgb;
-            float opacityCoordinate = (float(edgeLabel) - 1.0) / labelOutlineTextureWidth;
+            float opacityCoordinate = (float(edgeLabel) - 0.5) / labelOutlineTextureWidth;
             float edgeOpacity = texture2D(labelOutlineOpacityTexture, vec2(opacityCoordinate, labelmapRow)).r;
             slabOutlineResult = vec4(edgeColor, edgeOpacity);
           } else {
@@ -1761,7 +1760,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
                 }
 
                 // Get outline parameters for this segment (row 0 for single labelmap)
-                float textureCoordinate = float(segmentIndex - 1) / labelOutlineTextureWidth;
+                float textureCoordinate = (float(segmentIndex) - 0.5) / labelOutlineTextureWidth;
                 float labelmapRow = 0.5 / numLabelmaps;
                 float thicknessValue = texture2D(labelOutlineThicknessTexture, vec2(textureCoordinate, labelmapRow)).r;
                 float outlineOpacity = texture2D(labelOutlineOpacityTexture, vec2(textureCoordinate, labelmapRow)).r;
@@ -2006,10 +2005,12 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     hashKey,
     textureKey
   ) {
-    const { hash } = getLabelOutlineTextureParameters(
+    const { hash: dataHash } = getLabelOutlineTextureParameters(
       dataArrays.map((dataArray) => ({ property: dataArray })),
       (property) => property
     );
+    // the width too, so that a new width rebuilds the texture
+    const hash = `${dataHash}:${model.renderable.getLabelOutlineTextureWidth()}`;
     if (hash === model[hashKey]) {
       return;
     }

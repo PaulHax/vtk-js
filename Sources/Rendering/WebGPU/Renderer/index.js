@@ -43,6 +43,9 @@ function vtkWebGPURenderer(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPURenderer');
 
+  // the number of lights the storage buffer is laid out for
+  let ssboLightCount;
+
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -254,9 +257,9 @@ function vtkWebGPURenderer(publicAPI, model) {
 
       // Im not sure how correct this is, but this is what the example does
       // https://kitware.github.io/vtk-js/api/Rendering_WebGPU_VolumePassFSQ.html
-      // A buffer for as many lights is written in place, which keeps the
-      // bind group of the renderer while the camera moves the lights.
-      if (model.SSBOLightCount !== lights.length) {
+      // Lay out only when the light count changes. Writing in place keeps
+      // the buffer and the renderer bind group while the camera moves lights.
+      if (ssboLightCount !== lights.length) {
         model.SSBO.clearData();
         model.SSBO.setNumberOfInstances(lights.length);
 
@@ -265,7 +268,7 @@ function vtkWebGPURenderer(publicAPI, model) {
         model.SSBO.addEntry('LightColor', 'vec4<f32>'); // Color (r, g, b, intensity)
         model.SSBO.addEntry('LightData', 'vec4<f32>'); // Other data (type, etc, etc, etc)
         model.SSBO.addEntry('LightAttenuation', 'vec4<f32>');
-        model.SSBOLightCount = lights.length;
+        ssboLightCount = lights.length;
       }
 
       model.SSBO.setAllInstancesFromArray('LightPos', lightPosArray);
@@ -473,7 +476,7 @@ function vtkWebGPURenderer(publicAPI, model) {
     model.bindGroup.releaseGraphicsResources?.();
     model.UBO.releaseGraphicsResources?.();
     model.SSBO.releaseGraphicsResources?.();
-    model.SSBOLightCount = null;
+    ssboLightCount = null;
     model.renderEncoder = null;
     model.background.releaseGraphicsResources();
     model.backgroundTexLoaded = false;
@@ -545,9 +548,6 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   model.stabilizedTime = {};
   macro.obj(model.stabilizedTime, { mtime: 0 });
-
-  // the number of lights the storage buffer was laid out for
-  model.SSBOLightCount = null;
 
   // Build VTK API
   macro.get(publicAPI, model, ['bindGroup', 'stabilizedTime']);

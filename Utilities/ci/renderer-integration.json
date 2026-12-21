@@ -2,7 +2,7 @@
   "repository": "https://github.com/PaulHax/vtk-js.git",
   "upstream": {
     "ref": "origin/master",
-    "revision": "4da951cd9cd53acc2f68911e1153c642412d3a30"
+    "revision": "cca000641969c308b977528ccd15f859fb53e933"
   },
   "base": {
     "ref": "origin/master",
