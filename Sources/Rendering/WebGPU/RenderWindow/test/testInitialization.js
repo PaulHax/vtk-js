@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
@@ -8,6 +8,8 @@ import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
+
+import vtkWebGPURenderWindow from 'vtk.js/Sources/Rendering/WebGPU/RenderWindow';
 
 function createConeScene(gc, viewValues = {}) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
@@ -139,3 +141,61 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'discards a pending shared context and queued render on release',
+  async () => {
+    const configuration = vtkWebGPUConfiguration.newInstance();
+    const view = vtkWebGPURenderWindow.newInstance({
+      webGPUConfiguration: configuration,
+    });
+    onTestFinished(() => {
+      view.delete();
+      configuration.finalize();
+      configuration.delete();
+    });
+    expect(await configuration.initialize()).toBe(true);
+    const context = view.create3DContextAsync();
+    view.releaseGraphicsResources();
+    expect(await context).toBe(false);
+    expect(view.getDevice()).toBeNull();
+    expect(view.getContext()).toBeNull();
+
+    const initialized = vi.fn();
+    const traverse = vi.fn();
+    view.onInitialized(initialized);
+    view.setRenderPasses([{ traverse }]);
+    view.traverseAllPasses();
+    view.releaseGraphicsResources();
+    const restored = new Promise((resolve) => view.onInitialized(resolve));
+    view.initialize();
+    await restored;
+    expect(initialized).toHaveBeenCalledOnce();
+    expect(traverse).not.toHaveBeenCalled();
+
+    view.releaseGraphicsResources();
+    const ready = new Promise((resolve) => view.onInitialized(resolve));
+    view.traverseAllPasses();
+    view.traverseAllPasses();
+    await ready;
+    expect(initialized).toHaveBeenCalledTimes(2);
+    expect(traverse).toHaveBeenCalledOnce();
+  }
+);
+
+it('deletes an owned WebGPU configuration with its view', () => {
+  const view = vtkWebGPURenderWindow.newInstance();
+  const configuration = view.getWebGPUConfiguration();
+  view.delete();
+  expect(configuration.isDeleted()).toBe(true);
+});
+
+it('releases render passes once when detaching and deleting a view', () => {
+  const view = vtkWebGPURenderWindow.newInstance();
+  const release = vi.fn();
+  view.setRenderPasses([{ releaseGraphicsResources: release }]);
+  view.releaseGraphicsResources();
+  view.delete();
+  expect(release).toHaveBeenCalledOnce();
+  expect(() => view.delete()).not.toThrow();
+});

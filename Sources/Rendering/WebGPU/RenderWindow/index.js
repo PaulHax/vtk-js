@@ -61,17 +61,23 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
   }
 
-  function renderAfterInitialization() {
-    publicAPI
-      .initialize()
-      .then((ready) => {
-        if (ready) {
+  let pendingRender = null;
+
+  function cancelPendingRender() {
+    pendingRender?.unsubscribe();
+    pendingRender = null;
+  }
+
+  function queueRenderAfterInitialization() {
+    if (!pendingRender) {
+      const subscription = publicAPI.onInitialized(() => {
+        if (pendingRender === subscription) {
+          cancelPendingRender();
           publicAPI.traverseAllPasses();
         }
-      })
-      .catch((error) => {
-        vtkErrorMacro(`WebGPU render failed: ${error?.message ?? error}`);
       });
+      pendingRender = subscription;
+    }
   }
 
   function handleDeviceLost(info, deviceGeneration) {
@@ -91,6 +97,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     vtkWarningMacro(`WebGPU device lost (${reason}): ${message}`);
 
     publicAPI.releaseGraphicsResources();
+    const recoveryGeneration = model.deviceGeneration;
     publicAPI.invokeDeviceLost({
       reason,
       message,
@@ -100,8 +107,12 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     // The configuration releases a device that it loses. Thus a new
     // initialization requests a replacement. A destroyed device is deliberate
     // and stays gone.
-    if (reason !== 'destroyed') {
-      renderAfterInitialization();
+    if (
+      reason !== 'destroyed' &&
+      recoveryGeneration === model.deviceGeneration
+    ) {
+      queueRenderAfterInitialization();
+      publicAPI.initialize();
     }
 
     model.handlingDeviceLost = false;
@@ -209,6 +220,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   // };
 
   publicAPI.initialize = () => {
+    if (model.deleted) return Promise.resolve(false);
     if (model.initialized) {
       return Promise.resolve(true);
     }
@@ -217,14 +229,15 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
     model.deviceLostInfo = null;
     if (!navigator.gpu) {
+      cancelPendingRender();
       vtkErrorMacro('WebGPU is not enabled.');
       return Promise.resolve(false);
     }
 
     // releaseGraphicsResources() supersedes a pending attempt, which must then
     // leave the state of the attempt that follows it alone.
-    const generation = model.initializationGeneration;
-    const isSuperseded = () => generation !== model.initializationGeneration;
+    const generation = model.deviceGeneration;
+    const isSuperseded = () => generation !== model.deviceGeneration;
     model.initializing = true;
     const initializationPromise = publicAPI
       .create3DContextAsync()
@@ -234,12 +247,13 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         }
         model.initialized = true;
         publicAPI.invokeInitialized();
-        return true;
+        return !model.deleted && !isSuperseded();
       })
       .catch((error) => {
         if (isSuperseded()) {
           return false;
         }
+        cancelPendingRender();
         model.initialized = false;
         vtkErrorMacro(`WebGPU initialization failed: ${error.message}`);
         return false;
@@ -300,9 +314,9 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   publicAPI.getFramebufferSize = () => model.size;
 
   publicAPI.create3DContextAsync = async () => {
-    const generation = model.initializationGeneration;
+    const generation = model.deviceGeneration;
     const ready = await model.webGPUConfiguration.initialize();
-    if (model.deleted || generation !== model.initializationGeneration) {
+    if (model.deleted || generation !== model.deviceGeneration) {
       return false;
     }
     if (!ready) {
@@ -310,7 +324,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
     model.adapter = model.webGPUConfiguration.getAdapter();
     model.device = getSharedDevice(model.webGPUConfiguration.getDevice());
-    model.deviceGeneration += 1;
     watchForDeviceLoss(model.device, model.deviceGeneration);
     model.context = model.canvas.getContext('webgpu');
     return true;
@@ -354,6 +367,8 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   };
 
   publicAPI.releaseGraphicsResources = () => {
+    model.deviceGeneration += 1;
+    cancelPendingRender();
     model.deviceLostSubscription?.unsubscribe();
     model.deviceLostSubscription = null;
     if (model.renderPasses) {
@@ -379,7 +394,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     model.initialized = false;
     model.initializing = false;
     model.initializationPromise = undefined;
-    model.initializationGeneration += 1;
   };
 
   publicAPI.setBackgroundImage = (img) => {
@@ -563,7 +577,8 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     // which is async so we will not actually get a render
     // so we queue up another traverse for when we are initialized
     if (!model.initialized) {
-      renderAfterInitialization();
+      queueRenderAfterInitialization();
+      publicAPI.initialize();
     } else {
       if (model.renderPasses) {
         for (let index = 0; index < model.renderPasses.length; ++index) {
@@ -730,20 +745,23 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     return superSetMultiSample(count);
   };
 
-  function deleteOwnedConfiguration() {
-    if (model.ownsWebGPUConfiguration) {
-      model.webGPUConfiguration.finalize();
-      model.webGPUConfiguration.delete();
-      model.ownsWebGPUConfiguration = false;
+  const deleteView = publicAPI.delete;
+  publicAPI.delete = () => {
+    if (model.deleted) return;
+    if (model.device || model.initializing || model.initialized) {
+      publicAPI.releaseGraphicsResources();
+    } else {
+      cancelPendingRender();
+      if (model.ownsWebGPUConfiguration) {
+        model.webGPUConfiguration.finalize();
+      }
     }
-    model.webGPUConfiguration = null;
-  }
-
-  publicAPI.delete = macro.chain(
-    publicAPI.delete,
-    publicAPI.setViewStream,
-    deleteOwnedConfiguration
-  );
+    publicAPI.setViewStream();
+    if (model.ownsWebGPUConfiguration) {
+      model.webGPUConfiguration.delete();
+    }
+    deleteView();
+  };
 }
 
 // ----------------------------------------------------------------------------
@@ -754,7 +772,6 @@ const DEFAULT_VALUES = {
   initialized: false,
   initializing: false,
   initializationPromise: undefined,
-  initializationGeneration: 0,
   handlingDeviceLost: false,
   deviceGeneration: 0,
   deviceLostInfo: null,
