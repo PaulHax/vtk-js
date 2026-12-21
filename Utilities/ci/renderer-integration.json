@@ -128,6 +128,10 @@
     {
       "ref": "webgpu-device-loss-coverage",
       "revision": "a3e7780a84788ddd60802b805058b0adcd496e75"
+    },
+    {
+      "ref": "renderer-topics-38-3",
+      "revision": "47103a504ce46ffd0ec0fa48ebd38dd490a94fe4"
     }
   ],
   "retainedTopics": [
