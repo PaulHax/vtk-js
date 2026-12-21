@@ -768,6 +768,8 @@ export function moveToProtected(publicAPI, model, fieldNames) {
 // vtkAlgorithm: setInputData(), setInputConnection(), getOutputData(), getOutputPort()
 // ----------------------------------------------------------------------------
 
+const outputPortReaders = new WeakMap();
+
 export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
   if (model.inputData) {
     model.inputData = model.inputData.map(vtk);
@@ -838,8 +840,18 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       vtkErrorMacro(msg);
       return;
     }
-    model.inputData[port] = null;
-    model.inputConnection[port] = outputPort;
+    if (
+      model.inputConnection[port] !== outputPort ||
+      (!outputPort && model.inputData[port] != null)
+    ) {
+      model.inputData[port] = null;
+      model.inputConnection[port] = outputPort;
+      // Only algorithms with outputs need to invalidate computed data.
+      // Sinks such as mappers manage their own modification times.
+      if (numberOfOutputs) {
+        publicAPI.modified?.();
+      }
+    }
   }
 
   function getInputConnection(port = 0) {
@@ -889,6 +901,7 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
   }
 
   let dataComputeTime = 0;
+  let lastInputs;
 
   publicAPI.shouldUpdate = () => {
     const localMTime = publicAPI.getMTime();
@@ -897,14 +910,16 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
     let count = numberOfOutputs;
     while (count--) {
       const output = model.output[count];
-      // Outputs that are not vtk objects (a writer's file content, a reader's
-      // plain object) have no mtime: use the time requestData produced them.
       // isA() cannot be used here: delete() clears the class hierarchy.
       const isTracked = typeof output?.isDeleted === 'function';
       if (!output || (isTracked && output.isDeleted())) {
         return true;
       }
-      const mt = isTracked ? output.getMTime() : dataComputeTime;
+      // Pass-through data can predate this request, and a writer's output
+      // may have no modification time at all.
+      const mt = isTracked
+        ? Math.max(output.getMTime(), dataComputeTime)
+        : dataComputeTime;
       if (mt < localMTime) {
         return true;
       }
@@ -915,10 +930,35 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
 
     count = model.numberOfInputs;
     while (count--) {
-      if (
-        model.inputConnection[count]?.filter.shouldUpdate() ||
-        publicAPI.getInputData(count)?.getMTime() > minOutputMTime
-      ) {
+      const connection = model.inputConnection[count];
+      if (connection?.filter?.shouldUpdate()) {
+        return true;
+      }
+      // Read the producer's current output without checking its pipeline twice.
+      // A separate update may have replaced the data since our last request.
+      const producer = outputPortReaders.get(connection);
+      const input =
+        producer && publicAPI.getInputData === getInputData
+          ? producer.getOutput()
+          : publicAPI.getInputData(count);
+      // A producer can switch to older data. getInputData() may already have
+      // refreshed model.inputData since the last successful request.
+      if (lastInputs) {
+        const previous = lastInputs[count];
+        if (
+          previous instanceof WeakRef
+            ? !input || previous.deref() !== input
+            : previous !== input
+        ) {
+          return true;
+        }
+      }
+      if (input?.getMTime?.() > minOutputMTime) {
+        return true;
+      }
+      // A producer may rewrite its output in place, without modifying it or
+      // by modifying arrays that our output shares.
+      if (producer?.getComputeTime() > minOutputMTime) {
         return true;
       }
     }
@@ -926,11 +966,18 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
     return false;
   };
 
+  const outputPorts = [];
   function getOutputPort(port = 0) {
-    const outputPortAccess = () => getOutputData(port);
-    // Add reference to filter
-    outputPortAccess.filter = publicAPI;
-    return outputPortAccess;
+    if (!outputPorts[port]) {
+      const outputPortAccess = () => getOutputData(port);
+      outputPortAccess.filter = publicAPI;
+      outputPortReaders.set(outputPortAccess, {
+        getOutput: () => model.output[port],
+        getComputeTime: () => dataComputeTime,
+      });
+      outputPorts[port] = outputPortAccess;
+    }
+    return outputPorts[port];
   }
 
   // Handle input if needed
@@ -971,7 +1018,13 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       publicAPI.shouldUpdate()
     ) {
       publicAPI.requestData(ins, model.output);
-      dataComputeTime = getCurrentGlobalMTime();
+      // A unique time orders this request against later ones downstream.
+      dataComputeTime = ++globalMTime;
+      if (ins.length) {
+        lastInputs = ins.map((input) =>
+          input && typeof input === 'object' ? new WeakRef(input) : input
+        );
+      }
     }
   };
 

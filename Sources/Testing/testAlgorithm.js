@@ -1,5 +1,9 @@
 import { it, expect } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
+import vtkAppendPolyData from 'vtk.js/Sources/Filters/General/AppendPolyData';
+import vtkConeSource from 'vtk.js/Sources/Filters/Sources/ConeSource';
+import vtkTransform from 'vtk.js/Sources/Common/Transform/Transform';
+import vtkTransformPolyDataFilter from 'vtk.js/Sources/Filters/General/TransformPolyDataFilter';
 
 const model = {};
 const publicAPI = {};
@@ -130,4 +134,163 @@ it('Macro shouldUpdate handles an output that is not a vtk object', () => {
   input.publicAPI.modified();
   expect(algo.publicAPI.getOutputData()).toBe('file 3');
   expect(writes).toBe(3);
+});
+
+function newFilter() {
+  const filter = {};
+  const state = {};
+  macro.obj(filter, state);
+  macro.algo(filter, state, 1, 1);
+  filter.requestData = ([input], output) => {
+    const data = { input };
+    macro.obj(data, {});
+    output[0] = data;
+  };
+  return filter;
+}
+
+it('checks each filter once when reading a clean chain', () => {
+  const filters = Array.from({ length: 15 }, newFilter);
+  let checks = 0;
+  filters.forEach((filter, index) => {
+    if (index) {
+      filter.setInputConnection(filters[index - 1].getOutputPort());
+    }
+    const shouldUpdate = filter.shouldUpdate;
+    filter.shouldUpdate = () => {
+      checks++;
+      return shouldUpdate();
+    };
+  });
+
+  const last = filters.at(-1);
+  const output = last.getOutputData();
+  checks = 0;
+  expect(last.getOutputData()).toBe(output);
+  expect(checks).toBe(filters.length);
+
+  filters[0].modified();
+  expect(last.shouldUpdate()).toBe(true);
+  expect(filters[0].shouldUpdate()).toBe(true);
+  expect(last.getOutputData()).not.toBe(output);
+});
+
+it('runs each consumer once after a producer rewrites its output in place', () => {
+  const source = newFilter();
+  let version = 0;
+  source.requestData = (inputs, output) => {
+    if (!output[0]) {
+      output[0] = {};
+      macro.obj(output[0], {});
+    }
+    output[0].version = ++version;
+  };
+  const [consumer, sibling] = [0, 1].map(() => {
+    const filter = newFilter();
+    filter.executions = 0;
+    filter.requestData = ([input], output) => {
+      filter.executions++;
+      output[0] = `version ${input.version}`;
+    };
+    filter.setInputConnection(source.getOutputPort());
+    return filter;
+  });
+  expect(consumer.getOutputData()).toBe('version 1');
+
+  source.modified();
+  expect(consumer.getOutputData()).toBe('version 2');
+  expect(consumer.getOutputData()).toBe('version 2');
+
+  source.modified();
+  source.update();
+  expect(consumer.getOutputData()).toBe('version 3');
+
+  source.modified();
+  expect(sibling.getOutputData()).toBe('version 4');
+  expect(consumer.getOutputData()).toBe('version 4');
+  expect(sibling.getOutputData()).toBe('version 4');
+  expect(consumer.executions).toBe(4);
+  expect(sibling.executions).toBe(1);
+  expect(version).toBe(4);
+});
+
+it('updates every consumer sharing arrays with a source that reuses its output', () => {
+  const cone = vtkConeSource.newInstance();
+  const filters = [0, 1].map(() => {
+    const filter = vtkTransformPolyDataFilter.newInstance();
+    filter.setTransform(vtkTransform.newInstance());
+    filter.setInputConnection(cone.getOutputPort());
+    return filter;
+  });
+  const getMaxX = (filter) => filter.getOutputData().getBounds()[1];
+  expect(filters.map(getMaxX)).toEqual([0.5, 0.5]);
+
+  // The first pull rewrites the cells both outputs share with the cone.
+  cone.setHeight(3);
+  expect(filters.map(getMaxX)).toEqual([1.5, 1.5]);
+});
+
+it('invalidates a filter when switching between already computed inputs', () => {
+  const first = newFilter();
+  const second = newFilter();
+  const firstOutput = first.getOutputData();
+  const secondOutput = second.getOutputData();
+  const consumer = newFilter();
+  consumer.setInputConnection(first.getOutputPort());
+  expect(consumer.getOutputData().input).toBe(firstOutput);
+
+  consumer.setInputConnection(second.getOutputPort());
+  const output = consumer.getOutputData();
+  expect(output.input).toBe(secondOutput);
+  consumer.setInputConnection(second.getOutputPort());
+  expect(consumer.getOutputData()).toBe(output);
+
+  consumer.setInputConnection(null);
+  expect(consumer.getOutputData().input).toBeNull();
+});
+
+it('accepts a custom input connection without a filter', () => {
+  const source = newFilter();
+  const consumer = newFilter();
+  consumer.setInputConnection(() => source.getOutputData());
+  const output = consumer.getOutputData();
+  expect(consumer.getOutputData()).toBe(output);
+  source.modified();
+  expect(consumer.getOutputData().input).not.toBe(output.input);
+});
+
+it('caches pass-through outputs and follows reconnections to older data', () => {
+  const older = vtkConeSource.newInstance({ resolution: 4 });
+  const newer = vtkConeSource.newInstance({ resolution: 8 });
+  older.update();
+  newer.update();
+
+  const append = vtkAppendPolyData.newInstance();
+  append.setInputConnection(newer.getOutputPort());
+  const writer = newFilter();
+  let writes = 0;
+  writer.requestData = ([polyData], output) => {
+    writes++;
+    output[0] = `file ${writes}: ${polyData.getNumberOfPoints()} points`;
+  };
+  writer.setInputConnection(append.getOutputPort());
+  expect(writer.getOutputData()).toBe('file 1: 9 points');
+  expect(writer.getOutputData()).toBe('file 1: 9 points');
+
+  append.setInputConnection(older.getOutputPort());
+  append.update();
+  expect(writer.getOutputData()).toBe('file 2: 5 points');
+  expect(writer.getOutputData()).toBe('file 2: 5 points');
+});
+
+it('notices an older dataset through a custom connection after an input read', () => {
+  const older = newFilter().getOutputData();
+  let current = newFilter().getOutputData();
+  const consumer = newFilter();
+  consumer.setInputConnection(() => current);
+  expect(consumer.getOutputData().input).toBe(current);
+
+  current = older;
+  expect(consumer.getInputData()).toBe(older);
+  expect(consumer.getOutputData().input).toBe(older);
 });
