@@ -62,12 +62,10 @@ function vtkOpenGLHelper(publicAPI, model) {
       if (!publicAPI.updateShaders(ren, actor, oglMapper)) {
         return primitiveCount;
       }
-      // Point picking temporarily disables depth writes. Save and restore the
-      // depth mask only for that case because gl.getParameter synchronizes the
-      // CPU and GPU, and that synchronization is slow.
-      let depthMask;
+      // Point picking temporarily disables depth writes. An actor enables them
+      // before every pass of a selection, so there is no need to ask for them,
+      // which would synchronize the CPU and GPU.
       if (model.pointPicking) {
-        depthMask = gl.getParameter(gl.DEPTH_WRITEMASK);
         gl.depthMask(false);
       }
       const drawingLines = mode === gl.LINES;
@@ -106,7 +104,7 @@ function vtkOpenGLHelper(publicAPI, model) {
         gl.lineWidth(1);
       }
       if (model.pointPicking) {
-        gl.depthMask(depthMask);
+        gl.depthMask(true);
       }
       return primitiveCount;
     }

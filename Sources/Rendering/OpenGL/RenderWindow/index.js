@@ -12,7 +12,7 @@ import vtkOpenGLViewNodeFactory, {
 import vtkRenderWindowViewNode from 'vtk.js/Sources/Rendering/SceneGraph/RenderWindowViewNode';
 import { createContextProxyHandler } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/ContextProxy';
 
-const { vtkDebugMacro, vtkErrorMacro, vtkWarningMacro } = macro;
+const { vtkDebugMacro, vtkErrorMacro } = macro;
 
 const SCREENSHOT_PLACEHOLDER = {
   position: 'absolute',
@@ -271,6 +271,57 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     gl.enable(gl.BLEND);
     publicAPI.disableCullFace();
   }
+  const withBufferBindings = (run) => {
+    const gl = publicAPI.getContext();
+    if (!gl || gl.isContextLost()) return run();
+    const vertexArray = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+    const arrayBuffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+    gl.bindVertexArray(null);
+    const elementBuffer = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING);
+    try {
+      return run();
+    } finally {
+      // ELEMENT_ARRAY_BUFFER belongs to its VAO. Cleanup can delete any
+      // saved binding that was owned by the actor being released.
+      gl.bindVertexArray(null);
+      gl.bindBuffer(
+        gl.ELEMENT_ARRAY_BUFFER,
+        elementBuffer && gl.isBuffer(elementBuffer) ? elementBuffer : null
+      );
+      gl.bindVertexArray(
+        vertexArray && gl.isVertexArray(vertexArray) ? vertexArray : null
+      );
+      gl.bindBuffer(
+        gl.ARRAY_BUFFER,
+        arrayBuffer && gl.isBuffer(arrayBuffer) ? arrayBuffer : null
+      );
+    }
+  };
+
+  /** Realize geometry on this view while the actor is still hidden. */
+  publicAPI.preparePolygonalGeometry = (renderer, actor) => {
+    let rendererNode = publicAPI.getViewNodeFor(renderer);
+    if (!rendererNode) {
+      publicAPI.buildPass(true);
+      rendererNode = publicAPI.getViewNodeFor(renderer);
+      rendererNode?.buildPass(true);
+    }
+    const actorNode = rendererNode?.addMissingNode(actor);
+    if (!actorNode) throw new Error('Actor has no OpenGL view node.');
+    const release = () => {
+      if (!rendererNode.isDeleted() && !actorNode.isDeleted())
+        withBufferBindings(() => rendererNode.removeNode(actorNode));
+    };
+    try {
+      const bytes = withBufferBindings(() =>
+        actorNode.preparePolygonalGeometry()
+      );
+      return { bytes, release };
+    } catch (error) {
+      release();
+      throw error;
+    }
+  };
 
   publicAPI.initialize = () => {
     if (!model.initialized) {
@@ -613,16 +664,17 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     }
     // Captures with an explicit size or scale take the two-pass path below
     // (placeholder image + canvas resize), which needs vtk.js to own the
-    // canvas. Fall back to a current-size capture otherwise.
-    let screenshotSize =
+    // canvas.
+    const screenshotSize =
       !!size || scale !== 1
         ? size || model.size.map((val) => val * scale)
         : null;
     if (screenshotSize !== null && !model.manageCanvas) {
-      vtkWarningMacro(
-        'Ignoring the requested screenshot size/scale: resizing the canvas requires manageCanvas=true on vtkOpenGLRenderWindow. Capturing at the current size instead.'
+      return Promise.reject(
+        new Error(
+          'Capturing with an explicit size or scale requires manageCanvas=true on vtkOpenGLRenderWindow.'
+        )
       );
-      screenshotSize = null;
     }
 
     model.imageFormat = format;
@@ -669,7 +721,9 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
           model._screenshot.placeHolder = model.el.appendChild(tmpImg);
 
           // hide the main canvas
-          model.canvas.style.display = 'none';
+          if (model.manageCanvas) {
+            model.canvas.style.display = 'none';
+          }
 
           // remember the main canvas original size, then resize it
           model._screenshot.originalSize = model.size;

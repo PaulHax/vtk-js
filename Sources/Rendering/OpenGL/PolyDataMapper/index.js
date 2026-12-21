@@ -96,14 +96,29 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     }
   };
 
-  publicAPI.render = () => {
+  function ensureContext() {
     const ctx = model._openGLRenderWindow.getContext();
     if (model.context !== ctx) {
+      if (model.context) publicAPI.releaseGraphicsResources();
       model.context = ctx;
       for (let i = primTypes.Start; i < primTypes.End; i++) {
         model.primitives[i].setOpenGLRenderWindow(model._openGLRenderWindow);
       }
     }
+  }
+
+  publicAPI.prepareGeometry = (input = model.renderable.getInputData()) => {
+    ensureContext();
+    model.currentInput = input;
+    publicAPI.updateBufferObjects(
+      model._openGLRenderer.getRenderable(),
+      model.openGLActor.getRenderable()
+    );
+    return publicAPI.getAllocatedGPUMemoryInBytes();
+  };
+
+  publicAPI.render = () => {
+    ensureContext();
     const actor = model.openGLActor.getRenderable();
     const ren = model._openGLRenderer.getRenderable();
     publicAPI.renderPiece(ren, actor);
