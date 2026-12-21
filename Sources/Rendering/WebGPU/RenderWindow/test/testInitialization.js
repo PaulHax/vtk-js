@@ -8,7 +8,6 @@ import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
-
 import vtkWebGPURenderWindow from 'vtk.js/Sources/Rendering/WebGPU/RenderWindow';
 
 function createConeScene(gc, viewValues = {}) {
@@ -199,3 +198,21 @@ it('releases render passes once when detaching and deleting a view', () => {
   expect(release).toHaveBeenCalledOnce();
   expect(() => view.delete()).not.toThrow();
 });
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'reports failure when the canvas already has a 2D context',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { view } = createConeScene(gc);
+    const initializedCount = countInitializedEvents(view);
+    try {
+      expect(view.getCanvas().getContext('2d')).toBeTruthy();
+      expect(await view.initialize()).toBe(false);
+      expect(initializedCount()).toBe(0);
+      expect(view.getInitialized()).toBe(false);
+      expect(view.getDevice()).toBeNull();
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);

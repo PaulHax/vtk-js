@@ -130,7 +130,7 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * The returned promise resolves to true when the render window is ready to
    * render. It resolves to false, and never rejects, when:
    * - the browser does not expose WebGPU,
-   * - the adapter or the device could not be acquired,
+   * - the adapter, device or canvas context could not be acquired,
    * - the render window was deleted while waiting,
    * - releaseGraphicsResources() ran while waiting,
    * - a listener of the initialized event threw.
@@ -165,8 +165,8 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * Request the adapter and the device, watch the device for loss, and get
    * the WebGPU context of the canvas. Resolves to true once the context is
    * ready, and to false when the render window was deleted or
-   * releaseGraphicsResources() ran while waiting. Rejects when the adapter or
-   * the device could not be acquired.
+   * releaseGraphicsResources() ran while waiting. Rejects when the adapter,
+   * device or canvas context could not be acquired.
    */
   create3DContextAsync(): Promise<boolean>;
 

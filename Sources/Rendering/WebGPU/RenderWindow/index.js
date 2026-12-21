@@ -428,11 +428,15 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     if (!ready) {
       throw new Error('Failed to create a WebGPU device.');
     }
+    const context = model.canvas.getContext('webgpu');
+    if (!context) {
+      throw new Error('Failed to acquire a WebGPU canvas context.');
+    }
+    model.context = context;
     model.adapter = webGPUConfiguration.getAdapter();
     model.device = getSharedDevice(webGPUConfiguration.getDevice());
     model.frameTimer.setDevice(model.device);
     watchForDeviceLoss(model.device, deviceGeneration);
-    model.context = model.canvas.getContext('webgpu');
     return true;
   };
 
