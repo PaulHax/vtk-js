@@ -69,7 +69,7 @@ export interface vtkFramebuffer extends vtkObject {
 
   /**
    * Get the width and height the framebuffer was created with, or `null`
-   * before `create()`.
+   * before `create()` and once its context was lost and restored.
    */
   getSize(): Nullable<Size>;
 

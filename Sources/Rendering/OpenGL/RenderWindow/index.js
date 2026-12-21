@@ -9,7 +9,6 @@ import vtkOpenGLTextureUnitManager from 'vtk.js/Sources/Rendering/OpenGL/Texture
 import vtkOpenGLViewNodeFactory, {
   registerOverride,
 } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
-import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkRenderWindowViewNode from 'vtk.js/Sources/Rendering/SceneGraph/RenderWindowViewNode';
 import { createContextProxyHandler } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/ContextProxy';
 
@@ -47,6 +46,7 @@ const parentMethodsToProxy = [
   'registerGraphicsResourceUser',
   'unregisterGraphicsResourceUser',
   'restoreContext',
+  'getGraphicsResourceGeneration',
   'setActiveFramebuffer',
   'setContext',
   'setGraphicsResourceForObject',
@@ -196,12 +196,6 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
   // (manageCanvas=false) keeps its host's context-loss handling
   if (model.manageCanvas) {
     model.canvas.addEventListener('webglcontextlost', _preventDefault, false);
-
-    model.canvas.addEventListener(
-      'webglcontextrestored',
-      publicAPI.restoreContext,
-      false
-    );
   }
 
   // Auto update style
@@ -397,11 +391,44 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
   publicAPI.get2DContext = (options = {}) =>
     model.canvas.getContext('2d', options);
 
+  function removeRendererNodes(windowNode) {
+    windowNode.getChildren().forEach((child) => {
+      if (child.isA('vtkOpenGLRenderWindow')) {
+        removeRendererNodes(child);
+      } else {
+        windowNode.removeNode(child);
+      }
+    });
+  }
+
+  let graphicsResourceGeneration = 0;
+  publicAPI.getGraphicsResourceGeneration = () => graphicsResourceGeneration;
   publicAPI.restoreContext = () => {
-    const rp = vtkRenderPass.newInstance();
-    rp.setCurrentOperation('Release');
-    rp.traverse(publicAPI, null);
+    const gl = publicAPI.getContext();
+    if (!gl) return;
+    graphicsResourceGeneration += 1;
+    publicAPI.releaseGraphicsResources();
+    // Every node may hold objects of the lost context, so the next render
+    // starts with new ones.
+    removeRendererNodes(publicAPI);
+    model.cullFaceEnabled = false;
+    model.cullFaceMode = null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.depthMask(true);
+    gl.blendFuncSeparate(
+      gl.SRC_ALPHA,
+      gl.ONE_MINUS_SRC_ALPHA,
+      gl.ONE,
+      gl.ONE_MINUS_SRC_ALPHA
+    );
+    gl.depthFunc(gl.LEQUAL);
+    gl.enable(gl.BLEND);
   };
+  // The public method is wrapped below, so keep what the canvas calls
+  const { restoreContext } = publicAPI;
+  if (model.manageCanvas) {
+    model.canvas.addEventListener('webglcontextrestored', restoreContext);
+  }
 
   publicAPI.activateTexture = (texture) => {
     // Only add if it isn't already there
@@ -1232,10 +1259,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
 
   function clearEvents() {
     model.canvas.removeEventListener('webglcontextlost', _preventDefault);
-    model.canvas.removeEventListener(
-      'webglcontextrestored',
-      publicAPI.restoreContext
-    );
+    model.canvas.removeEventListener('webglcontextrestored', restoreContext);
   }
 
   // A child window owns no context and frees GPU objects through methods

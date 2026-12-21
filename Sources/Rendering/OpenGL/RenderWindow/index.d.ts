@@ -59,6 +59,9 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
    */
   buildPass(prepass: boolean): void;
 
+  /** Changes when WebGL resources need recreation on the same context. */
+  getGraphicsResourceGeneration(): number;
+
   /**
    * Initialize the rendering window. This will setup all system-specific
    * resources. This method and Finalize() must be symmetric and it should be
@@ -328,7 +331,9 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
   setContext2D(context2D: Nullable<CanvasRenderingContext2D>): boolean;
 
   /**
-   *
+   * Forget everything that a lost WebGL context held, so that the next render
+   * creates it again. A view that manages its canvas calls this when the
+   * context is restored; otherwise the owner of the canvas has to call it.
    */
   restoreContext(): void;
 
