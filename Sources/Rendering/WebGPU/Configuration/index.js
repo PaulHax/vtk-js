@@ -17,6 +17,25 @@ function hasRequiredLimits(requiredLimits, supportedLimits, target) {
   return supported;
 }
 
+// Every limit that the adapter offers, as the C++ class requests them. The
+// browser exposes limits as accessors of the interface prototype.
+function getAdapterLimits(adapter) {
+  const limits = {};
+  for (
+    let source = adapter.limits;
+    source && source !== Object.prototype;
+    source = Object.getPrototypeOf(source)
+  ) {
+    Object.keys(source).forEach((name) => {
+      const value = adapter.limits[name];
+      if (typeof value === 'number') {
+        limits[name] = value;
+      }
+    });
+  }
+  return limits;
+}
+
 // ----------------------------------------------------------------------------
 // vtkWebGPUConfiguration methods
 // ----------------------------------------------------------------------------
@@ -91,13 +110,8 @@ function vtkWebGPUConfiguration(publicAPI, model) {
         const requiredFeatures = (model.optionalFeatures || []).filter(
           (feature) => adapter.features.has(feature)
         );
-        const requiredLimits = model.requiredLimits || {
-          maxBufferSize: adapter.limits.maxBufferSize,
-          maxStorageBufferBindingSize:
-            adapter.limits.maxStorageBufferBindingSize,
-          maxUniformBufferBindingSize:
-            adapter.limits.maxUniformBufferBindingSize,
-        };
+        const requiredLimits =
+          model.requiredLimits || getAdapterLimits(adapter);
         if (!hasRequiredLimits(requiredLimits, adapter.limits, 'adapter')) {
           return false;
         }
@@ -185,7 +199,7 @@ const DEFAULT_VALUES = {
     'texture-component-swizzle',
     // r16snorm and r16unorm textures (exact 16 bit integers)
     'texture-formats-tier1',
-    // GPU times of render passes (vtkWebGPURenderTimerLog)
+    // GPU times of render passes (vtkWebGPURenderTimerLog, vtkWebGPUFrameTimer)
     'timestamp-query',
   ],
 };
