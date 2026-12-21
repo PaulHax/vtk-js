@@ -16,10 +16,17 @@ const RED = [255, 0, 0, 255];
 const BLUE = [0, 0, 255, 255];
 const GREEN = [0, 255, 0, 255];
 const WHITE = [255, 255, 255, 255];
+// The plane drawn in the actor color, without its texture.
+const UNTEXTURED = {
+  topLeft: WHITE,
+  topRight: WHITE,
+  bottomLeft: WHITE,
+  bottomRight: WHITE,
+};
 
-function makeTexture(gc, width, height, texels) {
+function makeTexture(gc, width, height, texels, depth = 1) {
   const image = gc.registerResource(vtkImageData.newInstance());
-  image.setDimensions(width, height, 1);
+  image.setDimensions(width, height, depth);
   image.getPointData().setScalars(
     vtkDataArray.newInstance({
       numberOfComponents: 4,
@@ -35,7 +42,13 @@ function makeTexture(gc, width, height, texels) {
 
 // A plane with two-component texture coordinates that fills the view, with the
 // given texture, and the colors at the centers of the four view quadrants.
-async function renderTexturedPlane(gc, texture) {
+// Unless allowValidationError is set, the render must not give a WebGPU
+// validation error.
+async function renderTexturedPlane(
+  gc,
+  texture,
+  { allowValidationError = false } = {}
+) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
   const renderer = gc.registerResource(
     vtkRenderer.newInstance({ background: [0, 0, 0] })
@@ -45,13 +58,8 @@ async function renderTexturedPlane(gc, texture) {
   view.setContainer(testUtils.createRenderContainer(gc, SIZE));
   renderWindow.addView(view);
   view.setSize(SIZE, SIZE);
-  await new Promise((resolve) => {
-    const ready = view.onInitialized(() => {
-      ready.unsubscribe();
-      resolve();
-    });
-    view.initialize();
-  });
+  const configuration = view.getWebGPUConfiguration();
+  await configuration.initialize();
 
   const source = gc.registerResource(
     vtkPlaneSource.newInstance({
@@ -75,12 +83,15 @@ async function renderTexturedPlane(gc, texture) {
   camera.setPosition(0, 0, 4);
   camera.setClippingRange(1, 8);
 
-  const device = view.getDevice().getHandle();
+  const device = configuration.getDevice();
   device.pushErrorScope('validation');
   const image = view.captureNextImage();
   renderWindow.render();
   const { data, width } = await testUtils.getImageDataFromURI(await image);
-  expect(await device.popErrorScope(), 'no WebGPU validation error').toBe(null);
+  const error = await device.popErrorScope();
+  if (!allowValidationError) {
+    expect(error?.message, 'no WebGPU validation error').toBeUndefined();
+  }
 
   const colorAt = (column, row) => {
     const offset = (row * width + column) * 4;
@@ -160,6 +171,45 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU meshes keep their color with a volume texture of one row and one column',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const colors = await renderTexturedPlane(
+        gc,
+        makeTexture(gc, 1, 1, [RED, BLUE], 2)
+      );
+      expect(colors).toEqual(UNTEXTURED);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU meshes keep their color with a texture too large for the device',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      // The device limits are at most the adapter limits. The texture
+      // manager still makes a GPU texture of that size, which WebGPU marks
+      // as not valid with a validation error, but the mapper does not bind
+      // it, and the actor draws in its own color.
+      const adapter = await navigator.gpu.requestAdapter();
+      const width = adapter.limits.maxTextureDimension2D + 1;
+      const colors = await renderTexturedPlane(
+        gc,
+        makeTexture(gc, width, 1, new Array(width).fill(RED)),
+        { allowValidationError: true }
+      );
+      expect(colors).toEqual(UNTEXTURED);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU meshes keep their color with a texture that has no source',
   async () => {
     const gc = testUtils.createGarbageCollector();
@@ -168,12 +218,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         gc,
         gc.registerResource(vtkTexture.newInstance())
       );
-      expect(colors).toEqual({
-        topLeft: WHITE,
-        topRight: WHITE,
-        bottomLeft: WHITE,
-        bottomRight: WHITE,
-      });
+      expect(colors).toEqual(UNTEXTURED);
     } finally {
       gc.releaseResources();
     }

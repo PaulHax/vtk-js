@@ -1,3 +1,34 @@
+import vtkWebGPUTypes from 'vtk.js/Sources/Rendering/WebGPU/Types';
+
+/**
+ * The WGSL texture coordinate with which the vertex shader samples the
+ * displacement texture, or undefined when the mesh is not displaced.
+ *
+ * The decision follows the view the mapper bound, as the fragment texture
+ * sampling does, so the shader always matches the bindings. The vertex shader
+ * displaces only through a 2D texture, and needs normals to move the vertices
+ * along.
+ */
+export function getDisplacementTCoord(textureViews, vertexInput) {
+  if (
+    !vertexInput.hasAttribute('tcoord') ||
+    !vertexInput.hasAttribute('normalMC')
+  ) {
+    return undefined;
+  }
+  const components = vtkWebGPUTypes.getNumberOfComponentsFromBufferFormat(
+    vertexInput.getBuffer('tcoord').getArrayInformation()[0].format
+  );
+  const dimension = findTextureView(
+    textureViews,
+    'DisplacementTexture'
+  )?.getDimension?.();
+  if (dimension !== '2d' || getTCoordDimension(components) !== dimension) {
+    return undefined;
+  }
+  return components === 1 ? 'vec2<f32>(tcoord, 0.0)' : 'tcoord';
+}
+
 export function getMaterialFeatureFlags(property) {
   const sheenColor = property.getSheenColorFactor?.() ?? [0, 0, 0];
   const specularColor = property.getSpecularColorFactor?.() ?? [1, 1, 1];
@@ -39,6 +70,24 @@ export function getUV(transformKey, transforms, hasTcoord1) {
     return `vec2<f32>(${uvSet}.x * ${rs}.x + ${uvSet}.y * ${rs}.z + ${off}.x, ${uvSet}.x * ${rs}.y + ${uvSet}.y * ${rs}.w + ${off}.y)`;
   }
   return uvSet;
+}
+
+/**
+ * The view the mapper bound for the texture with the given label, or
+ * undefined when it bound none.
+ */
+export function findTextureView(textureViews, label) {
+  return textureViews.find((view) => view.getLabel?.() === label);
+}
+
+/**
+ * The view dimension that texture coordinates with the given number of
+ * components sample. One or two components sample a 2D texture, also one with
+ * one row, one column or one texel; one component samples its first row.
+ * Three components sample a volume.
+ */
+export function getTCoordDimension(components) {
+  return { 1: '2d', 2: '2d', 3: '3d' }[components];
 }
 
 export default {

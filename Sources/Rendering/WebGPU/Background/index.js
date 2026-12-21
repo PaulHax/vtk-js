@@ -193,12 +193,6 @@ function vtkWebGPUBackground(publicAPI, model) {
     model.quad.setUBO(model.UBO);
   };
 
-  publicAPI.releaseGraphicsResources = () => {
-    model.quad?.releaseGraphicsResources();
-    model.quad = null;
-    model.UBO = null;
-  };
-
   publicAPI.getFragmentTemplate = (mode) => {
     switch (mode) {
       case 'gradient':
@@ -288,6 +282,13 @@ function vtkWebGPUBackground(publicAPI, model) {
     publicAPI.updateTexture(device, texture, textureName);
     publicAPI.updateUBO(device, rendererNode, renderer);
     model.quad.prepareAndDraw(renderEncoder);
+  };
+
+  publicAPI.releaseGraphicsResources = () => {
+    model.quad?.releaseGraphicsResources?.();
+    model.quad = null;
+    model.UBO = null;
+    model.webgpuCamera = null;
   };
 }
 
