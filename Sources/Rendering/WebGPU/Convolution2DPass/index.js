@@ -190,6 +190,7 @@ function vtkWebGPUConvolution2DPass(publicAPI, model) {
       colorAttachments: [
         {
           view: null,
+          clearValue: [0, 0, 0, 0],
           loadOp: 'load',
           storeOp: 'store',
         },
@@ -414,6 +415,8 @@ function vtkWebGPUConvolution2DPass(publicAPI, model) {
       model.finalBlitOutputTextureView
     );
     model.finalBlitEncoder.attachTextureViews();
+    model.finalBlitEncoder.getDescription().colorAttachments[0].loadOp =
+      viewNode.beginPresentationWrite();
     model.finalBlitEncoder.begin(viewNode.getCommandEncoder());
     model.finalBlitEncoder
       .getHandle()

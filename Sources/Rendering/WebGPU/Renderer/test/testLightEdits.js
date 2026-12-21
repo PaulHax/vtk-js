@@ -103,14 +103,17 @@ async function expectLitAt(scene, litPixel, darkPixel) {
   expect(dark, `lit pixel ${lit}, dark pixel ${dark}`).toBeLessThan(80);
 }
 
+// Three frames in a row, so frames that follow a change draw the same.
 async function expectCenter(scene, expected) {
-  const actual = await scene.renderCenter();
-  expected.forEach((channel, i) => {
-    expect(
-      Math.abs(actual[i] - channel),
-      `${actual} expected ${expected}`
-    ).toBeLessThanOrEqual(4);
-  });
+  for (let frame = 0; frame < 3; frame++) {
+    const actual = await scene.renderCenter();
+    expected.forEach((channel, i) => {
+      expect(
+        Math.abs(actual[i] - channel),
+        `${actual} expected ${expected}`
+      ).toBeLessThanOrEqual(4);
+    });
+  }
 }
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
@@ -140,6 +143,9 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 
       scene.renderer.removeLight(first);
       await expectCenter(scene, [102, 0, 0]);
+
+      second.setColor(1, 1, 1);
+      await expectCenter(scene, [102, 102, 102]);
     } finally {
       gc.releaseResources();
     }
