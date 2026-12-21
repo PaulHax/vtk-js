@@ -1608,7 +1608,6 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('SlabType', 'f32');
   model.UBO.addEntry('SlabTrapezoid', 'f32');
   model.UBO.addEntry('SlabSampleStep', 'f32');
-  model.UBO.addEntry('PropID', 'u32');
 
   model.outlineFilter = vtkImageDataOutlineFilter.newInstance();
   model.cutter = vtkCutter.newInstance();
