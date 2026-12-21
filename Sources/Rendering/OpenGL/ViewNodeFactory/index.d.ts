@@ -19,7 +19,19 @@ export function registerOverride(
 
 export interface IOpenGLViewNodeFactoryInitialValues extends IViewNodeFactoryInitialValues {}
 
-export interface vtkOpenGLViewNodeFactory extends vtkViewNodeFactory {}
+export interface vtkOpenGLViewNodeFactory extends vtkViewNodeFactory {
+  /**
+   * Register the view node factory function that this instance uses for a
+   * given renderable class name instead of the one that all instances share.
+   *
+   * @param className the renderable class name, e.g. 'vtkActor'
+   * @param fn the factory creating the matching view node
+   */
+  registerOverride(
+    className: string,
+    fn: (initialValues?: object) => vtkViewNode
+  ): void;
+}
 
 /**
  * Method used to decorate a given object (publicAPI+model) with vtkOpenGLViewNodeFactory characteristics.

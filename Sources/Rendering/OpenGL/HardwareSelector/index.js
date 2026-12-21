@@ -340,6 +340,13 @@ function vtkOpenGLHardwareSelector(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLHardwareSelector');
 
+  const superSetMaximumPointId = publicAPI.setMaximumPointId;
+  publicAPI.setMaximumPointId = (id) =>
+    superSetMaximumPointId(Math.max(model.maximumPointId, id));
+  const superSetMaximumCellId = publicAPI.setMaximumCellId;
+  publicAPI.setMaximumCellId = (id) =>
+    superSetMaximumCellId(Math.max(model.maximumCellId, id));
+
   //----------------------------------------------------------------------------
   publicAPI.releasePixBuffers = () => {
     model.rawPixBuffer = [];
@@ -359,7 +366,12 @@ function vtkOpenGLHardwareSelector(publicAPI, model) {
       model._renderer,
       model._openGLRenderer
     );
+    // Before the first GL call: a canvas that vtk.js shares with another
+    // library has to be taken over.
+    model._openGLRenderer.setSelector(publicAPI);
     model.maxAttributeId = 0;
+    model.maximumPointId = 0;
+    model.maximumCellId = 0;
 
     const size = model._openGLRenderWindow.getSize();
     if (!model.framebuffer) {
@@ -383,7 +395,6 @@ function vtkOpenGLHardwareSelector(publicAPI, model) {
     }
 
     model._openGLRenderer.clear();
-    model._openGLRenderer.setSelector(publicAPI);
     model.hitProps = {};
     model.propPixels = {};
     model.props = [];
@@ -403,8 +414,8 @@ function vtkOpenGLHardwareSelector(publicAPI, model) {
   //----------------------------------------------------------------------------
   publicAPI.endSelection = () => {
     model.hitProps = {};
-    model._openGLRenderer.setSelector(null);
     model.framebuffer.restorePreviousBindingsAndBuffers();
+    model._openGLRenderer.setSelector(null);
   };
 
   publicAPI.preCapturePass = () => {
