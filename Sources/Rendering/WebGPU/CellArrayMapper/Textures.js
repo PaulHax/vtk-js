@@ -62,8 +62,12 @@ export function updateTextures(publicAPI, model) {
     ['SpecularColorTexture', actor.getProperty().getSpecularColorTexture?.()],
     ['EnvironmentTexture', renderer.getEnvironmentTexture?.()],
   ];
+  // The source textures and their readiness decide when this runs again.
+  model.sourceTextures.length = 0;
+  model.texturesPending = false;
   textures.forEach(([name, tex]) => {
     if (!tex) return;
+    model.sourceTextures.push(tex);
     if (
       tex.getInputData() ||
       tex.getJsImageData() ||
@@ -86,7 +90,10 @@ export function updateTextures(publicAPI, model) {
         allowCubeMap: textureName === 'DiffuseTexture',
       });
 
-    if (!newTex.getReady()) return;
+    if (!newTex.getReady()) {
+      model.texturesPending = true;
+      return;
+    }
     let found = false;
     for (let t = 0; t < model.textures.length; ++t) {
       if (

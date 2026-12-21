@@ -95,6 +95,25 @@ function vtkWebGPUActor(publicAPI, model) {
     }
   };
 
+  // A hidden actor draws nothing, so its mapper nodes skip the passes that
+  // prepare drawing. They build again in the first frame the actor is shown.
+  function traverseMapperIfVisible(renderPass) {
+    publicAPI.apply(renderPass, true);
+    if (model.children[0] && model.renderable.getNestedVisibility()) {
+      model.children[0].traverse(renderPass);
+    }
+    publicAPI.apply(renderPass, false);
+  }
+
+  publicAPI.traverseBuildPass = traverseMapperIfVisible;
+  publicAPI.traverseCameraPass = traverseMapperIfVisible;
+
+  // Only the actor itself answers the query pass.
+  publicAPI.traverseQueryPass = (renderPass) => {
+    publicAPI.apply(renderPass, true);
+    publicAPI.apply(renderPass, false);
+  };
+
   // render both opaque and translucent actors
   publicAPI.traverseZBufferPass = (renderPass) => {
     if (

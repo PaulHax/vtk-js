@@ -57,6 +57,16 @@ export function getTopologyFromUsage(usage) {
 }
 
 // TODO: calculate tangents
+// Only lighting and displacement read the normals. There is no lighting on
+// Property2D, and none in display coordinates.
+export function usesNormals(model, property) {
+  return (
+    !model.is2D &&
+    ((property.getLighting() && model.useRendererMatrix) ||
+      !!property.getDisplacementTexture())
+  );
+}
+
 export function buildVertexInput(publicAPI, model) {
   const pd = model.currentInput;
   const cells = model.cellArray;
@@ -143,20 +153,13 @@ export function buildVertexInput(publicAPI, model) {
   // Normals
   const usage = getUsage(representation, primType);
   model._usesCellNormals = false;
-  // Only lighting and displacement read the normals. There is no lighting on
-  // Property2D, and none in display coordinates.
-  const property = actor.getProperty();
-  const usesNormals =
-    !model.is2D &&
-    ((property.getLighting() && model.useRendererMatrix) ||
-      !!property.getDisplacementTexture());
   // Add normals for triangles/strips, AND for lines in wireframe mode (converted from triangles)
   const isWireframeFromTriangles =
     representation === Representation.WIREFRAME &&
     (primType === PrimitiveTypes.Triangles ||
       primType === PrimitiveTypes.TriangleStrips);
   if (
-    usesNormals &&
+    usesNormals(model, actor.getProperty()) &&
     (usage === BufferUsage.Triangles ||
       usage === BufferUsage.Strips ||
       isWireframeFromTriangles)
