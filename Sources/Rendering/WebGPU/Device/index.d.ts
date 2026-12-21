@@ -117,6 +117,47 @@ export interface vtkWebGPUDevice extends vtkObject {
   createPipeline(hash: string, pipeline: any): void;
 
   /**
+   * Store the given pipeline under the given hash at once and compile it in
+   * the background (createRenderPipelineAsync). Until it is ready its
+   * getHandle() returns null, and getPipeline() returns it, so a second
+   * request for the hash does not compile again. A failed compilation is
+   * reported once with vtkErrorMacro and leaves the pipeline without a
+   * handle; it is not retried. Compilations still pending when the device is
+   * lost are dropped. It is the counterpart of createPipeline() as
+   * CreateRenderPipelineAsync() is of CreateRenderPipeline() in VTK's
+   * vtkWebGPURenderPipelineCache, except that the pipeline is found by
+   * getPipeline() while it compiles.
+   * @param hash The pipeline hash.
+   * @param pipeline The vtkWebGPUPipeline to initialize.
+   */
+  createPipelineAsync(hash: string, pipeline: any): void;
+
+  /**
+   * Whether a pipeline is still compiling in the background.
+   */
+  hasPendingPipelines(): boolean;
+
+  /**
+   * Resolves when no pipeline is compiling in the background any more,
+   * at once when none is. Failed compilations count as finished. It also
+   * resolves when the device is lost. This is the promise form of
+   * vtkWebGPURenderPipelineCache::WaitForPendingRenderPipelines() in VTK.
+   */
+  waitForPendingPipelines(): Promise<void>;
+
+  /**
+   * Register a callback called when the last pipeline compiling in the
+   * background has finished, successfully or not. It is never called during
+   * the render that requested a pipeline.
+   */
+  onPipelinesReady(callback: () => void, priority?: number): vtkSubscription;
+
+  /**
+   * Call the pipelinesReady callbacks.
+   */
+  invokePipelinesReady(): void;
+
+  /**
    * Resolves once all work submitted to the device queue has completed.
    */
   onSubmittedWorkDone(): Promise<void>;

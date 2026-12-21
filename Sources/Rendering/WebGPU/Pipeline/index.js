@@ -34,7 +34,7 @@ function vtkWebGPUPipeline(publicAPI, model) {
     return result;
   };
 
-  publicAPI.initialize = (device, hash) => {
+  function describe(device, hash) {
     // start with the renderencoder settings
     model.pipelineDescription = publicAPI.applyPipelineSettings(
       model.renderEncoder.getPipelineSettings(),
@@ -69,10 +69,25 @@ function vtkWebGPUPipeline(publicAPI, model) {
         model.pipelineDescription.fragment.entryPoint = 'main';
       }
     }
+  }
 
+  publicAPI.initialize = (device, hash) => {
+    describe(device, hash);
     model.handle = device
       .getHandle()
       .createRenderPipeline(model.pipelineDescription);
+  };
+
+  // The handle stays null until the compilation succeeds. A handle created
+  // by initialize() in the meantime is kept.
+  publicAPI.initializeAsync = (device, hash) => {
+    describe(device, hash);
+    return device
+      .getHandle()
+      .createRenderPipelineAsync(model.pipelineDescription)
+      .then((handle) => {
+        model.handle ??= handle;
+      });
   };
 
   publicAPI.getShaderDescription = (stype) => {
