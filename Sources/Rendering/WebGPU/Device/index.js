@@ -61,6 +61,13 @@ export class WeakRefMap extends Map {
 function vtkWebGPUDevice(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPUDevice');
+
+  function resolvePipelineWaiters() {
+    const waiters = model._pipelineWaiters;
+    model._pipelineWaiters = [];
+    waiters.forEach((resolve) => resolve());
+  }
+
   publicAPI.initialize = (handle) => {
     if (model.handle === handle) {
       return;
@@ -70,6 +77,10 @@ function vtkWebGPUDevice(publicAPI, model) {
     const generation = model.generation;
     handle?.lost?.then((info) => {
       if (model.handle === handle && model.generation === generation) {
+        // Compilations on a lost device never make a usable pipeline, so
+        // they no longer count as pending and announce nothing.
+        model._pendingPipelines.clear();
+        resolvePipelineWaiters();
         publicAPI.invokeDeviceLost({ info, generation });
       }
     });
@@ -153,6 +164,46 @@ function vtkWebGPUDevice(publicAPI, model) {
     model._pipelines[hash] = pipeline;
   };
 
+  // The pipeline is cached at once, so that a second request for the hash
+  // finds it instead of compiling again. A failed compilation is reported
+  // once and leaves the pipeline without a handle in the cache, so it is not
+  // retried. The pipelinesReady event follows the last pending compilation.
+  publicAPI.createPipelineAsync = (hash, pipeline) => {
+    const compiled = pipeline.initializeAsync(publicAPI, hash);
+    model._pipelines[hash] = pipeline;
+    model._pendingPipelines.add(pipeline);
+    compiled
+      .catch((error) => {
+        if (model._pendingPipelines.has(pipeline)) {
+          vtkErrorMacro(
+            `Failed to create render pipeline ${hash}: ${
+              error?.message || String(error)
+            }`
+          );
+        }
+      })
+      .then(() => {
+        if (
+          model._pendingPipelines.delete(pipeline) &&
+          model._pendingPipelines.size === 0
+        ) {
+          resolvePipelineWaiters();
+          publicAPI.invokePipelinesReady();
+        }
+      });
+  };
+
+  // The browser cannot block until a compilation finishes, so the wait is a
+  // promise. It also resolves when the device is lost.
+  publicAPI.waitForPendingPipelines = () =>
+    model._pendingPipelines.size === 0
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          model._pipelineWaiters.push(resolve);
+        });
+
+  publicAPI.hasPendingPipelines = () => model._pendingPipelines.size > 0;
+
   publicAPI.onSubmittedWorkDone = () =>
     model.handle.queue.onSubmittedWorkDone();
 
@@ -209,6 +260,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   macro.obj(publicAPI, model);
 
   macro.event(publicAPI, model, 'deviceLost');
+  macro.event(publicAPI, model, 'pipelinesReady');
 
   macro.setGet(publicAPI, model, ['handle']);
   macro.get(publicAPI, model, [
@@ -236,6 +288,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.textureManager.setDevice(publicAPI);
 
   model._pipelines = {};
+  model._pendingPipelines = new Set();
+  model._pipelineWaiters = [];
 
   model.afterSubmitCallbacks = [];
 

@@ -1,17 +1,9 @@
 import * as macro from 'vtk.js/Sources/macros';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
+import { getTimestampWrites as getFrameTimestampWrites } from 'vtk.js/Sources/Rendering/WebGPU/FrameTimer';
 import { getTimestampWrites } from 'vtk.js/Sources/Rendering/WebGPU/RenderTimerLog';
 
 const { vtkErrorMacro } = macro;
-
-// methods we forward to the handle
-const forwarded = [
-  'setBindGroup',
-  'setIndexBuffer',
-  'setVertexBuffer',
-  'draw',
-  'drawIndexed',
-];
 
 // ----------------------------------------------------------------------------
 // vtkWebGPURenderEncoder methods
@@ -20,36 +12,140 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPURenderEncoder');
 
+  // The bind groups and buffers set on the pass. WebGPU keeps them across
+  // draws and pipeline changes, so setting the same one again is skipped.
+  function resetBoundState() {
+    model.boundBindGroups.length = 0;
+    model.boundVertexBuffers.length = 0;
+    model.boundIndexBuffer = null;
+    model.boundIndexFormat = null;
+  }
+
+  // Code that uses the pass handle directly can change any of that state.
+  publicAPI.getHandle = () => {
+    resetBoundState();
+    return model.handle;
+  };
+
+  // The optional arguments are passed on only when given, as WebGPU picks
+  // the overload from the number of arguments.
+  publicAPI.setBindGroup = (index, bindGroup, offsets, start, length) => {
+    if (offsets === undefined) {
+      if (model.boundBindGroups[index] === bindGroup) {
+        return;
+      }
+      model.handle.setBindGroup(index, bindGroup);
+      model.boundBindGroups[index] = bindGroup;
+      return;
+    }
+    if (start === undefined) {
+      model.handle.setBindGroup(index, bindGroup, offsets);
+    } else {
+      model.handle.setBindGroup(index, bindGroup, offsets, start, length);
+    }
+    model.boundBindGroups[index] = null;
+  };
+
+  publicAPI.setVertexBuffer = (slot, buffer, offset, size) => {
+    if (offset === undefined) {
+      if (model.boundVertexBuffers[slot] === buffer) {
+        return;
+      }
+      model.handle.setVertexBuffer(slot, buffer);
+      model.boundVertexBuffers[slot] = buffer;
+      return;
+    }
+    if (size === undefined) {
+      model.handle.setVertexBuffer(slot, buffer, offset);
+    } else {
+      model.handle.setVertexBuffer(slot, buffer, offset, size);
+    }
+    model.boundVertexBuffers[slot] = null;
+  };
+
+  publicAPI.setIndexBuffer = (buffer, format, offset, size) => {
+    if (offset === undefined) {
+      if (
+        model.boundIndexBuffer === buffer &&
+        model.boundIndexFormat === format
+      ) {
+        return;
+      }
+      model.handle.setIndexBuffer(buffer, format);
+      model.boundIndexBuffer = buffer;
+    } else {
+      if (size === undefined) {
+        model.handle.setIndexBuffer(buffer, format, offset);
+      } else {
+        model.handle.setIndexBuffer(buffer, format, offset, size);
+      }
+      model.boundIndexBuffer = null;
+    }
+    model.boundIndexFormat = format;
+  };
+
+  publicAPI.draw = (vertexCount, instanceCount, firstVertex, firstInstance) => {
+    model.handle.draw(vertexCount, instanceCount, firstVertex, firstInstance);
+  };
+
+  publicAPI.drawIndexed = (
+    indexCount,
+    instanceCount,
+    firstIndex,
+    baseVertex,
+    firstInstance
+  ) => {
+    model.handle.drawIndexed(
+      indexCount,
+      instanceCount,
+      firstIndex,
+      baseVertex,
+      firstInstance
+    );
+  };
+
   publicAPI.begin = (encoder) => {
     model._drawCallbacks = [];
-    const timestampWrites = getTimestampWrites(encoder, model.label);
+    model._lateDrawCallbacks = [];
+    // A pass can write timestamps for one timer only.
+    const timestampWrites =
+      getTimestampWrites(encoder, model.label) ??
+      getFrameTimestampWrites(encoder, model.label);
     model.handle = encoder.beginRenderPass(
       timestampWrites
         ? { ...model.description, timestampWrites }
         : model.description
     );
+    resetBoundState();
     if (model.label) {
       model.handle.pushDebugGroup(model.label);
     }
   };
 
-  publicAPI.end = () => {
-    // loop over registered pipelines and their callbacks
-    for (let i = 0; i < model._drawCallbacks.length; i++) {
-      const pStruct = model._drawCallbacks[i];
-      const pl = pStruct.pipeline;
-
-      publicAPI.setPipeline(pl);
-
-      for (let cb = 0; cb < pStruct.callbacks.length; cb++) {
-        pStruct.callbacks[cb](publicAPI);
+  // The draw callbacks only bind and draw, so while they run the bind groups
+  // they share (such as the renderer's) do not change and are looked up once.
+  function replay(group) {
+    for (let g = 0; g < group.length; g++) {
+      const { pipeline, callbacks } = group[g];
+      publicAPI.setPipeline(pipeline);
+      for (let c = 0; c < callbacks.length; c++) {
+        callbacks[c](publicAPI);
       }
     }
+  }
+
+  publicAPI.end = () => {
+    model.replayBindGroups = new Map();
+    replay(model._drawCallbacks);
+    replay(model._lateDrawCallbacks);
+    model.replayBindGroups = null;
     if (model.label) {
       model.handle.popDebugGroup();
     }
     model.handle.end();
     model.boundPipeline = null;
+    // setHandle() can give the next pass, without begin()
+    resetBoundState();
   };
 
   publicAPI.setPipeline = (pl) => {
@@ -123,20 +219,15 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
       );
       return;
     }
-    model.handle.setBindGroup(midx, bg.getBindGroup(device));
-    // verify bind group layout matches
-    const bgl1 = device.getBindGroupLayoutDescription(
-      bg.getBindGroupLayout(device)
-    );
-    const bgl2 = device.getBindGroupLayoutDescription(
-      model.boundPipeline.getBindGroupLayout(midx)
-    );
-    if (bgl1 !== bgl2) {
-      console.log(
-        `renderEncoder ${model.pipelineHash} mismatched bind group layouts bind group has\n${bgl1}\n versus pipeline\n${bgl2}\n`
-      );
-      console.trace();
+    // A layout mismatch is a WebGPU validation error at draw time, which the
+    // device reports, so the draw path does not compare layouts itself.
+    const replayed = model.replayBindGroups;
+    let handle = replayed?.get(bg);
+    if (!handle) {
+      handle = bg.getBindGroup(device);
+      replayed?.set(bg, handle);
     }
+    publicAPI.setBindGroup(midx, handle);
   };
 
   publicAPI.attachTextureViews = () => {
@@ -166,22 +257,25 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   };
 
   // register pipeline callbacks from a mapper
-  publicAPI.registerDrawCallback = (pipeline, cb) => {
-    // if there is a matching pipeline just add the cb
-    for (let i = 0; i < model._drawCallbacks.length; i++) {
-      if (model._drawCallbacks[i].pipeline === pipeline) {
-        model._drawCallbacks[i].callbacks.push(cb);
+  publicAPI.registerDrawCallback = (pipeline, cb, afterOpaque = false) => {
+    // A pipeline still compiling in the background has no handle yet; its
+    // draw is left out of this frame.
+    if (!pipeline.getHandle()) {
+      return;
+    }
+    // Emissive draws test opaque depth without writing depth themselves.
+    const group = afterOpaque ? model._lateDrawCallbacks : model._drawCallbacks;
+    // Source-over blending must preserve callback order across pipelines.
+    const start = model.preserveDrawOrder ? Math.max(0, group.length - 1) : 0;
+    for (let i = start; i < group.length; i++) {
+      if (group[i].pipeline === pipeline) {
+        group[i].callbacks.push(cb);
         return;
       }
     }
 
-    model._drawCallbacks.push({ pipeline, callbacks: [cb] });
+    group.push({ pipeline, callbacks: [cb] });
   };
-
-  // simple forwarders
-  for (let i = 0; i < forwarded.length; i++) {
-    publicAPI[forwarded[i]] = (...args) => model.handle[forwarded[i]](...args);
-  }
 }
 
 // ----------------------------------------------------------------------------
@@ -194,6 +288,7 @@ const DEFAULT_VALUES = {
   pipelineHash: null,
   pipelineSettings: null,
   replaceShaderCodeFunction: null,
+  preserveDrawOrder: false,
   depthTextureView: null,
   label: null,
 };
@@ -258,6 +353,10 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   model.colorTextureViews = [];
   model.resolveTextureViews = [];
+  model.boundBindGroups = [];
+  model.boundVertexBuffers = [];
+  // bind group -> handle while end() replays the draw callbacks
+  model.replayBindGroups = null;
 
   macro.get(publicAPI, model, ['boundPipeline', 'colorTextureViews']);
 

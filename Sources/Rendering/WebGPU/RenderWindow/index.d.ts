@@ -11,6 +11,7 @@ import vtkRenderPass from '../../SceneGraph/RenderPass';
 import vtkRenderer from '../../Core/Renderer';
 import vtkViewStream from '../../../IO/Core/ImageStream/ViewStream';
 import vtkWebGPUDevice from '../Device';
+import { vtkWebGPUFrameTimer } from '../FrameTimer';
 import { vtkWebGPUConfiguration } from '../Configuration';
 import { vtkWebGPURenderTimerLog } from '../RenderTimerLog';
 import vtkWebGPUViewNodeFactory from '../ViewNodeFactory';
@@ -38,6 +39,7 @@ export interface IWebGPURenderWindowInitialValues extends IRenderWindowViewNodeI
   presentationFormat?: Nullable<GPUTextureFormat>;
   webGPUConfiguration?: Nullable<vtkWebGPUConfiguration>;
   multiSample?: 1 | 4;
+  pipelineCompileMode?: WebGPUPipelineCompileMode;
 }
 
 export interface IWebGPUCaptureOptions {
@@ -45,6 +47,11 @@ export interface IWebGPUCaptureOptions {
   size?: Nullable<Vector2>;
   scale?: number;
 }
+
+/**
+ * How a render window compiles render pipelines it has not used before.
+ */
+export type WebGPUPipelineCompileMode = 'sync' | 'async';
 
 /**
  * The payload of the deviceLost event.
@@ -69,21 +76,16 @@ export interface IWebGPUWindowResizeEvent {
 }
 
 /**
- * The pixels read back from the color texture of the forward pass.
+ * The image that the canvas presents.
  */
 export interface IWebGPUPixels {
   width: number;
   height: number;
 
   /**
-   * The width, in texels, of the readback buffer. Rounded up so that a row is
-   * a multiple of 256 bytes, as WebGPU requires.
-   */
-  colorBufferWidth: number;
-  colorBufferSizeInBytes: number;
-
-  /**
-   * The RGBA values of the image, tightly packed at `width` texels per row.
+   * The RGBA values of the image with straight (not premultiplied) alpha, as
+   * `ImageData` holds them, tightly packed at `width` pixels per row and with
+   * the top row first.
    */
   colorValues: Uint8ClampedArray;
 }
@@ -100,9 +102,19 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   recreateSwapChain(): void;
 
   /**
-   * Get the texture the canvas context is presenting this frame.
+   * Get the texture the canvas context is presenting this frame. Every
+   * render of the same task gets the same texture.
    */
   getCurrentTexture(): GPUTexture;
+
+  /**
+   * Get the load operation of a render pass that writes the canvas texture:
+   * `'clear'` for the first such pass of a frame, `'load'` for later ones.
+   * The pass clears to transparent black, `[0, 0, 0, 0]`, so each frame
+   * starts from a cleared canvas, outside every renderer viewport too, even
+   * when an earlier render in the same task drew to the same texture.
+   */
+  beginPresentationWrite(): 'clear' | 'load';
 
   /**
    * Builds myself: adopt the renderers of the renderable as children and, on
@@ -179,7 +191,9 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   setUseBackgroundImage(value: boolean): void;
 
   /**
-   * Capture a screenshot of the contents of this render window. The options
+   * Capture a screenshot of the contents of this render window: the image
+   * the canvas presents at the next frame (see `getPixelsAsync`), with the
+   * canvases of props that have their own container drawn over it. The options
    * object can include a `size` array (`[w, h]`) or a `scale` floating point
    * value, as well as a `resetCamera` boolean. Returns a promise that
    * resolves to the captured screenshot, or null when the render window was
@@ -218,8 +232,24 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   getPropFromID(id: number): Nullable<vtkViewNode>;
 
   /**
-   * Read the color texture of the forward pass back into a tightly packed
-   * RGBA array.
+   * Read back the image that the canvas presents: every renderer, viewport
+   * and layer composited, at the canvas size, whatever the image reduction
+   * factor of the forward pass. The counterpart of
+   * `vtkRenderWindow::GetPixelData` in VTK.
+   *
+   * A call in the task that rendered the last frame reads that frame:
+   *
+   * ```js
+   * renderWindow.render();
+   * const pixels = await view.getPixelsAsync();
+   * ```
+   *
+   * A canvas can be read only in the task that rendered it, so a call in a
+   * later task renders the view once more and reads that frame, which also
+   * shows what changed in the scene since the last one.
+   *
+   * The image is transparent black, and nothing is rendered, before the first
+   * frame and when no renderer drew in the last one.
    */
   getPixelsAsync(): Promise<IWebGPUPixels>;
 
@@ -275,6 +305,29 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * frame. Logging is disabled by default.
    */
   getRenderTimer(): vtkWebGPURenderTimerLog;
+
+  /**
+   * Get the timer that reports the GPU time of each render pass of this
+   * render window. It always exists, is disabled by default, and reports
+   * through `isSupported()` whether the device can time passes.
+   */
+  getFrameTimer(): vtkWebGPUFrameTimer;
+
+  /**
+   * Reduced image pixels per canvas pixel, per axis, of the passes in
+   * progress; `[1, 1]` outside a forward pass with an image reduction
+   * factor above 1. Renderers read it through
+   * `vtkWebGPURenderer.getRenderScale()`.
+   */
+  getActiveRenderScale(): Vector2;
+
+  /**
+   * Set by the forward pass around its traversal. It does not modify the
+   * render window. Reduce the image with
+   * `vtkWebGPUForwardPass.setImageReductionFactor`.
+   * @param {Vector2} scale
+   */
+  setActiveRenderScale(scale: Vector2): void;
 
   /**
    * Get the configuration that supplies the adapter and device.
@@ -412,6 +465,57 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * @param callback
    */
   onInitialized(callback: () => any, priority?: number): vtkSubscription;
+
+  /**
+   * Get how new render pipelines are compiled: 'sync' (the default) or
+   * 'async'.
+   */
+  getPipelineCompileMode(): WebGPUPipelineCompileMode;
+
+  /**
+   * Choose how the mappers of this view compile render pipelines they have
+   * not used before.
+   *
+   * 'sync' (the default) creates a pipeline with createRenderPipeline when
+   * it is first needed, and the frame that needs it draws it, waiting for
+   * the compilation on the GPU timeline.
+   *
+   * 'async' creates it with createRenderPipelineAsync. Until the pipeline is
+   * ready, the frames leave out the draws that need it and render everything
+   * else. When the last pending pipeline is ready, the view calls its
+   * pipelinesReady callbacks, so that the application renders again:
+   *
+   * ```js
+   * view.setPipelineCompileMode('async');
+   * view.onPipelinesReady(() => renderWindow.render());
+   * ```
+   *
+   * This covers every mapper built on vtkWebGPUSimpleMapper that draws for
+   * a renderer, which includes the polydata (cell array), point Gaussian,
+   * point sprite and image mappers. Passes that draw full screen quads, and
+   * selection renders, always compile synchronously. Pipelines are cached
+   * by the device, so render windows sharing a configuration share them.
+   * A pipeline that is compiling keeps compiling after a switch back to
+   * 'sync'.
+   * @param {WebGPUPipelineCompileMode} mode
+   * @returns true if the value changed
+   */
+  setPipelineCompileMode(mode: WebGPUPipelineCompileMode): boolean;
+
+  /**
+   * Register a callback called when the pipelines compiling in the
+   * background for this view's device have all finished, successfully or
+   * not. A render after it draws everything whose pipeline compiled. A
+   * failed compilation is reported with vtkErrorMacro and is not retried.
+   * @param callback
+   * @param priority
+   */
+  onPipelinesReady(callback: () => any, priority?: number): vtkSubscription;
+
+  /**
+   * Call the pipelinesReady callbacks.
+   */
+  invokePipelinesReady(): void;
 
   /**
    * Call any registered callbacks with the reason the device was lost.
