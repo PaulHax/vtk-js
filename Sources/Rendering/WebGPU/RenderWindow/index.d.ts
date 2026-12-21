@@ -193,7 +193,8 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   /**
    * Traverse the render passes, submitting the command encoder of the frame
    * when they are done. Queues the traversal until the device is available
-   * when the render window is not initialized yet.
+   * when the render window is not initialized yet. Requests made while
+   * initializing share one pending traversal, canceled by resource release.
    */
   traverseAllPasses(): void;
 
