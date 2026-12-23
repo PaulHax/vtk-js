@@ -24,6 +24,8 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
   let onAnimationSub = null;
   let onEndAnimationSub = null;
   let onWindowResizeSub = null;
+  let onParentModifiedSub = null;
+  let parentViewport = null;
   let selfSubscription = null;
 
   function onCameraModified() {
@@ -71,17 +73,27 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
     }
   };
 
+  // Leaves rendering to whoever resized the view or its parent renderer.
+  function fitViewport() {
+    selfRenderer.setViewport(...publicAPI.computeViewport());
+  }
+
+  // Lights and background also modify the parent, even in the middle of a
+  // render, so only react to a new viewport.
+  function onParentModified(parent) {
+    const viewport = parent.getViewport();
+    if (viewport.some((value, i) => value !== parentViewport[i])) {
+      parentViewport = viewport;
+      fitViewport();
+    }
+  }
+
   publicAPI.updateViewport = () => {
     if (model.enabled) {
-      selfRenderer.setViewport(...publicAPI.computeViewport());
+      fitViewport();
       model._interactor.render();
     }
   };
-
-  // Whoever resizes the view renders it afterwards, so only fit the viewport.
-  function onWindowResize() {
-    selfRenderer.setViewport(...publicAPI.computeViewport());
-  }
 
   publicAPI.updateMarkerOrientation = () => {
     const ren = model.parentRenderer || model._interactor.getCurrentRenderer();
@@ -174,7 +186,9 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
 
       onWindowResizeSub = model._interactor
         .getView()
-        .onWindowResizeEvent(onWindowResize);
+        .onWindowResizeEvent(fitViewport);
+      parentViewport = ren.getViewport();
+      onParentModifiedSub = ren.onModified(onParentModified);
 
       publicAPI.updateViewport();
       publicAPI.updateMarkerOrientation();
@@ -188,6 +202,8 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
 
       onWindowResizeSub.unsubscribe();
       onWindowResizeSub = null;
+      onParentModifiedSub.unsubscribe();
+      onParentModifiedSub = null;
       onCameraChangedSub.unsubscribe();
       onCameraChangedSub = null;
       onCameraModifiedSub.unsubscribe();
@@ -269,6 +285,10 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
     if (onWindowResizeSub) {
       onWindowResizeSub.unsubscribe();
       onWindowResizeSub = null;
+    }
+    if (onParentModifiedSub) {
+      onParentModifiedSub.unsubscribe();
+      onParentModifiedSub = null;
     }
   };
 
