@@ -1,4 +1,5 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
+import macro from 'vtk.js/Sources/macros';
 import vtkCellArray from 'vtk.js/Sources/Common/Core/CellArray';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPoints from 'vtk.js/Sources/Common/Core/Points';
@@ -45,8 +46,12 @@ it('vtkClipPolyData clips a triangle mesh and produces clipped output', () => {
 
   clipper.setInputData(createSquareAsTriangles());
 
+  const warn = vi.fn();
+  macro.setLoggerFunction('warn', warn);
   const kept = clipper.getOutputData();
   const clipped = clipper.getOutputData(1);
+  macro.setLoggerFunction('warn', console.warn);
+  expect(warn).not.toHaveBeenCalled();
 
   expect(
     kept.getNumberOfPolys(),

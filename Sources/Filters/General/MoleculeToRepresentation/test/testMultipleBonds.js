@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -45,6 +45,10 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)('Test MultipleBonds', () => {
   const stickActor = gc.registerResource(vtkActor.newInstance());
 
   filter.setInputData(molecule);
+  const warn = vi.spyOn(console, 'warn');
+  filter.update();
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
 
   // render sphere
   sphereMapper.setInputConnection(filter.getOutputPort(0));

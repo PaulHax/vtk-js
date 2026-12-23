@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import vtkCubeSource from 'vtk.js/Sources/Filters/Sources/CubeSource';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkTextureMapToPlane from 'vtk.js/Sources/Filters/Texture/TextureMapToPlane';
@@ -21,7 +21,10 @@ it('Test vtkTextureMapToPlane TCoords generation', () => {
   planeTextureFilter.setPoint1(0.5, 0, 0);
   planeTextureFilter.setPoint2(0, 0.5, 0);
   planeTextureFilter.setAutomaticPlaneGeneration(0);
+  const warn = vi.spyOn(console, 'warn');
   planeTextureFilter.update();
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
 
   const generatedTCoords = planeTextureFilter
     .getOutputData()
