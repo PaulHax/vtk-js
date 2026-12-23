@@ -74,7 +74,7 @@ function createLabelmapScene(gc, ArrayType) {
   view.setContainer(testUtils.createRenderContainer(gc, viewSize));
   renderWindow.addView(view);
   view.setSize(viewSize, viewSize);
-  return { renderWindow, view, imageData };
+  return { renderWindow, view, imageData, property };
 }
 
 async function renderPixels({ renderWindow, view }) {
@@ -140,6 +140,26 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 
       scene.imageData.getPointData().setScalars(createLabels(Int16Array));
       scene.imageData.modified();
+      expect(countDifferingPixels(await renderPixels(scene), expected)).toBe(0);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU ImageMapper outlines labels the same after the outline was off',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = createLabelmapScene(gc, Uint8Array);
+      const expected = await renderPixels(scene);
+
+      scene.property.setUseLabelOutline(false);
+      const filled = await renderPixels(scene);
+      expect(countDifferingPixels(filled, expected)).toBeGreaterThan(0);
+
+      scene.property.setUseLabelOutline(true);
       expect(countDifferingPixels(await renderPixels(scene), expected)).toBe(0);
     } finally {
       gc.releaseResources();
