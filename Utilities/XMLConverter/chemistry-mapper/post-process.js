@@ -1,4 +1,4 @@
-var preProcessing = require('../chemistry/post-process.cjs');
+var preProcessing = require('../chemistry/post-process.js');
 
 const valueToExtract = ['atomicNumber'];
 

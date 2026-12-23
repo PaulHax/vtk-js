@@ -503,7 +503,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     'context',
     '_openGLRenderWindow',
 
-    'numberOfSteps',
+    'nuberOfSteps',
     'stepSize',
     'normalizeVectors',
     'maskThreshold',

@@ -157,7 +157,7 @@ function vtkImagePointDataIterator(publicAPI, model) {
         if (yOffset >= 0 && zOffset >= 0) {
           // If starting within stencil extent, check stencil immediately
           model.inStencil = true;
-          publicAPI.setSpanState(model.extent[0]);
+          model.setSpanState(model.extent[0]);
         }
       } else {
         model.spanCountPointer = null;

@@ -129,7 +129,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     'applySettings',
     'currentTimeStep',
     'data',
-    'originalMetadata',
+    'originalMetada',
     'scene',
     'timeRange',
     'timeSteps',
