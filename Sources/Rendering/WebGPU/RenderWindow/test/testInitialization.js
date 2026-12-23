@@ -9,6 +9,7 @@ import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
 import vtkWebGPURenderWindow from 'vtk.js/Sources/Rendering/WebGPU/RenderWindow';
+import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
 
 function createConeScene(gc, viewValues = {}) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
@@ -31,7 +32,7 @@ function createConeScene(gc, viewValues = {}) {
   renderWindow.addView(view);
   view.setSize(64, 64);
 
-  return { renderWindow, renderer, view };
+  return { renderWindow, renderer, view, actor };
 }
 
 function countInitializedEvents(view) {
@@ -211,6 +212,30 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(initializedCount()).toBe(0);
       expect(view.getInitialized()).toBe(false);
       expect(view.getDevice()).toBeNull();
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU hardware selection captures an initialized view during the call',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, renderer, view, actor } = createConeScene(gc);
+
+    try {
+      await renderAndCapture(renderWindow, view);
+      const selector = gc.registerResource(view.createSelector());
+      selector.setFieldAssociation(FieldAssociations.FIELD_ASSOCIATION_CELLS);
+
+      const visible = selector.selectAsync(renderer, 32, 32, 32, 32);
+      actor.setVisibility(false);
+      const hidden = selector.selectAsync(renderer, 32, 32, 32, 32);
+      actor.setVisibility(true);
+
+      expect((await visible)[0].getProperties().prop).toBe(actor);
+      expect(await hidden).toEqual([]);
     } finally {
       gc.releaseResources();
     }
