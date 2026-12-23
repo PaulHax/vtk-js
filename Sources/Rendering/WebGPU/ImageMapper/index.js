@@ -710,6 +710,8 @@ function vtkWebGPUImageMapper(publicAPI, model) {
         model.textureViews.length,
         TextureSlot.OPACITY_LUT + 1
       );
+      model.labelOutlineThicknessString = undefined;
+      model.labelOutlineOpacityString = undefined;
     }
     publicAPI.updateUBO();
 
