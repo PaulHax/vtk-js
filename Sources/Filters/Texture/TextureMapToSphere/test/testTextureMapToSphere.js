@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import vtkCubeSource from 'vtk.js/Sources/Filters/Sources/CubeSource';
 import vtkSphereSource from 'vtk.js/Sources/Filters/Sources/SphereSource';
 import vtkTextureMapToSphere from 'vtk.js/Sources/Filters/Texture/TextureMapToSphere';
@@ -18,7 +18,10 @@ it('Test vtkTextureMapToSphere TCoords generation', () => {
   cube.getPointData().setTCoords(null);
   const sphereTextureFilter = vtkTextureMapToSphere.newInstance();
   sphereTextureFilter.setInputData(cube);
+  const warn = vi.spyOn(console, 'warn');
   sphereTextureFilter.update();
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
 
   const generatedTCoords = sphereTextureFilter
     .getOutputData()
