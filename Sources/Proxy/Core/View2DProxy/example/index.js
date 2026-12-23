@@ -67,9 +67,7 @@ const view2DProxy = proxyManager.createProxy('Views', 'View2D', {
   fitProps: true,
 });
 view2DProxy.setContainer(mainContainer);
-view2DProxy
-  .getApiSpecificRenderWindow()
-  .setSize(mainContainer.clientWidth, mainContainer.clientHeight);
+view2DProxy.resize();
 
 fitCameraButton.addEventListener('click', () => {
   view2DProxy.setFitProps(!view2DProxy.getFitProps());

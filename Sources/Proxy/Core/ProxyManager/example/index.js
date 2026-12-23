@@ -68,9 +68,7 @@ view2DContainer.className = 'viewContainer';
 
 const view3DProxy = proxyManager.createProxy('Views', 'View3D');
 view3DProxy.setContainer(view3DContainer);
-view3DProxy
-  .getApiSpecificRenderWindow()
-  .setSize([view3DContainer.clientWidth, view3DContainer.clientHeight]);
+view3DProxy.resize();
 
 // ----------------------------------------------------------------------------
 // Create view proxy for 2D
@@ -78,9 +76,7 @@ view3DProxy
 
 const view2DProxy = proxyManager.createProxy('Views', 'View2D', { axis: 2 });
 view2DProxy.setContainer(view2DContainer);
-view2DProxy
-  .getApiSpecificRenderWindow()
-  .setSize([view2DContainer.clientWidth, view2DContainer.clientHeight]);
+view2DProxy.resize();
 
 // ----------------------------------------------------------------------------
 // Create source proxy
