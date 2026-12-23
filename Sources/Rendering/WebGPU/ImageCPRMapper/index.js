@@ -109,6 +109,10 @@ fn sampleOpacityRow(value: f32, row: f32) -> f32
   return textureSampleLevel(pwfTexture, cprSampler, vec2<f32>(value, row), 0.0).r;
 }
 
+// Combines the samples that are inside the image, starting from the first
+// one: a constant start value would clip raw (float) values, and samples
+// outside the image would repeat the edge texel. With no sample inside, it
+// returns the value at the center of the slab.
 fn getProjectedValue(volumePosTC: vec3<f32>, projectionDirection: vec3<f32>) -> vec4<f32>
 {
   let scaledDirection =
@@ -117,10 +121,7 @@ fn getProjectedValue(volumePosTC: vec3<f32>, projectionDirection: vec3<f32>) -> 
   let projectionStart = volumePosTC + mapperUBO.ProjectionParams.y * scaledDirection;
 
   var tvalue = vec4<f32>(0.0);
-  if (mapperUBO.ProjectionMode == ${ProjectionMode.MIN}u)
-  {
-    tvalue = vec4<f32>(1.0);
-  }
+  var insideSampleCount: u32 = 0u;
 
   for (var projectionSampleIdx: u32 = 0u;
     projectionSampleIdx < mapperUBO.ProjectionSamples;
@@ -128,10 +129,19 @@ fn getProjectedValue(volumePosTC: vec3<f32>, projectionDirection: vec3<f32>) -> 
   {
     let projectionSamplePosition =
       projectionStart + f32(projectionSampleIdx) * projectionStep;
+    if (any(projectionSamplePosition < vec3<f32>(0.0)) ||
+      any(projectionSamplePosition > vec3<f32>(1.0)))
+    {
+      continue;
+    }
     let sampledTextureValue =
       textureSampleLevel(volumeTexture, cprSampler, projectionSamplePosition, 0.0);
 
-    if (mapperUBO.ProjectionMode == ${ProjectionMode.MAX}u)
+    if (insideSampleCount == 0u)
+    {
+      tvalue = sampledTextureValue;
+    }
+    else if (mapperUBO.ProjectionMode == ${ProjectionMode.MAX}u)
     {
       tvalue = max(tvalue, sampledTextureValue);
     }
@@ -143,11 +153,16 @@ fn getProjectedValue(volumePosTC: vec3<f32>, projectionDirection: vec3<f32>) -> 
     {
       tvalue = tvalue + sampledTextureValue;
     }
+    insideSampleCount = insideSampleCount + 1u;
   }
 
+  if (insideSampleCount == 0u)
+  {
+    return textureSampleLevel(volumeTexture, cprSampler, volumePosTC, 0.0);
+  }
   if (mapperUBO.ProjectionMode == ${ProjectionMode.AVERAGE}u)
   {
-    tvalue = tvalue / max(f32(mapperUBO.ProjectionSamples), 1.0);
+    tvalue = tvalue / f32(insideSampleCount);
   }
   return tvalue;
 }
@@ -481,6 +496,7 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
         updatedExtents,
         existingTexture,
         preferSizeOverAccuracy,
+        owner: model.volumeTextureOwner,
       });
     if (updatedExtents.length) {
       property.setUpdatedExtents([]);
@@ -985,6 +1001,17 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('UseCenterPoint', 'u32');
 
   vtkWebGPUImageCPRMapper(publicAPI, model);
+
+  // The texture manager counts the users of the volume texture by this key.
+  model.volumeTextureOwner = {};
+  const superReleaseGraphicsResources = publicAPI.releaseGraphicsResources;
+  publicAPI.releaseGraphicsResources = () => {
+    model.device?.getTextureManager().releaseTexture(model.volumeTextureOwner);
+    superReleaseGraphicsResources();
+  };
+  publicAPI.delete = macro.chain(() => {
+    model.device?.getTextureManager().releaseTexture(model.volumeTextureOwner);
+  }, publicAPI.delete);
 }
 
 export const newInstance = macro.newInstance(extend, 'vtkWebGPUImageCPRMapper');

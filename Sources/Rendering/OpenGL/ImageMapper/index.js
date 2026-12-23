@@ -55,8 +55,16 @@ function vtkOpenGLImageMapper(publicAPI, model) {
   model.classHierarchy.push('vtkOpenGLImageMapper');
 
   function unregisterGraphicsResources(renderWindow) {
-    // The openGLTexture is not shared
-    model.openGLTexture.releaseGraphicsResources(renderWindow);
+    // The openGLTexture and the tris helper are not shared
+    model.tris.releaseGraphicsResources(renderWindow);
+    // The texture is created on the first draw, so a mapper that never drew has none
+    model.openGLTexture?.releaseGraphicsResources(renderWindow);
+    // Neither are the default lookup textures used without transfer functions
+    [model._defaultColorTexture, model._defaultPwfTexture].forEach((entry) =>
+      entry?.oglObject.releaseGraphicsResources(renderWindow)
+    );
+    model._defaultColorTexture = null;
+    model._defaultPwfTexture = null;
     // All these other resources are shared
     [
       model._colorTransferFunc,
@@ -192,7 +200,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
       // pwf shift and scale
       'uniform float pwfshift0;',
       'uniform float pwfscale0;',
-      'uniform sampler2D texture1;',
+      'uniform highp sampler2D texture1;',
       'uniform sampler2D colorTexture1;',
       'uniform sampler2D pwfTexture1;',
       'uniform float opacity;',
@@ -203,6 +211,11 @@ function vtkOpenGLImageMapper(publicAPI, model) {
         'uniform sampler2D labelOutlineTexture1;',
         // outline opacity
         'uniform sampler2D labelOutlineOpacityTexture1;',
+        // width of the outline thickness and opacity textures
+        'uniform float labelOutlineTextureWidth;',
+        // scale and shift from a texture sample back to the label it stores
+        'uniform float labelScale;',
+        'uniform float labelShift;',
       ]);
     }
     if (iComps) {
@@ -380,8 +393,8 @@ function vtkOpenGLImageMapper(publicAPI, model) {
                   vec3 tColor = texture2D(colorTexture1, vec2(centerValue * cscale0 + cshift0, 0.5)).rgb;
                   float scalarOpacity = texture2D(pwfTexture1, vec2(centerValue * pwfscale0 + pwfshift0, 0.5)).r;
                   float opacityToUse = scalarOpacity * opacity;
-                  int segmentIndex = int(centerValue * 255.0);
-                  float textureCoordinate = float(segmentIndex - 1) / 1024.0;
+                  int segmentIndex = int(round(centerValue * labelScale + labelShift));
+                  float textureCoordinate = float(segmentIndex - 1) / labelOutlineTextureWidth;
                   float textureValue = texture2D(labelOutlineTexture1, vec2(textureCoordinate, 0.5)).r;
                   float outlineOpacity = texture2D(labelOutlineOpacityTexture1, vec2(textureCoordinate, 0.5)).r;
                   int actualThickness = int(textureValue * 255.0);
@@ -749,6 +762,16 @@ function vtkOpenGLImageMapper(publicAPI, model) {
       cellBO
         .getProgram()
         .setUniformi('labelOutlineOpacityTexture1', texOutlineOpacityUnit);
+
+      cellBO
+        .getProgram()
+        .setUniformf(
+          'labelOutlineTextureWidth',
+          model.labelOutlineThicknessTexture.getWidth()
+        );
+      // Labels are read back at their value, whatever the texture's storage
+      cellBO.getProgram().setUniformf('labelScale', oglShiftScale.scale);
+      cellBO.getProgram().setUniformf('labelShift', oglShiftScale.shift);
     }
 
     if (model.renderable.getNumberOfClippingPlanes()) {
@@ -980,21 +1003,27 @@ function vtkOpenGLImageMapper(publicAPI, model) {
       numIComps
     );
     const firstColorTransferFunc = actorProperty.getRGBTransferFunction();
-    const cTex = model._openGLRenderWindow.getGraphicsResourceForObject(
-      firstColorTransferFunc
-    );
+    let cWidth = model.renderable.getColorTextureWidth();
+    if (cWidth <= 0) {
+      cWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
+    }
+    // Without a transfer function there is no core object to share the
+    // texture under, so the mapper keeps its own default grayscale ramp.
+    const cHash = firstColorTransferFunc
+      ? cfunToString
+      : `default-${cWidth}-${iType}`;
+    const cTex = firstColorTransferFunc
+      ? model._openGLRenderWindow.getGraphicsResourceForObject(
+          firstColorTransferFunc
+        )
+      : model._defaultColorTexture;
 
-    const reBuildC =
-      !cTex?.oglObject?.getHandle() || cTex?.hash !== cfunToString;
+    const reBuildC = !cTex?.oglObject?.getHandle() || cTex?.hash !== cHash;
     if (reBuildC) {
       model.colorTexture = vtkOpenGLTexture.newInstance({
         resizable: true,
       });
       model.colorTexture.setOpenGLRenderWindow(model._openGLRenderWindow);
-      let cWidth = model.renderable.getColorTextureWidth();
-      if (cWidth <= 0) {
-        cWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
-      }
       const cSize = cWidth * textureHeight * 3;
       const cTable = new Uint8ClampedArray(cSize);
       // set interpolation on the texture based on property setting
@@ -1064,6 +1093,14 @@ function vtkOpenGLImageMapper(publicAPI, model) {
           );
         }
         model._colorTransferFunc = firstColorTransferFunc;
+      } else {
+        model._defaultColorTexture?.oglObject.releaseGraphicsResources(
+          model._openGLRenderWindow
+        );
+        model._defaultColorTexture = {
+          oglObject: model.colorTexture,
+          hash: cHash,
+        };
       }
     } else {
       model.colorTexture = cTex.oglObject;
@@ -1082,16 +1119,22 @@ function vtkOpenGLImageMapper(publicAPI, model) {
       numIComps
     );
     const firstPwFunc = actorProperty.getPiecewiseFunction();
-    const pwfTex =
-      model._openGLRenderWindow.getGraphicsResourceForObject(firstPwFunc);
+    let pwfWidth = model.renderable.getOpacityTextureWidth();
+    if (pwfWidth <= 0) {
+      pwfWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
+    }
+    // Same as the color texture: without a piecewise function the mapper
+    // keeps its own fully opaque default.
+    const pwfHash = firstPwFunc
+      ? pwfunToString
+      : `default-${pwfWidth}-${iType}`;
+    const pwfTex = firstPwFunc
+      ? model._openGLRenderWindow.getGraphicsResourceForObject(firstPwFunc)
+      : model._defaultPwfTexture;
     // rebuild opacity tfun?
     const reBuildPwf =
-      !pwfTex?.oglObject?.getHandle() || pwfTex?.hash !== pwfunToString;
+      !pwfTex?.oglObject?.getHandle() || pwfTex?.hash !== pwfHash;
     if (reBuildPwf) {
-      let pwfWidth = model.renderable.getOpacityTextureWidth();
-      if (pwfWidth <= 0) {
-        pwfWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
-      }
       const pwfSize = pwfWidth * textureHeight;
       const pwfTable = new Uint8ClampedArray(pwfSize);
       model.pwfTexture = vtkOpenGLTexture.newInstance({
@@ -1169,6 +1212,14 @@ function vtkOpenGLImageMapper(publicAPI, model) {
           );
         }
         model._pwFunc = firstPwFunc;
+      } else {
+        model._defaultPwfTexture?.oglObject.releaseGraphicsResources(
+          model._openGLRenderWindow
+        );
+        model._defaultPwfTexture = {
+          oglObject: model.pwfTexture,
+          hash: pwfHash,
+        };
       }
     } else {
       model.pwfTexture = pwfTex.oglObject;
@@ -1417,10 +1468,21 @@ function vtkOpenGLImageMapper(publicAPI, model) {
         // (non indexed) vertex layout where elementCount matches the vertices.
         forceFlatten: true,
       });
-      model.VBOBuildTime.modified();
       model.VBOBuildString = toString;
     }
+
+    // Also mark property or actor only rebuilds, which do not change the VBO
+    // string, so the next render does not rebuild again.
+    model.VBOBuildTime.modified();
   };
+
+  // The width of the label outline thickness and opacity textures
+  function getLabelOutlineTextureWidth() {
+    const width = model.renderable.getLabelOutlineTextureWidth();
+    return width > 0
+      ? width
+      : model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
+  }
 
   publicAPI.updateLabelOutlineOpacityTexture = (image) => {
     let labelOutlineOpacity = image.getProperty().getLabelOutlineOpacity();
@@ -1441,14 +1503,12 @@ function vtkOpenGLImageMapper(publicAPI, model) {
         labelOutlineOpacity
       );
 
-    const toString = `${labelOutlineOpacity.join('-')}`;
+    // the width too, so that a new width rebuilds the texture
+    const toString = `${labelOutlineOpacity.join('-')}:${model.renderable.getLabelOutlineTextureWidth()}`;
     const reBuildL = !lTex?.oglObject?.getHandle() || lTex?.hash !== toString;
 
     if (reBuildL) {
-      let lWidth = model.renderable.getLabelOutlineTextureWidth();
-      if (lWidth <= 0) {
-        lWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
-      }
+      const lWidth = getLabelOutlineTextureWidth();
       const lHeight = 1;
       const lSize = lWidth * lHeight;
       const lTable = new Float32Array(lSize);
@@ -1510,18 +1570,15 @@ function vtkOpenGLImageMapper(publicAPI, model) {
       labelOutlineThicknessArray
     );
 
-    // compute the join of the labelOutlineThicknessArray so that
-    // we can use it to decide whether to rebuild the labelOutlineThicknessTexture
-    // or not
-    const toString = `${labelOutlineThicknessArray.join('-')}`;
+    // compute the join of the labelOutlineThicknessArray, and the width, so
+    // that we can use it to decide whether to rebuild the
+    // labelOutlineThicknessTexture or not
+    const toString = `${labelOutlineThicknessArray.join('-')}:${model.renderable.getLabelOutlineTextureWidth()}`;
 
     const reBuildL = !lTex?.oglObject?.getHandle() || lTex?.hash !== toString;
 
     if (reBuildL) {
-      let lWidth = model.renderable.getLabelOutlineTextureWidth();
-      if (lWidth <= 0) {
-        lWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
-      }
+      const lWidth = getLabelOutlineTextureWidth();
       const lHeight = 1;
       const lSize = lWidth * lHeight;
       const lTable = new Uint8Array(lSize);
@@ -1625,6 +1682,8 @@ const DEFAULT_VALUES = {
   // _colorTransferFunc: null,
   // _pwFunc: null,
   // _labelOutlineThicknessArray: null,
+  // _defaultColorTexture: null,
+  // _defaultPwfTexture: null,
 };
 
 // ----------------------------------------------------------------------------
