@@ -1080,10 +1080,25 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     return model._glInformation;
   };
 
+  // Runs the restores a throw skipped, innermost first, back to the framebuffer
+  // that was active when the traversal started. Each framebuffer saved the
+  // binding it replaced, so the starting binding is never read back from GL.
+  function restoreFramebufferBindings(startingFramebuffer) {
+    const restored = new Set();
+    let framebuffer = publicAPI.getActiveFramebuffer();
+    while (
+      framebuffer &&
+      framebuffer !== startingFramebuffer &&
+      !restored.has(framebuffer)
+    ) {
+      restored.add(framebuffer);
+      framebuffer.restorePreviousBindings();
+      framebuffer = publicAPI.getActiveFramebuffer();
+    }
+    publicAPI.setActiveFramebuffer(startingFramebuffer);
+  }
+
   publicAPI.traverseAllPasses = () => {
-    // null until the first render creates the context
-    const gl = publicAPI.getContext();
-    const framebuffer = gl?.getParameter(gl.FRAMEBUFFER_BINDING) ?? null;
     const activeFramebuffer = publicAPI.getActiveFramebuffer();
     try {
       if (model.renderPasses) {
@@ -1093,12 +1108,11 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       }
     } catch (error) {
       // a throw skips the passes' own restores, which later renders rely on
+      restoreFramebufferBindings(activeFramebuffer);
       const context = publicAPI.getContext();
       if (context) {
-        context.bindFramebuffer(context.FRAMEBUFFER, framebuffer);
         applyDefaultState(context);
       }
-      publicAPI.setActiveFramebuffer(activeFramebuffer);
       throw error;
     }
     publicAPI.copyParentContent();
