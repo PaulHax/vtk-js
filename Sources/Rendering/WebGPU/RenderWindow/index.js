@@ -73,7 +73,12 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       const subscription = publicAPI.onInitialized(() => {
         if (pendingRender === subscription) {
           cancelPendingRender();
-          publicAPI.traverseAllPasses();
+          // A frame that fails must not pass for a failed initialization.
+          try {
+            publicAPI.traverseAllPasses();
+          } catch (error) {
+            vtkErrorMacro(`WebGPU render failed: ${error?.message ?? error}`);
+          }
         }
       });
       pendingRender = subscription;
@@ -255,7 +260,9 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         }
         cancelPendingRender();
         model.initialized = false;
-        vtkErrorMacro(`WebGPU initialization failed: ${error.message}`);
+        vtkErrorMacro(
+          `WebGPU initialization failed: ${error?.message ?? error}`
+        );
         return false;
       })
       .finally(() => {
