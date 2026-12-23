@@ -974,6 +974,40 @@ it('Macro onModified keeps order and delivery after a throw and many subscriptio
   expect(calls).toEqual(['first', ...live, 'last']);
 });
 
+it('Macro onModified drops released callbacks', () => {
+  const COUNT = 50000;
+  const noop = () => {};
+
+  // crowded keeps every subscriber. churned keeps the first one and replaces
+  // the second over and over, starting with one that makes a round fail.
+  const crowded = newInstance();
+  const churned = newInstance();
+  churned.onModified(noop);
+  let last = churned.onModified(() => {
+    throw new Error('callback failure');
+  });
+  expect(() => churned.modified()).toThrow('callback failure');
+  for (let i = 0; i < COUNT; ++i) {
+    crowded.onModified(noop);
+    const next = churned.onModified(noop);
+    last.unsubscribe();
+    last = next;
+  }
+
+  const time = (object) => {
+    const start = performance.now();
+    for (let i = 0; i < 100; ++i) {
+      object.modified();
+    }
+    return performance.now() - start;
+  };
+  // The list is private, but modified() walks it, so its length shows in the
+  // time that takes. The best of several runs rules out a busy machine.
+  const crowdedTime = time(crowded);
+  const churnedTimes = Array.from({ length: 5 }, () => time(churned));
+  expect(Math.min(...churnedTimes)).toBeLessThan(crowdedTime / 50);
+});
+
 it('Macro delete releases modified callbacks', () => {
   const object = newPlainObject();
   const calls = [];
