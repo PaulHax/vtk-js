@@ -896,10 +896,11 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       }
       // Read the producer's current output without checking its pipeline twice.
       // A separate update may have replaced the data since our last request.
-      const readOutput =
-        publicAPI.getInputData === getInputData &&
-        outputPortReaders.get(connection);
-      const input = readOutput ? readOutput() : publicAPI.getInputData(count);
+      const producer = outputPortReaders.get(connection);
+      const input =
+        producer && publicAPI.getInputData === getInputData
+          ? producer.getOutput()
+          : publicAPI.getInputData(count);
       // A producer can switch to older data. getInputData() may already have
       // refreshed model.inputData since the last successful request.
       if (lastInputs) {
@@ -915,6 +916,11 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       if (input?.getMTime?.() > minOutputMTime) {
         return true;
       }
+      // A producer may rewrite its output in place, without modifying it or
+      // by modifying arrays that our output shares.
+      if (producer?.getComputeTime() > minOutputMTime) {
+        return true;
+      }
     }
 
     return false;
@@ -925,7 +931,10 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
     if (!outputPorts[port]) {
       const outputPortAccess = () => getOutputData(port);
       outputPortAccess.filter = publicAPI;
-      outputPortReaders.set(outputPortAccess, () => model.output[port]);
+      outputPortReaders.set(outputPortAccess, {
+        getOutput: () => model.output[port],
+        getComputeTime: () => dataComputeTime,
+      });
       outputPorts[port] = outputPortAccess;
     }
     return outputPorts[port];
@@ -969,7 +978,8 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       publicAPI.shouldUpdate()
     ) {
       publicAPI.requestData(ins, model.output);
-      dataComputeTime = getCurrentGlobalMTime();
+      // A unique time orders this request against later ones downstream.
+      dataComputeTime = ++globalMTime;
       if (ins.length) {
         lastInputs = ins.map((input) =>
           input && typeof input === 'object' ? new WeakRef(input) : input
