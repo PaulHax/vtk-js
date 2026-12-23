@@ -26,6 +26,9 @@ function vtkViewProxy(publicAPI, model) {
 
   // Private --------------------------------------------------------------------
 
+  // True from a size change until the render that redraws the canvas is queued
+  let canvasCleared = false;
+
   function updateAnnotationColor() {
     const [r, g, b] = model.renderer.getBackground();
     model.cornerAnnotation.getAnnotationContainer().style.color =
@@ -202,10 +205,8 @@ function vtkViewProxy(publicAPI, model) {
       const devicePixelRatio = window.devicePixelRatio || 1;
       const width = Math.max(10, Math.floor(devicePixelRatio * dims.width));
       const height = Math.max(10, Math.floor(devicePixelRatio * dims.height));
-      const resized = model._apiSpecificRenderWindow.setSize(width, height);
+      canvasCleared = model._apiSpecificRenderWindow.setSize(width, height);
       publicAPI.invokeResize({ width, height });
-      // Resizing cleared the canvas, so draw before the browser paints it.
-      if (resized) model.renderWindow.render();
       publicAPI.renderLater();
     }
   };
@@ -227,6 +228,11 @@ function vtkViewProxy(publicAPI, model) {
     model.renderer.resetCameraClippingRange();
     if (blocking) {
       model.renderWindow.render();
+    } else if (canvasCleared) {
+      // A timeout would let the browser paint the empty canvas. A microtask runs
+      // before that, and still draws what the caller changes after resize().
+      canvasCleared = false;
+      queueMicrotask(model.renderWindow.render);
     } else {
       setTimeout(model.renderWindow.render, 0);
     }

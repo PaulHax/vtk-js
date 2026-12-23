@@ -23,6 +23,10 @@ export interface vtkViewProxy extends VtkProxy {
   setPresetToOrientationAxes(nameOrDefinitions: string | object): boolean;
 
   setContainer(container: HTMLElement | null): void;
+  /**
+   * Fit the view to its container and render it. A new size is drawn before the
+   * browser paints, unless the view is animating: its next frame draws it then.
+   */
   resize(): void;
   renderLater(): void;
   render(blocking?: boolean): void;
