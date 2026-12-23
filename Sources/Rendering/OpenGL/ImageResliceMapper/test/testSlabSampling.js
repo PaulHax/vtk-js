@@ -204,6 +204,12 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     scene.expectProjection(SlabTypes.SUM, 100, 80);
     scene.expectProjection(SlabTypes.MEAN, 100, 10);
     scene.expectProjection(SlabTypes.SUM, 100, 70, 1);
+    // An unbounded slab is the whole image too.
+    for (const thickness of [Infinity, Number.MAX_VALUE]) {
+      scene.expectProjection(SlabTypes.SUM, thickness, 80);
+      scene.expectProjection(SlabTypes.MEAN, thickness, 10);
+      scene.expectProjection(SlabTypes.SUM, thickness, 70, 1);
+    }
     gc.releaseResources();
   }
 );

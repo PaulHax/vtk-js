@@ -791,9 +791,11 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         }
       }
       if (program.isUniformUsed('slabThickness')) {
+        // The march stops where it leaves the image; an infinite thickness
+        // would turn the shader's step count into NaN.
         program.setUniformf(
           'slabThickness',
-          model.renderable.getSlabThickness()
+          Math.min(model.renderable.getSlabThickness(), 1e30)
         );
       }
       if (program.isUniformUsed('spacing')) {
