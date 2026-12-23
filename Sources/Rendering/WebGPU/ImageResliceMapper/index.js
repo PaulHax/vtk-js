@@ -57,6 +57,7 @@ const tmpColorShift = new Float32Array(4);
 const tmpOpacityScale = new Float32Array(4);
 const tmpOpacityShift = new Float32Array(4);
 const tmpComponentWeight = new Float32Array(4);
+const tmpLabelScale = new Float32Array(4);
 const tmpPlaneNormal = [0, 0, 1];
 const tmpOutlineTexelSize = [0, 0, 0];
 const tmpOutlineVec4 = new Float32Array(4);
@@ -328,7 +329,7 @@ function getSlabLabelOutlineDecLines() {
     '  for (var i: i32 = 0; i < 4096; i = i + 1) {',
     '    if (dist > halfSlab) { break; }',
     '    if (any(tc > vec3<f32>(1.0)) || any(tc < vec3<f32>(0.0))) { break; }',
-    '    let label: i32 = i32(textureSampleLevel(imgTexture, imgTextureSampler, tc, 0.0).r * 255.0 + 0.5);',
+    '    let label: i32 = i32(round(textureSampleLevel(imgTexture, imgTextureSampler, tc, 0.0).r * mapperUBO.LabelScale.x));',
     '    if (label > 0 && label < 32) { mask = mask | (1u << u32(label)); }',
     '    tc = tc + stepTC;',
     '    dist = dist + stepLen;',
@@ -338,7 +339,7 @@ function getSlabLabelOutlineDecLines() {
     '  for (var i: i32 = 0; i < 4096; i = i + 1) {',
     '    if (dist > halfSlab) { break; }',
     '    if (any(tc > vec3<f32>(1.0)) || any(tc < vec3<f32>(0.0))) { break; }',
-    '    let label: i32 = i32(textureSampleLevel(imgTexture, imgTextureSampler, tc, 0.0).r * 255.0 + 0.5);',
+    '    let label: i32 = i32(round(textureSampleLevel(imgTexture, imgTextureSampler, tc, 0.0).r * mapperUBO.LabelScale.x));',
     '    if (label > 0 && label < 32) { mask = mask | (1u << u32(label)); }',
     '    tc = tc - stepTC;',
     '    dist = dist + stepLen;',
@@ -369,7 +370,7 @@ function getSlabLabelOutlineDecLines() {
     '  let totalSteps: i32 = i32(nFront + nBack) + 1;',
     '  for (var i: i32 = 0; i < 8192; i = i + 1) {',
     '    if (i >= totalSteps) { break; }',
-    '    let label: i32 = i32(textureSampleLevel(imgTexture, imgTextureSampler, tc, 0.0).r * 255.0 + 0.5);',
+    '    let label: i32 = i32(round(textureSampleLevel(imgTexture, imgTextureSampler, tc, 0.0).r * mapperUBO.LabelScale.x));',
     '    if (label > 0 && label < 32 && (labelMask & (1u << u32(label))) != 0u) { return label; }',
     '    tc = tc - towardCameraTC;',
     '  }',
@@ -387,7 +388,7 @@ function buildSlabLabelOutlineSampleLines() {
     '      var slabOutline: vec4<f32> = vec4<f32>(0.0);',
     // for MAX slabs a composited value of 0 means no label anywhere along the
     // slab, so the expensive mask marches can be skipped
-    '      if (i32(mapperUBO.SlabType) != 1 || computedColor.r >= 0.5 / 255.0) {',
+    '      if (i32(mapperUBO.SlabType) != 1 || computedColor.r * mapperUBO.LabelScale.x >= 0.5) {',
     '        let slabNormal: vec3<f32> = normalize(input.normalWC);',
     '        let outlineStepTC: vec3<f32> = (mapperUBO.SCTCMatrix * vec4<f32>(slabNormal * mapperUBO.SlabSampleStep, 0.0)).xyz;',
     '        let halfSlab: f32 = mapperUBO.SlabThickness * 0.5;',
@@ -429,7 +430,7 @@ function buildSlabLabelOutlineSampleLines() {
     '                if ((edgeLabels & (1u << u32(s))) != 0u) { edgeLabel = s; break; }',
     '              }',
     '            }',
-    '            let labelValue: f32 = f32(edgeLabel) / 255.0;',
+    '            let labelValue: f32 = f32(edgeLabel) / mapperUBO.LabelScale.x;',
     '            let edgeColor: vec3<f32> = textureSampleLevel(tfunTexture, tfunTextureSampler, vec2<f32>(labelValue * mapperUBO.cScale.r + mapperUBO.cShift.r, 0.5), 0.0).rgb;',
     '            let opacityCoord: vec2<f32> = vec2<f32>((f32(edgeLabel) - 0.5) / f32(outlineDims.x), labelmapRow);',
     '            let edgeOpacity: f32 = textureSampleLevel(labelOutlineOpacity, labelOutlineOpacitySampler, opacityCoord, 0.0).r;',
@@ -438,7 +439,7 @@ function buildSlabLabelOutlineSampleLines() {
     // interior of the projected labels: regular fill through the transfer
     // functions using the label nearest the viewer
     '            let fillLabel: i32 = labelSlabFrontLabel(sampleCoord, towardCameraTC, halfSlab, mapperUBO.SlabSampleStep, centerMask);',
-    '            let fillValue: f32 = select(computedColor.r, f32(fillLabel) / 255.0, fillLabel != 0);',
+    '            let fillValue: f32 = select(computedColor.r, f32(fillLabel) / mapperUBO.LabelScale.x, fillLabel != 0);',
     '            let fillColor: vec3<f32> = textureSampleLevel(tfunTexture, tfunTextureSampler, vec2<f32>(fillValue * mapperUBO.cScale.r + mapperUBO.cShift.r, 0.5), 0.0).rgb;',
     '            let fillOpacity: f32 = textureSampleLevel(ofunTexture, ofunTextureSampler, vec2<f32>(fillValue * mapperUBO.oScale.r + mapperUBO.oShift.r, 0.5), 0.0).r;',
     '            slabOutline = vec4<f32>(fillColor, fillOpacity * mapperUBO.Opacity);',
@@ -552,8 +553,8 @@ function buildSingleComponentSampleLines(model, samplingCtx, useLabelOutline) {
     }
     return [
       '      let centerValue: f32 = computedColor.r;',
-      '      let segmentIndex: u32 = u32(centerValue * 255.0);',
-      '      if (segmentIndex == 0u) {',
+      '      let segmentIndex: i32 = i32(round(centerValue * mapperUBO.LabelScale.x));',
+      '      if (segmentIndex == 0) {',
       '        computedColor = vec4<f32>(0.0, 0.0, 0.0, 0.0);',
       '      } else {',
       '        let outlineDims: vec2<i32> = vec2<i32>(textureDimensions(labelOutlineThickness, 0));',
@@ -634,10 +635,10 @@ function buildIndependentComponentSampleLines(model, samplingCtx) {
       const texName = getTextureLabelForInput(i);
       const row = labelRows.get(i);
       lines.push(
-        // a value that rounds down to segment 0 carries no label, which
-        // happens for a MEAN slab over mostly empty labelmap voxels
-        `      let segmentIndex${i}: u32 = u32(scalar${i} * 255.0);`,
-        `      if (segmentIndex${i} > 0u) {`,
+        // a value that rounds to segment 0 carries no label, which happens
+        // for a MEAN slab over mostly empty labelmap voxels
+        `      let segmentIndex${i}: i32 = i32(round(scalar${i} * mapperUBO.LabelScale[${i}]));`,
+        `      if (segmentIndex${i} > 0) {`,
         `        let sampleCoord${i}: ${
           samplingCtx.sampleCoordType
         } = (mapperUBO.${getWCTCMatrixName(
@@ -810,6 +811,7 @@ function updateTransferFunctionUBO(model, actor, ppty, imageState) {
   tmpOpacityScale.fill(1);
   tmpOpacityShift.fill(0);
   tmpComponentWeight.fill(1);
+  tmpLabelScale.fill(1);
 
   const { numberOfComponents: numComp, independentComponents: iComps } =
     imageState;
@@ -852,6 +854,7 @@ function updateTransferFunctionUBO(model, actor, ppty, imageState) {
     tmpOpacityScale[i] = opacityParams.opacityScale;
     tmpOpacityShift[i] = opacityParams.opacityShift;
     tmpComponentWeight[i] = inputProperty.getComponentWeight(target);
+    tmpLabelScale[i] = tScale;
   }
 
   model.UBO.setArray('cScale', tmpColorScale);
@@ -859,6 +862,7 @@ function updateTransferFunctionUBO(model, actor, ppty, imageState) {
   model.UBO.setArray('oScale', tmpOpacityScale);
   model.UBO.setArray('oShift', tmpOpacityShift);
   model.UBO.setArray('componentWeight', tmpComponentWeight);
+  model.UBO.setArray('LabelScale', tmpLabelScale);
   model.UBO.setValue('Opacity', ppty.getOpacity());
 }
 
