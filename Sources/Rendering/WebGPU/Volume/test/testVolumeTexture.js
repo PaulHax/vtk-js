@@ -59,6 +59,9 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     );
     expect(first).toBe(second);
 
+    // A released view has no device left when it is deleted, so the release
+    // itself must let go.
+    views[0].releaseGraphicsResources();
     views[0].delete();
     device.submitCommandEncoder(device.createCommandEncoder());
     expect(first.getHandle()).not.toBeNull();
