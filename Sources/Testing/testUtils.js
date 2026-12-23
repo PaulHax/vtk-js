@@ -95,6 +95,20 @@ async function compareImages(image, baselines, testName, opts) {
   expect(minDelta, summary).toBeLessThan(mismatchTolerance);
 }
 
+// Number of pixels that are not exactly the same in two ImageData. All pixels
+// count when the sizes differ.
+export function countDifferingPixels(a, b) {
+  if (a.width !== b.width || a.height !== b.height) {
+    return Math.max(a.data.length, b.data.length) / 4;
+  }
+  const pixelsA = new Uint32Array(a.data.buffer);
+  const pixelsB = new Uint32Array(b.data.buffer);
+  return pixelsA.reduce(
+    (count, pixel, i) => (pixel === pixelsB[i] ? count : count + 1),
+    0
+  );
+}
+
 function createGarbageCollector() {
   const resources = [];
   const domElements = [];

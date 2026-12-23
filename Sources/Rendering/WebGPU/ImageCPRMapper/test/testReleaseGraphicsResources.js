@@ -1,6 +1,8 @@
 import { it, expect } from 'vitest';
 
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  countDifferingPixels,
+} from 'vtk.js/Sources/Testing/testUtils';
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageCPRMapper from 'vtk.js/Sources/Rendering/Core/ImageCPRMapper';
@@ -17,18 +19,6 @@ const sideLen = 16;
 
 function countColors({ data }) {
   return new Set(new Uint32Array(data.buffer)).size;
-}
-
-function countDifferingPixels(a, b) {
-  if (a.width !== b.width || a.height !== b.height) {
-    return Math.max(a.data.length, b.data.length) / 4;
-  }
-  const pixelsA = new Uint32Array(a.data.buffer);
-  const pixelsB = new Uint32Array(b.data.buffer);
-  return pixelsA.reduce(
-    (count, pixel, i) => (pixel === pixelsB[i] ? count : count + 1),
-    0
-  );
 }
 
 // A straight CPR through a volume whose values grow along the centerline.
@@ -109,8 +99,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       const image = await testUtils.getImageDataFromURI(await afterRelease);
       const error = await device.popErrorScope();
       expect(error?.message).toBeUndefined();
-      const differing = countDifferingPixels(image, expected);
-      expect(differing, `${differing} pixels differ`).toBe(0);
+      expect(countDifferingPixels(image, expected)).toBe(0);
     } finally {
       gc.releaseResources();
       configuration.finalize();
