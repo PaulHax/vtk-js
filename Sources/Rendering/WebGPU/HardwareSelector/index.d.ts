@@ -114,8 +114,9 @@ export interface vtkWebGPUHardwareSelector extends vtkHardwareSelector {
    * canvas is always captured, so no region is taken.
    *
    * @param {vtkRenderer} renderer The renderer to capture.
-   * @returns the capture, or `false` when there is no renderer or view, or the
-   * renderer has no view node.
+   * @returns the capture, or `false` when there is no renderer or view, the
+   * renderer has no view node, or the device was released or lost during the
+   * capture.
    */
   getSourceDataAsync(renderer: vtkRenderer): Promise<IWebGPUSourceData | false>;
 
