@@ -1,6 +1,8 @@
 import { it, expect } from 'vitest';
 
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  countDifferingPixels,
+} from 'vtk.js/Sources/Testing/testUtils';
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
@@ -96,23 +98,6 @@ function renderUint8Labelmap() {
   return uint8Render;
 }
 
-function countDifferingPixels(a, b) {
-  if (a.width !== b.width || a.height !== b.height) {
-    return Math.max(a.data.length, b.data.length) / 4;
-  }
-  const pixelsA = new Uint32Array(a.data.buffer);
-  const pixelsB = new Uint32Array(b.data.buffer);
-  return pixelsA.reduce(
-    (count, pixel, i) => (pixel === pixelsB[i] ? count : count + 1),
-    0
-  );
-}
-
-function expectSamePixels(actual, expected) {
-  const differing = countDifferingPixels(actual, expected);
-  expect(differing, `${differing} pixels differ`).toBe(0);
-}
-
 // Saturated red and green pixel counts along the middle row of the image.
 function countOutlinePixels({ data, width, height }) {
   const row = Math.floor(height / 2) * width * 4;
@@ -141,7 +126,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
     const { red, green } = countOutlinePixels(pixels);
     expect(red).toBeGreaterThan(0);
     expect(green * outlineThickness[0]).toBe(red * outlineThickness[1]);
-    expectSamePixels(pixels, await renderUint8Labelmap());
+    expect(countDifferingPixels(pixels, await renderUint8Labelmap())).toBe(0);
   }
 );
 
@@ -155,7 +140,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 
       scene.imageData.getPointData().setScalars(createLabels(Int16Array));
       scene.imageData.modified();
-      expectSamePixels(await renderPixels(scene), expected);
+      expect(countDifferingPixels(await renderPixels(scene), expected)).toBe(0);
     } finally {
       gc.releaseResources();
     }
