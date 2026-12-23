@@ -182,7 +182,12 @@ function vtkWebGPUImageMapper(publicAPI, model) {
   publicAPI.render = () => {
     model.renderable.update();
 
-    model.currentInput = model.renderable.getCurrentImage();
+    const input = model.renderable.getCurrentImage();
+    if (model.currentInput !== input) {
+      model.currentInput = input;
+      // A filter can output an image that is older than the uniforms.
+      publicAPI.modified();
+    }
     if (!model.currentInput) {
       vtkErrorMacro('No input!');
       return;
@@ -239,17 +244,15 @@ function vtkWebGPUImageMapper(publicAPI, model) {
     }
     model.UBO.setValue('PropID', propID);
     const clippingPlanesMTime = model.renderable.getClippingPlanesMTime();
-    // New scalars can change the texture format, and with it the scale,
-    // without modifying the mapper or the property.
-    const tScale = model.textureViews[0].getTexture().getScale();
     if (
       publicAPI.getMTime() > utime ||
       model.renderable.getMTime() > utime ||
+      model.currentInput.getMTime() > utime ||
+      actor.getMTime() > utime ||
       actor.getProperty().getMTime() > utime ||
       clippingPlanesMTime > utime ||
-      tScale !== model.imageTextureScale
+      model.WebGPURenderer.getStabilizedTime() > utime
     ) {
-      model.imageTextureScale = tScale;
       // compute the SCTCMatrix
       const image = volMapr.getCurrentImage();
       const center = model.WebGPURenderer.getStabilizedCenterByReference();
@@ -371,6 +374,8 @@ function vtkWebGPUImageMapper(publicAPI, model) {
       componentWeight[1] = 1.0;
       componentWeight[2] = 1.0;
       componentWeight[3] = 1.0;
+      const tView = model.textureViews[0];
+      const tScale = tView.getTexture().getScale();
       const imageState = publicAPI.getImageState();
       const { numberOfComponents: numComp, independentComponents: iComps } =
         imageState;
