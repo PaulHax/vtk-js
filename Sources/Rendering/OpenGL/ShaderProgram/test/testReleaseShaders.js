@@ -23,5 +23,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     view.releaseGraphicsResources();
     expect(shaders.filter((shader) => gl.isShader(shader))).toEqual([]);
     expect(gl.getError()).toBe(gl.NO_ERROR);
+
+    gc.releaseResources();
   }
 );
