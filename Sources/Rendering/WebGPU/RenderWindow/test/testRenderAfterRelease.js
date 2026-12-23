@@ -279,6 +279,37 @@ DEVICE_LOSS_SCENES.forEach((name) => {
 });
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU picks an actor again after releasing graphics resources',
+  async () => {
+    const name = 'a lit polydata actor';
+    const gc = testUtils.createGarbageCollector();
+    const scene = createScene(gc, scenes[name]);
+    await renderFirstFrame(scene, name);
+
+    // The view keeps one selector and does not track the ones that it creates
+    // for others, such as a widget manager.
+    const { renderWindow, view } = scene;
+    const ownSelector = view.getSelector();
+    const createdSelector = gc.registerResource(view.createSelector());
+    createdSelector.setCaptureZValues(true);
+    const countPickedPixels = async (selector) => {
+      const [renderer] = renderWindow.getRenderers();
+      const last = VIEW_SIZE - 1;
+      const nodes = await selector.selectAsync(renderer, 0, 0, last, last);
+      return nodes.map((node) => node.getProperties().pixelCount);
+    };
+    const picked = await countPickedPixels(ownSelector);
+    expect(picked).toHaveLength(1);
+    expect(await countPickedPixels(createdSelector)).toEqual(picked);
+
+    view.releaseGraphicsResources();
+
+    expect(await countPickedPixels(ownSelector)).toEqual(picked);
+    expect(await countPickedPixels(createdSelector)).toEqual(picked);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'Test WebGPU renders a textured polydata actor again on the device of a shared configuration',
   async () => {
     const name = 'a textured polydata actor';
