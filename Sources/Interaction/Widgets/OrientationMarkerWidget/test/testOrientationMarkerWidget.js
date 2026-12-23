@@ -101,3 +101,25 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     gc.releaseResources();
   }
 );
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkOrientationMarkerWidget fits the marker before earlier resize listeners render',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { grw, interactor, widget } = createViewWithMarker(gc);
+    const view = grw.getApiSpecificRenderWindow();
+    view.onWindowResizeEvent(() => interactor.render());
+    widget.setEnabled(true);
+
+    const renderedViewports = [];
+    interactor.onRenderEvent(() => {
+      renderedViewports.push(widget.getRenderer().getViewport());
+    });
+    view.setSize(400, 200);
+
+    expect(renderedViewports.length).toBe(1);
+    expectViewport(renderedViewports[0], [0, 0, 0.1, 0.2]);
+
+    gc.releaseResources();
+  }
+);

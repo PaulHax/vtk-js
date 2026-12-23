@@ -184,9 +184,10 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
         publicAPI.updateMarkerOrientation
       );
 
+      // Ahead of the other listeners, since one of them may render the view.
       onWindowResizeSub = model._interactor
         .getView()
-        .onWindowResizeEvent(fitViewport);
+        .onWindowResizeEvent(fitViewport, 1);
       parentViewport = ren.getViewport();
       onParentModifiedSub = ren.onModified(onParentModified);
 
