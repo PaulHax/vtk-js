@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest';
 import vtkCubeSource from 'vtk.js/Sources/Filters/Sources/CubeSource';
+import vtkSphereSource from 'vtk.js/Sources/Filters/Sources/SphereSource';
 import vtkTextureMapToSphere from 'vtk.js/Sources/Filters/Texture/TextureMapToSphere';
 
 it('Test vtkTextureMapToSphere instance', () => {
@@ -53,8 +54,27 @@ it('Test vtkTextureMapToSphere TCoords generation', () => {
     0.25, 0.304087,
   ];
 
+  expect(generatedTCoords).toHaveLength(expectedData.length);
   for (let i = 0; i < generatedTCoords.length; i++) {
     const val = Math.round(generatedTCoords[i] * 1000000) / 1000000;
     expect(val).toBe(expectedData[i]);
   }
+});
+
+it('Test vtkTextureMapToSphere TCoords of an odd number of points', () => {
+  const sphere = vtkSphereSource.newInstance({
+    thetaResolution: 5,
+    phiResolution: 5,
+  });
+  const sphereTextureFilter = vtkTextureMapToSphere.newInstance();
+  sphereTextureFilter.setInputConnection(sphere.getOutputPort());
+
+  const tcoords = sphereTextureFilter
+    .getOutputData()
+    .getPointData()
+    .getTCoords();
+  expect(tcoords.getNumberOfTuples()).toBe(17);
+  const [s, t] = tcoords.getTuple(16);
+  expect(s).toBeCloseTo(0.4);
+  expect(t).toBeCloseTo(0.75);
 });
