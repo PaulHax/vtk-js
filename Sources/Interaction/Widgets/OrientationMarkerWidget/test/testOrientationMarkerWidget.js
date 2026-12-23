@@ -123,3 +123,29 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     gc.releaseResources();
   }
 );
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkOrientationMarkerWidget stops fitting the marker once disabled or deleted',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { grw, widget } = createViewWithMarker(gc);
+    const view = grw.getApiSpecificRenderWindow();
+    const renderer = grw.getRenderer();
+
+    widget.setEnabled(true);
+    view.setSize(400, 200);
+    widget.setEnabled(false);
+    view.setSize(200, 200);
+    renderer.setViewport(0.5, 0, 1, 1);
+    expectViewport(widget.getRenderer().getViewport(), [0, 0, 0.1, 0.2]);
+
+    widget.setEnabled(true);
+    widget.delete();
+    expect(() => {
+      view.setSize(100, 100);
+      renderer.setViewport(0, 0, 1, 1);
+    }).not.toThrow();
+
+    gc.releaseResources();
+  }
+);
