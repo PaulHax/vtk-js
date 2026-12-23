@@ -226,7 +226,7 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
     ) {
       const scaleArray = pointData.getArray(model.renderable.getScaleArray());
       scales = scaleArray.getData();
-      sizeKey = scaleArray.getMTime();
+      sizeKey = `${scaleArray.getMTime()}f${model.renderable.getScaleFactor()}`;
     }
 
     hash = `spm${sizeKey}float32x2`;
