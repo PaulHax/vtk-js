@@ -22,6 +22,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     );
     scene.renderer.resetCamera();
     await expectSameImageAfterRenderThrows(scene, filter.setFailing);
+    gc.releaseResources();
   }
 );
 

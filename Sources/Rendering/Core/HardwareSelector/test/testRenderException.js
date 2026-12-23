@@ -32,5 +32,6 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
     filter.setFailing(false);
     expect(await renderToImage(view)).toBe(await expected);
+    gc.releaseResources();
   }
 );

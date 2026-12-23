@@ -243,5 +243,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       isBright(pixel),
       `first child slice remains visible after the leaking actor threw (${pixel})`
     ).toBe(true);
+
+    gc.releaseResources();
   }
 );

@@ -29,5 +29,6 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     filter.setFailing(false);
     const picked = await widgetManager.getSelectedDataForXY(x, y);
     expect(picked.widget).toBe(viewWidget);
+    gc.releaseResources();
   }
 );
