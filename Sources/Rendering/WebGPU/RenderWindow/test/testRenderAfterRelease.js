@@ -13,10 +13,13 @@ import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
 import vtkSkybox from 'vtk.js/Sources/Rendering/Core/Skybox';
+import vtkSphereMapper from 'vtk.js/Sources/Rendering/Core/SphereMapper';
+import vtkStickMapper from 'vtk.js/Sources/Rendering/Core/StickMapper';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
@@ -37,6 +40,28 @@ function createCheckerTexture(gc) {
   const texture = gc.registerResource(vtkTexture.newInstance());
   texture.setJsImageData(context.getImageData(0, 0, 16, 16));
   return texture;
+}
+
+// Draws three points with a mapper that gives each of them the same radius.
+function addPointActor(gc, renderer, mapper) {
+  const polyData = gc.registerResource(vtkPolyData.newInstance());
+  polyData
+    .getPoints()
+    .setData(new Float32Array([-1, 0, 0, 0, 0, 0, 1, 0, 0]), 3);
+  polyData.getPointData().addArray(
+    vtkDataArray.newInstance({
+      name: 'orientation',
+      numberOfComponents: 3,
+      values: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    })
+  );
+  mapper.setInputData(polyData);
+  mapper.setRadius(0.4);
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(gc.registerResource(mapper));
+  renderer.addActor(actor);
+  // The bounds of the points leave out the radius.
+  renderer.resetCamera([-1.5, 1.5, -0.5, 0.5, -0.5, 0.5]);
 }
 
 const scenes = {
@@ -92,6 +117,16 @@ const scenes = {
     actor.getProperty().setTransmissionFactor(0.5);
     renderer.addActor(actor);
     renderer.resetCamera();
+  },
+
+  'spheres of one radius': (gc, renderer) => {
+    addPointActor(gc, renderer, vtkSphereMapper.newInstance());
+  },
+
+  'sticks of one radius': (gc, renderer) => {
+    const mapper = vtkStickMapper.newInstance({ length: 0.8 });
+    mapper.setOrientationArray('orientation');
+    addPointActor(gc, renderer, mapper);
   },
 
   'a resliced image': (gc, renderer) => {
