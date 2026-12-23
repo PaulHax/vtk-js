@@ -29,6 +29,9 @@ function vtkViewProxy(publicAPI, model) {
   // True from a size change until the render that redraws the canvas is queued
   let canvasCleared = false;
 
+  // The view may be deleted before a deferred render runs
+  const deferredRender = () => model.renderWindow?.render();
+
   function updateAnnotationColor() {
     const [r, g, b] = model.renderer.getBackground();
     model.cornerAnnotation.getAnnotationContainer().style.color =
@@ -232,9 +235,9 @@ function vtkViewProxy(publicAPI, model) {
       // A timeout would let the browser paint the empty canvas. A microtask runs
       // before that, and still draws what the caller changes after resize().
       canvasCleared = false;
-      queueMicrotask(model.renderWindow.render);
+      queueMicrotask(deferredRender);
     } else {
-      setTimeout(model.renderWindow.render, 0);
+      setTimeout(deferredRender, 0);
     }
   };
 

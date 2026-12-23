@@ -19,6 +19,14 @@ const pendingTimeouts = () =>
     setTimeout(resolve, 0);
   });
 
+function createContainer(gc) {
+  const container = gc.registerDOMElement(document.createElement('div'));
+  container.style.width = '200px';
+  container.style.height = '250px';
+  document.body.appendChild(container);
+  return container;
+}
+
 function createRedSphere(gc, center) {
   const source = gc.registerResource(vtkSphereSource.newInstance({ center }));
   const mapper = gc.registerResource(vtkMapper.newInstance());
@@ -34,11 +42,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'Test vtkViewProxy draws a resized view once, before the browser paints it',
   async () => {
     const gc = testUtils.createGarbageCollector();
-
-    const container = gc.registerDOMElement(document.createElement('div'));
-    container.style.width = '200px';
-    container.style.height = '250px';
-    document.body.appendChild(container);
+    const container = createContainer(gc);
 
     const proxy = gc.registerResource(vtkViewProxy.newInstance());
     proxy.setOrientationAxesVisibility(false);
@@ -92,6 +96,28 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       'A new size is drawn with the changes made after resize()'
     ).toEqual({ center: [255, 0, 0], corner: [0, 255, 0] });
     expect(renderCount, 'A new size is drawn once').toBe(1);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkViewProxy drops the renders still queued when it is deleted',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const errors = [];
+    const onError = (event) => errors.push(event.message);
+    window.addEventListener('error', onError);
+
+    const proxy = vtkViewProxy.newInstance();
+    proxy.setContainer(createContainer(gc));
+    proxy.resize();
+    proxy.renderLater();
+    proxy.delete();
+    await pendingTimeouts();
+    window.removeEventListener('error', onError);
+
+    expect(errors).toEqual([]);
 
     gc.releaseResources();
   }
