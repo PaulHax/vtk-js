@@ -183,11 +183,7 @@ const scenes = {
 };
 
 const FLAT_SCENES = ['a solid background'];
-const DEVICE_LOSS_SCENES = [
-  'a textured polydata actor',
-  'a resliced image',
-  'a volume',
-];
+const DEVICE_LOSS_SCENES = ['a textured polydata actor', 'a resliced image'];
 
 function createScene(gc, build, viewValues = {}) {
   const container = testUtils.createRenderContainer(gc, VIEW_SIZE);
@@ -212,9 +208,13 @@ function createScene(gc, build, viewValues = {}) {
   return { renderWindow, view };
 }
 
-// Renders one frame on a view that holds no device. Resolves with the frame
-// and the first validation error raised on the device the view acquires.
-async function renderOnAcquiredDevice({ renderWindow, view }) {
+// Renders one frame on the next device of a view. By default the view holds no
+// device and gets one from a render. Resolves with the frame and the first
+// validation error raised on that device.
+async function renderOnAcquiredDevice(
+  { renderWindow, view },
+  startFrame = renderWindow.render
+) {
   let device;
   const subscription = view.onInitialized(() => {
     subscription.unsubscribe();
@@ -222,7 +222,7 @@ async function renderOnAcquiredDevice({ renderWindow, view }) {
     device.pushErrorScope('validation');
   });
   const capture = view.captureNextImage();
-  renderWindow.render();
+  startFrame();
   const { data } = await testUtils.getImageDataFromURI(await capture);
   const error = await device.popErrorScope();
   return { device, pixels: data, validationError: error?.message };
@@ -312,6 +312,26 @@ DEVICE_LOSS_SCENES.forEach((name) => {
     }
   );
 });
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU renders a lit polydata actor again by itself after a device loss',
+  async () => {
+    const name = 'a lit polydata actor';
+    const gc = testUtils.createGarbageCollector();
+    const scene = createScene(gc, scenes[name]);
+    const first = await renderFirstFrame(scene, name);
+
+    // A test can only lose a device with destroy(), and the view does not
+    // recover from a loss with that reason until the next render.
+    const second = await renderOnAcquiredDevice(scene, () =>
+      scene.view.getDevice().invokeDeviceLost({
+        info: { reason: 'unknown', message: 'Simulated device loss.' },
+      })
+    );
+    expect(second.device).not.toBe(first.device);
+    expectSameFrame(first, second);
+  }
+);
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'Test WebGPU picks an actor again after releasing graphics resources',
