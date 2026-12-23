@@ -113,8 +113,9 @@ export interface vtkOpenGLHelper extends vtkObject {
    * @param {vtkRenderer} ren The renderer being drawn.
    * @param {vtkActor} actor The actor being drawn.
    * @param oglMapper The OpenGL mapper driving this helper.
+   * @returns {boolean} false when the shader build failed and nothing may be drawn.
    */
-  updateShaders(ren: vtkRenderer, actor: vtkActor, oglMapper: any): void;
+  updateShaders(ren: vtkRenderer, actor: vtkActor, oglMapper: any): boolean;
 
   /**
    * Set the wide line and point size uniforms.
