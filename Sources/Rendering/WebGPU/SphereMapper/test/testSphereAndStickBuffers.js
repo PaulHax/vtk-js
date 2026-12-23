@@ -126,3 +126,12 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       sticks.setInputData(createRow(gc, -1, 4));
     })
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU draws a new sphere scale factor and stick length',
+  () =>
+    expectEditToRender('new sizes', ({ scaledSpheres, sticks }) => {
+      scaledSpheres.setScaleFactor(2);
+      sticks.setLength(0.8);
+    })
+);

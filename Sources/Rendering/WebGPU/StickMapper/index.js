@@ -314,6 +314,7 @@ function vtkWebGPUStickMapper(publicAPI, model) {
     // compute offset VBO
     let scales = null;
     let radiusKey = `${model.renderable.getRadius()}n${numPoints}`;
+    let lengthKey = model.renderable.getLength();
     if (
       model.renderable.getScaleArray() != null &&
       pointData.hasArray(model.renderable.getScaleArray())
@@ -321,6 +322,7 @@ function vtkWebGPUStickMapper(publicAPI, model) {
       const scaleArray = pointData.getArray(model.renderable.getScaleArray());
       scales = scaleArray.getData();
       radiusKey = scaleArray.getMTime();
+      lengthKey = scaleArray.getMTime();
     }
 
     hash = `stm${radiusKey}float32`;
@@ -362,7 +364,7 @@ function vtkWebGPUStickMapper(publicAPI, model) {
 
     hash = `stm${pointData
       .getArray(model.renderable.getOrientationArray())
-      .getMTime()}float32x3`;
+      .getMTime()}l${lengthKey}float32x3`;
     if (!device.getBufferManager().hasBuffer(hash)) {
       const buffRequest = {
         hash,
