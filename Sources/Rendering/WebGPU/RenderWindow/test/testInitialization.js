@@ -1,0 +1,351 @@
+import { expect, it, onTestFinished, vi } from 'vitest';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+
+import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkConeSource from 'vtk.js/Sources/Filters/Sources/ConeSource';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
+import vtkWebGPURenderWindow from 'vtk.js/Sources/Rendering/WebGPU/RenderWindow';
+import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
+
+function createConeScene(gc, viewValues = {}) {
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  renderWindow.addRenderer(renderer);
+  renderer.setBackground(0.1, 0.2, 0.3);
+
+  const source = gc.registerResource(vtkConeSource.newInstance());
+  const mapper = gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputConnection(source.getOutputPort());
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  renderer.addActor(actor);
+  renderer.resetCamera();
+
+  const view = gc.registerResource(
+    renderWindow.newAPISpecificView('WebGPU', viewValues)
+  );
+  view.setContainer(testUtils.createRenderContainer(gc, 64));
+  renderWindow.addView(view);
+  view.setSize(64, 64);
+
+  return { renderWindow, renderer, view, actor };
+}
+
+function countInitializedEvents(view) {
+  let count = 0;
+  view.onInitialized(() => {
+    count += 1;
+  });
+  return () => count;
+}
+
+function renderAndCapture(renderWindow, view) {
+  const capture = view.captureNextImage();
+  renderWindow.render();
+  return capture;
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU render window fires the initialized event once across renders',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, view } = createConeScene(gc);
+    const initializedCount = countInitializedEvents(view);
+
+    try {
+      await renderAndCapture(renderWindow, view);
+      await renderAndCapture(renderWindow, view);
+      await renderAndCapture(renderWindow, view);
+
+      expect(initializedCount()).toBe(1);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU render window ignores an initialization superseded by a release',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    // A configuration the view does not own survives the release, so the
+    // superseded attempt still acquires a device.
+    const configuration = vtkWebGPUConfiguration.newInstance();
+    const { renderWindow, view } = createConeScene(gc, {
+      webGPUConfiguration: configuration,
+    });
+    const initializedCount = countInitializedEvents(view);
+
+    try {
+      renderWindow.render();
+      view.releaseGraphicsResources();
+      expect(await renderAndCapture(renderWindow, view)).toBeTruthy();
+
+      expect(initializedCount()).toBe(1);
+    } finally {
+      gc.releaseResources();
+      configuration.finalize();
+      configuration.delete();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU render window reports a failed initialization and recovers',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, view } = createConeScene(gc);
+    const initializedCount = countInitializedEvents(view);
+
+    const requestAdapter = vi
+      .spyOn(navigator.gpu, 'requestAdapter')
+      .mockResolvedValue(null);
+
+    try {
+      renderWindow.render();
+      renderWindow.render();
+      expect(await view.initialize()).toBe(false);
+      expect(requestAdapter).toHaveBeenCalledTimes(1);
+      expect(initializedCount()).toBe(0);
+      expect(view.getInitialized()).toBe(false);
+
+      requestAdapter.mockRestore();
+
+      expect(await renderAndCapture(renderWindow, view)).toBeTruthy();
+      expect(initializedCount()).toBe(1);
+    } finally {
+      vi.restoreAllMocks();
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU hardware selection resolves when initialization fails',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderer, view } = createConeScene(gc);
+
+    vi.spyOn(navigator.gpu, 'requestAdapter').mockResolvedValue(null);
+
+    try {
+      const selector = gc.registerResource(view.createSelector());
+      expect(await selector.getSourceDataAsync(renderer)).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'discards a pending shared context and queued render on release',
+  async () => {
+    const configuration = vtkWebGPUConfiguration.newInstance();
+    const view = vtkWebGPURenderWindow.newInstance({
+      webGPUConfiguration: configuration,
+    });
+    onTestFinished(() => {
+      view.delete();
+      configuration.finalize();
+      configuration.delete();
+    });
+    expect(await configuration.initialize()).toBe(true);
+    const context = view.create3DContextAsync();
+    view.releaseGraphicsResources();
+    expect(await context).toBe(false);
+    expect(view.getDevice()).toBeNull();
+    expect(view.getContext()).toBeNull();
+
+    const initialized = vi.fn();
+    const traverse = vi.fn();
+    view.onInitialized(initialized);
+    view.setRenderPasses([{ traverse }]);
+    view.traverseAllPasses();
+    view.releaseGraphicsResources();
+    const restored = new Promise((resolve) => view.onInitialized(resolve));
+    view.initialize();
+    await restored;
+    expect(initialized).toHaveBeenCalledOnce();
+    expect(traverse).not.toHaveBeenCalled();
+
+    view.releaseGraphicsResources();
+    const ready = new Promise((resolve) => view.onInitialized(resolve));
+    view.traverseAllPasses();
+    view.traverseAllPasses();
+    await ready;
+    expect(initialized).toHaveBeenCalledTimes(2);
+    expect(traverse).toHaveBeenCalledOnce();
+  }
+);
+
+it('deletes an owned WebGPU configuration with its view', () => {
+  const view = vtkWebGPURenderWindow.newInstance();
+  const configuration = view.getWebGPUConfiguration();
+  view.delete();
+  expect(configuration.isDeleted()).toBe(true);
+});
+
+it('releases render passes once when detaching and deleting a view', () => {
+  const view = vtkWebGPURenderWindow.newInstance();
+  const release = vi.fn();
+  view.setRenderPasses([{ releaseGraphicsResources: release }]);
+  view.releaseGraphicsResources();
+  view.delete();
+  expect(release).toHaveBeenCalledOnce();
+  expect(() => view.delete()).not.toThrow();
+});
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'reports failure when the canvas already has a 2D context',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { view } = createConeScene(gc);
+    const initializedCount = countInitializedEvents(view);
+    try {
+      expect(view.getCanvas().getContext('2d')).toBeTruthy();
+      expect(await view.initialize()).toBe(false);
+      expect(initializedCount()).toBe(0);
+      expect(view.getInitialized()).toBe(false);
+      expect(view.getDevice()).toBeNull();
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU hardware selection captures an initialized view during the call',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, renderer, view, actor } = createConeScene(gc);
+
+    try {
+      await renderAndCapture(renderWindow, view);
+      const selector = gc.registerResource(view.createSelector());
+      selector.setFieldAssociation(FieldAssociations.FIELD_ASSOCIATION_CELLS);
+
+      const visible = selector.selectAsync(renderer, 32, 32, 32, 32);
+      actor.setVisibility(false);
+      const hidden = selector.selectAsync(renderer, 32, 32, 32, 32);
+      actor.setVisibility(true);
+
+      expect((await visible)[0].getProperties().prop).toBe(actor);
+      expect(await hidden).toEqual([]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'does not replay the renders of a failed initialization',
+  async () => {
+    const view = vtkWebGPURenderWindow.newInstance();
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      view.delete();
+    });
+    const traverse = vi.fn();
+    view.setRenderPasses([{ traverse }]);
+
+    const requestAdapter = vi
+      .spyOn(navigator.gpu, 'requestAdapter')
+      .mockResolvedValue(null);
+    view.traverseAllPasses();
+    view.traverseAllPasses();
+    expect(await view.initialize()).toBe(false);
+    requestAdapter.mockRestore();
+
+    expect(await view.initialize()).toBe(true);
+    expect(traverse).not.toHaveBeenCalled();
+    view.traverseAllPasses();
+    expect(traverse).toHaveBeenCalledOnce();
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'stays initialized when the queued render or a late failure throws',
+  async () => {
+    const view = vtkWebGPURenderWindow.newInstance();
+    onTestFinished(() => view.delete());
+    const traverse = vi.fn().mockImplementationOnce(() => {
+      throw new Error('render failure');
+    });
+    view.setRenderPasses([{ traverse }]);
+
+    view.traverseAllPasses();
+    const later = vi.fn();
+    view.onInitialized(later);
+    expect(await view.initialize()).toBe(true);
+    expect(traverse).toHaveBeenCalledOnce();
+    expect(later).toHaveBeenCalledOnce();
+    expect(view.getInitialized()).toBe(true);
+
+    // A listener may throw anything: the promise still does not reject.
+    view.releaseGraphicsResources();
+    const subscription = view.onInitialized(() => {
+      // eslint-disable-next-line no-throw-literal
+      throw undefined;
+    });
+    expect(await view.initialize()).toBe(false);
+    subscription.unsubscribe();
+    expect(await view.initialize()).toBe(true);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'recovers from a device loss with one initialization and one render',
+  async () => {
+    const view = vtkWebGPURenderWindow.newInstance();
+    onTestFinished(() => view.delete());
+    const initialized = vi.fn();
+    const traverse = vi.fn();
+    view.onInitialized(initialized);
+    view.setRenderPasses([{ traverse }]);
+    expect(await view.initialize()).toBe(true);
+    const lostDevice = view.getDevice().getHandle();
+
+    view
+      .getDevice()
+      .invokeDeviceLost({ info: { reason: 'unknown', message: 'simulated' } });
+    expect(view.getInitialized()).toBe(false);
+    await vi.waitFor(() => expect(view.getInitialized()).toBe(true));
+
+    expect(view.getDevice().getHandle()).not.toBe(lostDevice);
+    expect(initialized).toHaveBeenCalledTimes(2);
+    expect(traverse).toHaveBeenCalledOnce();
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'resolves a pending initialization to false when the view is deleted',
+  async () => {
+    const configuration = vtkWebGPUConfiguration.newInstance();
+    const view = vtkWebGPURenderWindow.newInstance({
+      webGPUConfiguration: configuration,
+    });
+    onTestFinished(() => {
+      configuration.finalize();
+      configuration.delete();
+    });
+    const initialized = vi.fn();
+    const traverse = vi.fn();
+    view.onInitialized(initialized);
+    view.setRenderPasses([{ traverse }]);
+
+    view.traverseAllPasses();
+    const pending = view.initialize();
+    view.delete();
+
+    expect(await pending).toBe(false);
+    expect(await view.initialize()).toBe(false);
+    expect(configuration.isInitialized()).toBe(true);
+    expect(initialized).not.toHaveBeenCalled();
+    expect(traverse).not.toHaveBeenCalled();
+  }
+);
