@@ -30,9 +30,10 @@ function vtkPoints(publicAPI, model) {
     }
   };
 
-  const superDeepCopy = publicAPI.deepCopy;
-  publicAPI.deepCopy = (other) => {
-    superDeepCopy(other);
+  // deepCopy() starts with a shallow copy: neither may share the bounds.
+  const superShallowCopy = publicAPI.shallowCopy;
+  publicAPI.shallowCopy = (other, debug = false) => {
+    superShallowCopy(other, debug);
     model.bounds = model.bounds.slice();
   };
 

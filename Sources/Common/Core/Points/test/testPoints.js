@@ -67,14 +67,17 @@ it('changes point dimension independently of point count', () => {
   expect(points.getPoint(0)).toEqual([0, 0, 0]);
 });
 
-it('keeps point bounds independent after deepCopy', () => {
-  const source = vtkPoints.newInstance({
-    values: new Float32Array([1, 2, 3]),
-  });
-  const original = source.getBounds();
-  const copy = vtkPoints.newInstance();
-  copy.deepCopy(source);
-  copy.setPoint(0, 4, 5, 6);
-  expect(copy.getBounds()).toEqual([4, 4, 5, 5, 6, 6]);
-  expect(source.getBounds()).toEqual(original);
-});
+it.each(['deepCopy', 'shallowCopy'])(
+  'keeps point bounds independent after %s',
+  (method) => {
+    const source = vtkPoints.newInstance({
+      values: new Float32Array([1, 2, 3]),
+    });
+    const original = source.getBounds();
+    const copy = vtkPoints.newInstance();
+    copy[method](source);
+    copy.setData(new Float32Array([4, 5, 6]));
+    expect(copy.getBounds()).toEqual([4, 4, 5, 5, 6, 6]);
+    expect(source.getBounds()).toEqual(original);
+  }
+);
