@@ -119,11 +119,12 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * render. It resolves to false, and never rejects, when:
    * - the browser does not expose WebGPU,
    * - the adapter, device or canvas context could not be acquired,
-   * - the render window was deleted while waiting,
-   * - releaseGraphicsResources() ran while waiting,
+   * - the render window is deleted, or was deleted while waiting,
+   * - releaseGraphicsResources() ran or the device was lost while waiting,
    * - a listener of the initialized event threw.
    *
-   * A later call starts a new attempt after any of these.
+   * A later call starts a new attempt after any of these, except on a deleted
+   * render window.
    */
   initialize(): Promise<boolean>;
 
@@ -397,7 +398,10 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
 
   /**
    * Register a callback to be called once the device and the context are
-   * ready.
+   * ready. The event fires once per initialization: again only after
+   * releaseGraphicsResources() or a device loss, and not for a callback
+   * registered when the render window is already initialized. Use
+   * initialize() to wait for readiness at any time.
    * @param callback
    */
   onInitialized(callback: () => any, priority?: number): vtkSubscription;
