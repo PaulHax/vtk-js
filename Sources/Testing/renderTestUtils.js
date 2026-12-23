@@ -1,4 +1,4 @@
-import { expect } from 'vitest';
+import { expect, onTestFinished } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
@@ -12,7 +12,12 @@ import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunct
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
 import supportsNorm16Linear from 'vtk.js/Sources/Rendering/OpenGL/Texture/supportsNorm16Linear';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
+import testUtils, {
+  countDifferingPixels,
+} from 'vtk.js/Sources/Testing/testUtils';
 
 // A pass-through filter that throws while failing, the way a pipeline stage
 // that meets bad data throws out of the render that updates it.
@@ -196,6 +201,67 @@ export async function expectSameImageAfterRelease(createActor) {
   expect(await afterRelease).toBe(await beforeRelease);
 
   gc.releaseResources();
+}
+
+// Releasing a WebGPU view must not change what it draws next, nor raise a
+// validation error. The view keeps its device only when an application owns
+// the configuration.
+export async function expectSameWebGPUImageAfterRelease(
+  createActor,
+  { keepDevice }
+) {
+  const viewValues = {};
+  if (keepDevice) {
+    const configuration = vtkWebGPUConfiguration.newInstance();
+    viewValues.webGPUConfiguration = configuration;
+    // Runs after the garbage collector has deleted the view
+    onTestFinished(() => {
+      configuration.finalize();
+      configuration.delete();
+    });
+  }
+
+  const gc = testUtils.createGarbageCollector();
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  renderWindow.addRenderer(renderer);
+  // Draw the actor alone, without a background
+  renderer.setPreserveColorBuffer(true);
+  renderer.addActor(createActor(gc));
+  renderer.resetCamera();
+  const view = gc.registerResource(
+    renderWindow.newAPISpecificView('WebGPU', viewValues)
+  );
+  view.setContainer(testUtils.createRenderContainer(gc));
+  renderWindow.addView(view);
+  view.setSize(200, 200);
+
+  // The view gets its device from the configuration on the first render, and
+  // again on the first render after the release.
+  async function renderFirstFrame() {
+    let device;
+    const subscription = view.onInitialized(() => {
+      subscription.unsubscribe();
+      device = view.getDevice().getHandle();
+      device.pushErrorScope('validation');
+    });
+    const captured = view.captureNextImage();
+    renderWindow.render();
+    const image = await testUtils.getImageDataFromURI(await captured);
+    const error = await device.popErrorScope();
+    expect(error?.message).toBeUndefined();
+    return { device, image };
+  }
+
+  const before = await renderFirstFrame();
+  const colors = new Set(new Uint32Array(before.image.data.buffer));
+  expect(colors.size).toBeGreaterThan(2);
+
+  view.releaseGraphicsResources();
+
+  const after = await renderFirstFrame();
+  expect(after.device === before.device).toBe(keepDevice);
+  expect(countDifferingPixels(after.image, before.image)).toBe(0);
 }
 
 // A post processing pass renders its delegate into a framebuffer it owns.

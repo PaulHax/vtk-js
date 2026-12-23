@@ -1,8 +1,6 @@
-import { it, expect } from 'vitest';
+import { it } from 'vitest';
 
-import testUtils, {
-  countDifferingPixels,
-} from 'vtk.js/Sources/Testing/testUtils';
+import { expectSameWebGPUImageAfterRelease } from 'vtk.js/Sources/Testing/renderTestUtils';
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageCPRMapper from 'vtk.js/Sources/Rendering/Core/ImageCPRMapper';
@@ -10,16 +8,9 @@ import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
-import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
-import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
-import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 
 const sideLen = 16;
-
-function countColors({ data }) {
-  return new Set(new Uint32Array(data.buffer)).size;
-}
 
 // A straight CPR through a volume whose values grow along the centerline.
 function createCPRSlice(gc) {
@@ -61,49 +52,11 @@ function createCPRSlice(gc) {
   return actor;
 }
 
-it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'Test WebGPU ImageCPRMapper draws the same after a graphics release',
-  async () => {
-    const gc = testUtils.createGarbageCollector();
-    const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
-    const renderer = gc.registerResource(vtkRenderer.newInstance());
-    renderWindow.addRenderer(renderer);
-    renderer.setBackground(0.3, 0.3, 0.3);
-    renderer.addActor(createCPRSlice(gc));
-    renderer.resetCamera();
-
-    // The view does not own its configuration, so the device outlives the
-    // release and the same one draws both images.
-    const configuration = vtkWebGPUConfiguration.newInstance();
-    const view = gc.registerResource(
-      renderWindow.newAPISpecificView('WebGPU', {
-        webGPUConfiguration: configuration,
-      })
-    );
-    view.setContainer(testUtils.createRenderContainer(gc));
-    renderWindow.addView(view);
-    view.setSize(200, 200);
-
-    try {
-      const beforeRelease = view.captureNextImage();
-      renderWindow.render();
-      const expected = await testUtils.getImageDataFromURI(await beforeRelease);
-      expect(countColors(expected)).toBeGreaterThan(2);
-
-      view.releaseGraphicsResources();
-
-      const device = configuration.getDevice();
-      device.pushErrorScope('validation');
-      const afterRelease = view.captureNextImage();
-      renderWindow.render();
-      const image = await testUtils.getImageDataFromURI(await afterRelease);
-      const error = await device.popErrorScope();
-      expect(error?.message).toBeUndefined();
-      expect(countDifferingPixels(image, expected)).toBe(0);
-    } finally {
-      gc.releaseResources();
-      configuration.finalize();
-      configuration.delete();
-    }
-  }
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  ['the same device', true],
+  ['a new device', false],
+])(
+  'Test WebGPU ImageCPRMapper draws the same after a graphics release, on %s',
+  (_device, keepDevice) =>
+    expectSameWebGPUImageAfterRelease(createCPRSlice, { keepDevice })
 );
