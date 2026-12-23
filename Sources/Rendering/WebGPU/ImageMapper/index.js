@@ -409,8 +409,8 @@ function vtkWebGPUImageMapper(publicAPI, model) {
       model.UBO.setArray('oScale', oScale);
       model.UBO.setArray('oShift', oShift);
       model.UBO.setArray('componentWeight', componentWeight);
+      model.UBO.setArray('LabelScale', model.labelScale.fill(tScale));
       model.UBO.setValue('Opacity', ppty.getOpacity());
-      model.UBO.setValue('LabelScale', tScale);
       const cp = publicAPI.getCoincidentParameters();
       model.UBO.setValue('CoincidentFactor', cp.factor);
       model.UBO.setValue('CoincidentOffset', cp.offset);
@@ -796,7 +796,7 @@ function vtkWebGPUImageMapper(publicAPI, model) {
             '      imgTextureSampler,',
             '      centerCoord,',
             '      0.0).r;',
-            '    let segmentIndex: i32 = i32(round(centerValue * mapperUBO.LabelScale));',
+            '    let segmentIndex: i32 = i32(round(centerValue * mapperUBO.LabelScale.x));',
             '    if (segmentIndex == 0) {',
             '      computedColor = vec4<f32>(0.0);',
             '    } else {',
@@ -1182,9 +1182,9 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('oScale', 'vec4<f32>');
   model.UBO.addEntry('oShift', 'vec4<f32>');
   model.UBO.addEntry('componentWeight', 'vec4<f32>');
+  // Turns a sample of each input texture back into its label value.
+  model.UBO.addEntry('LabelScale', 'vec4<f32>');
   model.UBO.addEntry('Opacity', 'f32');
-  // Turns a sample of the image texture back into its label value.
-  model.UBO.addEntry('LabelScale', 'f32');
   model.UBO.addEntry('CoincidentFactor', 'f32');
   model.UBO.addEntry('CoincidentOffset', 'f32');
   model.UBO.addEntry('PropID', 'u32');
@@ -1217,6 +1217,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.oScale = new Float32Array(4);
   model.oShift = new Float32Array(4);
   model.componentWeight = new Float32Array(4);
+  model.labelScale = new Float32Array(4);
   model.colorTmpTable = new Float32Array(model.rowLength * 3);
   model.opacityTmpTable = new Float32Array(model.rowLength);
   model.colorLUTArray = null;
