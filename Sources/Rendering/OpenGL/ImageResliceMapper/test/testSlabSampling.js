@@ -221,10 +221,11 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const scene = createSlabScene(gc, Array(21).fill(10), {
       spacing: [1, 1, 0.01],
     });
-    // Ten intervals on either side of the center give 21 samples. In Float32,
-    // 10 * (0.01 / 2) is slightly less than 0.1 / 2; this is still the endpoint.
-    scene.expectProjection(SlabTypes.SUM, 0.1, 210);
-    scene.expectProjection(SlabTypes.SUM, 0.1, 200, 1);
+    // Nine intervals on either side of the center give 19 samples. In Float32,
+    // (0.09 / 2) / (0.01 / 2) is slightly more than 9; rounding it up to 10
+    // intervals would add a pair of samples.
+    scene.expectProjection(SlabTypes.SUM, 0.09, 190);
+    scene.expectProjection(SlabTypes.SUM, 0.09, 180, 1);
     gc.releaseResources();
   }
 );
