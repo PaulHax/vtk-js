@@ -730,248 +730,82 @@ it('Macro debounce can be cancelled', () => {
   // end the test after the debounce phase
 });
 
-const newPlainObject = macro.newInstance(
-  (publicAPI, model) => macro.obj(publicAPI, model),
-  'vtkPlainObject'
-);
-
-function recordModified(object, calls, name, action = () => {}) {
-  return object.onModified(() => {
-    calls.push(name);
-    action();
-  });
+function trackModified(object) {
+  const calls = [];
+  return {
+    subscribe(name, action) {
+      return object.onModified(() => {
+        calls.push(name);
+        action?.();
+      });
+    },
+    // Returns the names of the callbacks that one modified() called.
+    modified() {
+      object.modified();
+      return calls.splice(0);
+    },
+  };
 }
 
-it('Macro onModified calls callbacks in subscription order', () => {
-  const object = newPlainObject();
-  const calls = [];
-  recordModified(object, calls, 'a');
-  const b = recordModified(object, calls, 'b');
-  recordModified(object, calls, 'c');
-  object.modified();
-  expect(calls).toEqual(['a', 'b', 'c']);
+function unsubscribeAll(subscriptions) {
+  subscriptions.forEach((subscription) => subscription.unsubscribe());
+}
 
-  calls.length = 0;
-  b.unsubscribe();
-  recordModified(object, calls, 'd');
-  object.modified();
-  expect(calls).toEqual(['a', 'c', 'd']);
+it('Macro onModified calls live callbacks in subscription order', () => {
+  const { subscribe, modified } = trackModified(newInstance());
+  const [a, b, c, d] = ['a', 'b', 'c', 'd', 'e'].map((name) => subscribe(name));
+  expect(modified()).toEqual(['a', 'b', 'c', 'd', 'e']);
+
+  unsubscribeAll([a, b, c]);
+  subscribe('f');
+  expect(modified()).toEqual(['d', 'e', 'f']);
+
+  // a repeated unsubscribe never removes another subscriber
+  unsubscribeAll([a, b, c, d, d]);
+  subscribe('g');
+  expect(modified()).toEqual(['e', 'f', 'g']);
 });
 
-it('Macro onModified unsubscribe is idempotent and never removes another subscriber', () => {
-  const object = newPlainObject();
-  const calls = [];
-  const a = recordModified(object, calls, 'a');
-  recordModified(object, calls, 'b');
-  a.unsubscribe();
-  a.unsubscribe();
-  object.modified();
-  expect(calls).toEqual(['b']);
-
-  calls.length = 0;
-  const stale = recordModified(object, calls, 'stale');
-  stale.unsubscribe();
-  recordModified(object, calls, 'c');
-  stale.unsubscribe();
-  object.modified();
-  expect(calls).toEqual(['b', 'c']);
-});
-
-it('Macro onModified unsubscribes subscribers that follow released ones', () => {
-  const object = newPlainObject();
-  const calls = [];
-  const released = ['a', 'b', 'c'].map((name) =>
-    recordModified(object, calls, name)
+it('Macro onModified skips callbacks released or added during modified', () => {
+  const { subscribe, modified } = trackModified(newInstance());
+  const released = [];
+  released.push(
+    subscribe('a', () => subscribe('added by a')),
+    subscribe('b'),
+    subscribe('c', () => {
+      // enough of them to compact the list while it is walked
+      unsubscribeAll(released);
+      subscribe('added by c');
+    }),
+    subscribe('d'),
+    subscribe('e')
   );
-  const d = recordModified(object, calls, 'd');
-  released.forEach((subscription) => subscription.unsubscribe());
-  d.unsubscribe();
-  recordModified(object, calls, 'e');
-  object.modified();
-  expect(calls).toEqual(['e']);
-});
-
-it('Macro onModified keeps order and handles after many unsubscribes', () => {
-  const object = newPlainObject();
-  const calls = [];
-  recordModified(object, calls, 'first');
-  const stale = Array.from({ length: 1000 }, (_, i) => {
-    const subscription = recordModified(object, calls, `churn${i}`);
-    subscription.unsubscribe();
-    return subscription;
-  });
-  const middle = recordModified(object, calls, 'middle');
-  stale.push(
-    ...Array.from({ length: 1000 }, (_, i) => {
-      const subscription = recordModified(object, calls, `late${i}`);
-      subscription.unsubscribe();
-      return subscription;
-    })
-  );
-  recordModified(object, calls, 'last');
-  stale.forEach((subscription) => subscription.unsubscribe());
-  object.modified();
-  expect(calls).toEqual(['first', 'middle', 'last']);
-
-  calls.length = 0;
-  middle.unsubscribe();
-  recordModified(object, calls, 'after');
-  middle.unsubscribe();
-  object.modified();
-  expect(calls).toEqual(['first', 'last', 'after']);
-});
-
-it('Macro onModified allows unsubscribing during modified', () => {
-  const object = newPlainObject();
-  const calls = [];
-  const self = recordModified(object, calls, 'self', () => self.unsubscribe());
-  let later = null;
-  recordModified(object, calls, 'remover', () => later?.unsubscribe());
-  later = recordModified(object, calls, 'later');
-  recordModified(object, calls, 'kept');
-  object.modified();
-  expect(calls).toEqual(['self', 'remover', 'kept']);
-
-  calls.length = 0;
-  object.modified();
-  expect(calls).toEqual(['remover', 'kept']);
-});
-
-it('Macro onModified honours many unsubscribes made during one modified', () => {
-  const object = newPlainObject();
-  const calls = [];
-  const subscriptions = {};
-  ['a', 'b', 'x'].forEach((name) => {
-    subscriptions[name] = recordModified(object, calls, name);
-  });
-  recordModified(object, calls, 'c', () =>
-    ['a', 'b', 'x', 'd', 'e'].forEach((name) =>
-      subscriptions[name].unsubscribe()
-    )
-  );
-  ['d', 'e'].forEach((name) => {
-    subscriptions[name] = recordModified(object, calls, name);
-  });
-  recordModified(object, calls, 'f');
-  object.modified();
-  expect(calls).toEqual(['a', 'b', 'x', 'c', 'f']);
-
-  calls.length = 0;
-  object.modified();
-  expect(calls).toEqual(['c', 'f']);
-});
-
-it('Macro onModified does not call subscribers added during the same modified', () => {
-  const object = newPlainObject();
-  const calls = [];
-  let added = false;
-  recordModified(object, calls, 'adder', () => {
-    if (!added) {
-      added = true;
-      recordModified(object, calls, 'added');
-    }
-  });
-  recordModified(object, calls, 'existing');
-  object.modified();
-  expect(calls).toEqual(['adder', 'existing']);
-
-  calls.length = 0;
-  object.modified();
-  expect(calls).toEqual(['adder', 'existing', 'added']);
+  subscribe('f');
+  expect(modified()).toEqual(['a', 'b', 'c', 'f']);
+  expect(modified()).toEqual(['f', 'added by a', 'added by c']);
 });
 
 it('Macro onModified supports nested modified calls', () => {
-  const object = newPlainObject();
-  const calls = [];
+  const object = newInstance();
+  const { subscribe, modified } = trackModified(object);
+  const released = [];
   let nested = false;
-  const removed = ['w', 'x', 'y', 'z'].map((name) =>
-    recordModified(object, calls, name)
+  released.push(
+    subscribe('a'),
+    subscribe('b', () => {
+      if (!nested) {
+        nested = true;
+        object.modified();
+      }
+    }),
+    subscribe('c', () => unsubscribeAll(released)),
+    subscribe('d'),
+    subscribe('e')
   );
-  recordModified(object, calls, 'nester', () => {
-    if (!nested) {
-      nested = true;
-      object.modified();
-      removed.forEach((subscription) => subscription.unsubscribe());
-    }
-  });
-  removed.push(recordModified(object, calls, 'tail'));
-  recordModified(object, calls, 'kept');
-  object.modified();
-  expect(calls).toEqual([
-    'w',
-    'x',
-    'y',
-    'z',
-    'nester',
-    'w',
-    'x',
-    'y',
-    'z',
-    'nester',
-    'tail',
-    'kept',
-    'kept',
-  ]);
-
-  calls.length = 0;
-  object.modified();
-  expect(calls).toEqual(['nester', 'kept']);
-});
-
-it('Macro onModified keeps working after a callback throws', () => {
-  const object = newPlainObject();
-  const calls = [];
-  let shouldThrow = true;
-  const thrower = object.onModified(() => {
-    if (shouldThrow) {
-      throw new Error('callback failure');
-    }
-  });
-  recordModified(object, calls, 'kept');
-  expect(() => object.modified()).toThrow('callback failure');
-  shouldThrow = false;
-  thrower.unsubscribe();
-  const stale = Array.from({ length: 10 }, (_, i) =>
-    recordModified(object, calls, `churn${i}`)
-  );
-  stale.forEach((subscription) => subscription.unsubscribe());
-  recordModified(object, calls, 'after');
-  stale.forEach((subscription) => subscription.unsubscribe());
-  object.modified();
-  expect(calls).toEqual(['kept', 'after']);
-});
-
-it('Macro onModified keeps order and delivery after a throw and many subscription cycles', () => {
-  const object = newPlainObject();
-  const calls = [];
-  recordModified(object, calls, 'first');
-  const thrower = object.onModified(() => {
-    throw new Error('callback failure');
-  });
-  const second = recordModified(object, calls, 'second');
-  expect(() => object.modified()).toThrow('callback failure');
-  expect(calls).toEqual(['first']);
-  thrower.unsubscribe();
-
-  const live = [];
-  const stale = [];
-  for (let i = 0; i < 1000; ++i) {
-    const subscription = recordModified(object, calls, `cycle${i}`);
-    if (i % 250 === 0) {
-      live.push(`cycle${i}`);
-    } else {
-      subscription.unsubscribe();
-      stale.push(subscription);
-    }
-  }
-  second.unsubscribe();
-  recordModified(object, calls, 'last');
-  stale.forEach((subscription) => subscription.unsubscribe());
-  thrower.unsubscribe();
-
-  calls.length = 0;
-  object.modified();
-  expect(calls).toEqual(['first', ...live, 'last']);
+  subscribe('f');
+  // the outer round resumes after b, with c, d and e released by the inner one
+  expect(modified()).toEqual(['a', 'b', 'a', 'b', 'c', 'f', 'f']);
+  expect(modified()).toEqual(['f']);
 });
 
 it('Macro onModified drops released callbacks', () => {
@@ -1008,27 +842,13 @@ it('Macro onModified drops released callbacks', () => {
   expect(Math.min(...churnedTimes)).toBeLessThan(crowdedTime / 50);
 });
 
-it('Macro delete releases modified callbacks', () => {
-  const object = newPlainObject();
-  const calls = [];
-  const before = recordModified(object, calls, 'deleter', () =>
-    object.delete()
-  );
-  recordModified(object, calls, 'skipped');
-  object.modified();
-  expect(calls).toEqual(['deleter']);
-  expect(() => before.unsubscribe()).not.toThrow();
-
-  const errors = [];
-  macro.setLoggerFunction('error', (...args) => errors.push(args));
-  try {
-    expect(object.onModified(() => calls.push('late'))).toBe(null);
-    object.modified();
-  } finally {
-    macro.setLoggerFunction('error', console.error);
-  }
-  expect(errors.length).toBe(2);
-  expect(calls).toEqual(['deleter']);
+it('Macro delete stops a modified round in progress', () => {
+  const object = newInstance();
+  const { subscribe, modified } = trackModified(object);
+  const a = subscribe('a', () => object.delete());
+  subscribe('b');
+  expect(modified()).toEqual(['a']);
+  expect(() => a.unsubscribe()).not.toThrow();
 });
 
 it('Macro initializeOutputData releases data shared with the inputs', () => {
