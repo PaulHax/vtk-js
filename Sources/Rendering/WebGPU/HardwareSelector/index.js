@@ -311,7 +311,12 @@ function vtkWebGPUHardwareSelector(publicAPI, model) {
     // then we can do this in core
     model._WebGPURenderWindow.getRenderable().preRender();
 
-    if (!(await model._WebGPURenderWindow.initialize())) {
+    // Capture in this call when the device is there, so that the scene is
+    // captured as the caller set it up.
+    if (
+      !model._WebGPURenderWindow.getInitialized() &&
+      !(await model._WebGPURenderWindow.initialize())
+    ) {
       return false;
     }
 
