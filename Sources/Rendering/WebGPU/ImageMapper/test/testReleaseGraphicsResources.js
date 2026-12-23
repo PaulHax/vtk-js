@@ -1,27 +1,18 @@
-import { it, expect } from 'vitest';
+import { it } from 'vitest';
 
-import testUtils, {
-  countDifferingPixels,
-} from 'vtk.js/Sources/Testing/testUtils';
+import { expectSameWebGPUImageAfterRelease } from 'vtk.js/Sources/Testing/renderTestUtils';
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkImageMapper from 'vtk.js/Sources/Rendering/Core/ImageMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
-import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
-import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
-import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 
 const dims = [32, 32];
 
-function countColors({ data }) {
-  return new Set(new Uint32Array(data.buffer)).size;
-}
-
 // Left half holds label 1, right half label 2, with a background border.
-function createSlice(gc) {
+function createSlice(gc, useLabelOutline) {
   const values = new Uint8Array(dims[0] * dims[1]);
   for (let j = 4; j < dims[1] - 4; j++) {
     for (let i = 4; i < dims[0] - 4; i++) {
@@ -52,63 +43,22 @@ function createSlice(gc) {
   property.setPiecewiseFunction(opacity);
   property.setUseLookupTableScalarRange(true);
   property.setInterpolationTypeToNearest();
+  property.setUseLabelOutline(useLabelOutline);
+  property.setLabelOutlineThickness([2, 4]);
+  property.setLabelOutlineOpacity([1.0, 0.9]);
   return actor;
 }
 
 it.skipIf(!__VTK_TEST_WEBGPU__).each([
-  ['transfer functions', false],
-  ['a label outline', true],
+  ['transfer functions', 'the same device', false, true],
+  ['transfer functions', 'a new device', false, false],
+  ['a label outline', 'the same device', true, true],
+  ['a label outline', 'a new device', true, false],
 ])(
-  'Test WebGPU ImageMapper draws a slice with %s the same after a graphics release',
-  async (_name, useLabelOutline) => {
-    const gc = testUtils.createGarbageCollector();
-    const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
-    const renderer = gc.registerResource(vtkRenderer.newInstance());
-    renderWindow.addRenderer(renderer);
-    renderer.setBackground(0.3, 0.3, 0.3);
-
-    const actor = createSlice(gc);
-    if (useLabelOutline) {
-      actor.getProperty().setUseLabelOutline(true);
-      actor.getProperty().setLabelOutlineThickness([2, 4]);
-      actor.getProperty().setLabelOutlineOpacity([1.0, 0.9]);
-    }
-    renderer.addActor(actor);
-    renderer.getActiveCamera().setParallelProjection(true);
-    renderer.resetCamera();
-
-    // The view does not own its configuration, so the device outlives the
-    // release and the same one draws both images.
-    const configuration = vtkWebGPUConfiguration.newInstance();
-    const view = gc.registerResource(
-      renderWindow.newAPISpecificView('WebGPU', {
-        webGPUConfiguration: configuration,
-      })
-    );
-    view.setContainer(testUtils.createRenderContainer(gc));
-    renderWindow.addView(view);
-    view.setSize(200, 200);
-
-    try {
-      const beforeRelease = view.captureNextImage();
-      renderWindow.render();
-      const expected = await testUtils.getImageDataFromURI(await beforeRelease);
-      expect(countColors(expected)).toBeGreaterThan(2);
-
-      view.releaseGraphicsResources();
-
-      const device = configuration.getDevice();
-      device.pushErrorScope('validation');
-      const afterRelease = view.captureNextImage();
-      renderWindow.render();
-      const image = await testUtils.getImageDataFromURI(await afterRelease);
-      const error = await device.popErrorScope();
-      expect(error?.message).toBeUndefined();
-      expect(countDifferingPixels(image, expected)).toBe(0);
-    } finally {
-      gc.releaseResources();
-      configuration.finalize();
-      configuration.delete();
-    }
-  }
+  'Test WebGPU ImageMapper draws a slice with %s the same after a graphics release, on %s',
+  (_look, _device, useLabelOutline, keepDevice) =>
+    expectSameWebGPUImageAfterRelease(
+      (gc) => createSlice(gc, useLabelOutline),
+      { keepDevice }
+    )
 );
