@@ -34,8 +34,8 @@ export interface ISkyboxReaderInitialValues {
   faceMapping?: ISkyboxFaceMapping[];
 
   /**
-   * Data access helper used to fetch the zip. It has no accessor, so it can
-   * only be provided through the initial values.
+   * Data access helper used to fetch the zip, the http one by default. It has
+   * no accessor, so it can only be provided through the initial values.
    */
   dataAccessHelper?:
     | HtmlDataAccessHelper
