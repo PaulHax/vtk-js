@@ -364,20 +364,18 @@ export function obj(publicAPI = {}, model = {}) {
   };
 
   // Add serialization support
-  publicAPI.getState = (
-    { preserveTypedArrays = false } = {},
-    _ancestors = new WeakSet()
-  ) => {
+  let serializing = false;
+  publicAPI.getState = ({ preserveTypedArrays = false } = {}) => {
     if (model.deleted) {
       return null;
     }
     // Break reference cycles: an object already being serialized higher up
     // the call chain serializes as null, like a deleted object. Shared
     // references that do not cycle serialize at every occurrence.
-    if (_ancestors.has(model)) {
+    if (serializing) {
       return null;
     }
-    _ancestors.add(model);
+    serializing = true;
     try {
       const options = { preserveTypedArrays };
       const jsonArchive = { ...model, vtkClass: publicAPI.getClassName() };
@@ -391,13 +389,10 @@ export function obj(publicAPI = {}, model = {}) {
         ) {
           delete jsonArchive[keyName];
         } else if (jsonArchive[keyName].isA) {
-          jsonArchive[keyName] = jsonArchive[keyName].getState(
-            options,
-            _ancestors
-          );
+          jsonArchive[keyName] = jsonArchive[keyName].getState(options);
         } else if (Array.isArray(jsonArchive[keyName])) {
           jsonArchive[keyName] = jsonArchive[keyName].map((item) =>
-            item && item.isA ? item.getState(options, _ancestors) : item
+            item && item.isA ? item.getState(options) : item
           );
         } else if (isTypedArray(jsonArchive[keyName])) {
           if (!preserveTypedArrays) {
@@ -422,7 +417,7 @@ export function obj(publicAPI = {}, model = {}) {
 
       return sortedObj;
     } finally {
-      _ancestors.delete(model);
+      serializing = false;
     }
   };
 

@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 
 // ----------------------------------------------------------------------------
 // vtkCycleNode: minimal vtkObject that references other vtkObjects
@@ -66,4 +67,30 @@ it('Test getState serializes shared references that are not cycles', () => {
   expect(state.list[1].vtkClass, 'the second occurrence serializes too').toBe(
     'vtkCycleNode'
   );
+});
+
+it('Test getState breaks reference cycles through a getState override', () => {
+  // Point data wraps getState() and passes on only the documented argument.
+  const polyData = vtkPolyData.newInstance();
+  polyData.getPointData().set({ dataset: polyData }, true);
+
+  const { pointData } = polyData.getState();
+  expect(pointData.vtkClass).toBe('vtkDataSetAttributes');
+  expect(pointData.dataset, 'the back reference serializes as null').toBeNull();
+});
+
+it('Test getState works again after an exception', () => {
+  const a = newInstance();
+  const b = newInstance();
+  a.setOther(b);
+  b.setOther({
+    isA: () => true,
+    getState: () => {
+      throw new Error('cannot serialize');
+    },
+  });
+  expect(() => a.getState()).toThrow('cannot serialize');
+
+  b.setOther(null);
+  expect(a.getState()?.other?.vtkClass).toBe('vtkCycleNode');
 });
