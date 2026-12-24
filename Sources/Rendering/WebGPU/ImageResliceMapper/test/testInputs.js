@@ -73,6 +73,26 @@ async function drawSlice(createImages, opacities = []) {
 }
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'reslices an image in place wherever its extent starts',
+  async () => {
+    const drawTwo = (start1, start2) =>
+      drawSlice((gc) => [
+        createImage(gc, 3, start1),
+        createImage(gc, 5, start2),
+      ]);
+    const expected = await drawTwo([0, 0, 0], [0, 0, 0]);
+    expect(new Set(new Uint32Array(expected.data.buffer)).size).toBeGreaterThan(
+      20
+    );
+
+    const first = await drawTwo([9, -7, 3], [0, 0, 0]);
+    expect(countDifferingPixels(first, expected)).toBe(0);
+    const second = await drawTwo([0, 0, 0], [-4, 12, 1]);
+    expect(countDifferingPixels(second, expected)).toBe(0);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'draws an input without a color function in gray, alone or with others',
   async () => {
     const start = [0, 0, 0];

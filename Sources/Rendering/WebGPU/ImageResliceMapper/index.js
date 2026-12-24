@@ -726,22 +726,31 @@ function buildDependentComponentSampleLines(textureChannelMode) {
   }
 }
 
+// World to texture coordinates of an image, whose extent can start anywhere
+function computeWorldToTexture(out, imageData) {
+  const extent = imageData.getExtent();
+  mat4.translate(out, imageData.getIndexToWorld(), [
+    extent[0] - 0.5,
+    extent[2] - 0.5,
+    extent[4] - 0.5,
+  ]);
+  mat4.scale(out, out, imageData.getDimensions());
+  return mat4.invert(out, out);
+}
+
 function updateResliceMatrixUBO(model) {
-  const image = model.currentInput;
-  mat4.copy(tmpMat4, image.getIndexToWorld());
-  mat4.translate(tmpMat4, tmpMat4, [-0.5, -0.5, -0.5]);
-  mat4.scale(tmpMat4, tmpMat4, image.getDimensions());
-  mat4.invert(tmpMat4, tmpMat4);
-  model.UBO.setArray('SCTCMatrix', tmpMat4);
+  model.UBO.setArray(
+    'SCTCMatrix',
+    computeWorldToTexture(tmpMat4, model.currentInput)
+  );
 
   for (let i = 1; i < MAX_TEXTURE_INPUTS; i++) {
     const imageData = model.currentValidInputs[i]?.imageData;
     if (imageData) {
-      mat4.copy(tmpMat4, imageData.getIndexToWorld());
-      mat4.translate(tmpMat4, tmpMat4, [-0.5, -0.5, -0.5]);
-      mat4.scale(tmpMat4, tmpMat4, imageData.getDimensions());
-      mat4.invert(tmpMat4, tmpMat4);
-      model.UBO.setArray(getWCTCMatrixName(i), tmpMat4);
+      model.UBO.setArray(
+        getWCTCMatrixName(i),
+        computeWorldToTexture(tmpMat4, imageData)
+      );
     } else {
       model.UBO.setArray(getWCTCMatrixName(i), mat4.identity(tmpMat4));
     }
