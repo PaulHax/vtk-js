@@ -87,10 +87,23 @@ export interface vtkViewProxy extends VtkProxy {
 
 export interface IViewProxyInitialValues {
   annotationOpacity?: number;
+  /**
+   * The axis that the camera looks along: 0 for X, 1 for Y or 2 for Z.
+   */
+  axis?: 0 | 1 | 2;
   disableAnimation?: boolean;
+  /**
+   * The side of the focal point that the camera is on: 1 for the positive end
+   * of the axis, -1 for the negative one.
+   */
+  orientation?: -1 | 1;
   orientationAxesType?: string;
   presetToOrientationAxes?: any;
   resetCameraOnFirstRender?: boolean;
+  /**
+   * The view-up of the camera. It must not be parallel to the axis.
+   */
+  viewUp?: Vector3;
 }
 
 export function newInstance(
