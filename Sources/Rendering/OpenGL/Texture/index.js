@@ -417,7 +417,6 @@ function vtkOpenGLTexture(publicAPI, model) {
       }
       model.context.deleteTexture(model.handle);
       model._prevTexParams = null;
-      model._compressedUploadContext = null;
       model.handle = 0;
       model.numberOfDimensions = 0;
       model.target = 0;
@@ -432,6 +431,8 @@ function vtkOpenGLTexture(publicAPI, model) {
       model.maxLevel = 1000;
       model.allocatedGPUMemoryInBytes = 0;
     }
+    // A failed upload has no handle, but may succeed with another renderable
+    model._compressedUploadContext = null;
     if (model.shaderProgram) {
       model.shaderProgram.releaseGraphicsResources(rwin);
       model.shaderProgram = null;

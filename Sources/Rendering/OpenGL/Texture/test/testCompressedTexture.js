@@ -561,6 +561,33 @@ describe('vtkOpenGLTexture compressed uploads', () => {
     macro.setLoggerFunction('error', null);
   });
 
+  it('uploads the older payload of another texture after a failed one', () => {
+    const etcOnly = makeContext({
+      extensions: {
+        WEBGL_compressed_texture_etc: EXTENSIONS.WEBGL_compressed_texture_etc,
+      },
+    });
+    const etcRenderWindow = makeRenderWindow(etcOnly);
+    openGLTexture.setOpenGLRenderWindow(etcRenderWindow);
+    macro.setLoggerFunction('error', () => {});
+    onTestFinished(() => macro.setLoggerFunction('error', console.error));
+    const [decodable, undecodable] = ['etc2-rgba8', 'bc7'].map((format) => {
+      const renderable = vtkTexture.newInstance();
+      renderable.setCompressedData(makePayload(format));
+      return renderable;
+    });
+
+    openGLTexture.setRenderable(undecodable);
+    openGLTexture.render(etcRenderWindow);
+    expect(openGLTexture.getHandle()).toBe(0);
+
+    openGLTexture.releaseGraphicsResources(etcRenderWindow);
+    openGLTexture.setRenderable(decodable);
+    openGLTexture.render(etcRenderWindow);
+    expect(openGLTexture.getHandle()).not.toBe(0);
+    expect(etcOnly.compressedTexImage2D).toHaveBeenCalledTimes(3);
+  });
+
   it('re-sends sampler state without re-uploading the compressed payload', () => {
     const renderable = vtkTexture.newInstance();
     renderable.setCompressedData(makePayload());
