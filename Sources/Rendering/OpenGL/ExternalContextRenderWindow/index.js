@@ -225,12 +225,13 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   };
 
   publicAPI.renderExternal = (hostState) => {
-    publicAPI.prepareExternalRender(hostState);
     inExternalRender = true;
-    renderRequestedDuringExternal = false;
     try {
+      publicAPI.prepareExternalRender(hostState);
       if (model.renderable) {
         model.renderable.preRender?.();
+        // What was requested until now, say by a resize, is in this frame
+        renderRequestedDuringExternal = false;
         superTraverseAllPasses();
       }
     } finally {

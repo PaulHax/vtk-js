@@ -1,5 +1,7 @@
 import { it, expect } from 'vitest';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  countDifferingPixels,
+} from 'vtk.js/Sources/Testing/testUtils';
 
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
@@ -15,6 +17,7 @@ import { GET_UNDERLYING_CONTEXT } from 'vtk.js/Sources/Rendering/OpenGL/RenderWi
 import createExternalContextWindow, {
   attachExternalWindow,
   createHostContext,
+  paintHost,
 } from './helpers';
 
 import baseline from '../../../Core/RenderWindow/test/testMultipleRenderers.png';
@@ -362,6 +365,37 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       hostRenderRequests,
       'a render without mid-render requests forwards nothing'
     ).toBe(1);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([[false], [true]])(
+  'Test external context render window draws once when a resize listener renders, redirected %s',
+  (redirected) => {
+    const gc = testUtils.createGarbageCollector();
+    const { gl, externalWindow, renderWindow, renderer } =
+      createExternalContextWindow(gc);
+    externalWindow.setAutoClear(false);
+    // drawn twice, a translucent actor is more opaque
+    renderer.getActors()[0].getProperty().setOpacity(0.5);
+    let hostRenderRequests = 0;
+    if (redirected) {
+      externalWindow.setRenderCallback(() => {
+        hostRenderRequests += 1;
+      });
+    }
+
+    gl.canvas.width = 300;
+    const picture = paintHost(gl, externalWindow);
+    gl.canvas.width = 400;
+    paintHost(gl, externalWindow);
+    externalWindow.onWindowResizeEvent(() => renderWindow.render());
+    gl.canvas.width = 300;
+    expect(countDifferingPixels(paintHost(gl, externalWindow), picture)).toBe(
+      0
+    );
+    expect(hostRenderRequests).toBe(0);
 
     gc.releaseResources();
   }
