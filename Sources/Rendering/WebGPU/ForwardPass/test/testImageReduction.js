@@ -722,15 +722,22 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
-it.skipIf(!__VTK_TEST_WEBGPU__).each([4 / 3, 2, 3])(
-  'renderers whose shared edges lie inside a texel keep their own colors at a factor of %f',
-  async (factor) => {
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  [WIDTH, 4 / 3],
+  [WIDTH, 2],
+  [WIDTH, 3],
+  // In single precision, the scale moves this edge past a texel center.
+  [202, 4],
+])(
+  'renderers whose shared edges lie inside a texel keep their own colors at %i pixels and a factor of %f',
+  async (width, factor) => {
     const gc = testUtils.createGarbageCollector();
     try {
       const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+      const split = 101 / width;
       [
-        [0, 0, 0.505, 0.5],
-        [0.505, 0, 1, 0.5],
+        [0, 0, split, 0.5],
+        [split, 0, 1, 0.5],
         [0, 0.5, 1, 1],
       ].forEach((viewport, i) =>
         renderWindow.addRenderer(
@@ -743,6 +750,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([4 / 3, 2, 3])(
         )
       );
       const { view, forwardPass } = await createView(gc, renderWindow);
+      view.setSize(width, HEIGHT);
       const scene = { renderWindow, view };
       const full = show(scene);
       forwardPass.setImageReductionFactor(factor);

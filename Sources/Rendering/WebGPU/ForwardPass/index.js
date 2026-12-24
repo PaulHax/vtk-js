@@ -71,6 +71,7 @@ fn main(
   // keeping the filter footprint on texel centers inside the renderer's
   // rectangle so that it never reads texels the frame did not draw. An edge
   // inside a texel leaves the texel to the renderer that covers its center.
+  // The 0.001 keeps rounding in the scale from moving an edge past a center.
   let renderScale = rendererUBO.renderScale;
   let first = ceil(rendererUBO.viewportOrigin * renderScale -
     vec2<f32>(0.501));
