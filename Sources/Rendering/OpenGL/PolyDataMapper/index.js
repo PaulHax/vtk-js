@@ -108,9 +108,9 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     }
   }
 
-  publicAPI.prepareGeometry = () => {
+  publicAPI.prepareGeometry = (input = model.renderable.getInputData()) => {
     ensureContext();
-    model.currentInput = model.renderable.getInputData();
+    model.currentInput = input;
     publicAPI.updateBufferObjects(
       model._openGLRenderer.getRenderable(),
       model.openGLActor.getRenderable()

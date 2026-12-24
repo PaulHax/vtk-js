@@ -34,6 +34,10 @@ function vtkOpenGLGlyph3DMapper(publicAPI, model) {
   // Capture 'parentClass' api for internal use
   const superClass = { ...publicAPI };
 
+  // The primitives are those of the glyph source, not of the points
+  publicAPI.prepareGeometry = () =>
+    superClass.prepareGeometry(model.renderable.getInputData(1));
+
   publicAPI.renderPiece = (ren, actor) => {
     publicAPI.invokeEvent(StartEvent);
     if (!model.renderable.getStatic()) {
