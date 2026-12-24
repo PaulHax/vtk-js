@@ -93,6 +93,7 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       vtkErrorMacro('No input!');
       return;
     }
+    model.currentInput = poly;
 
     // The cell array mappers depend on the cell arrays of the input and on
     // the edge visibility only.
@@ -201,6 +202,7 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
 
 const DEFAULT_VALUES = {
   primitives: null,
+  currentInput: null,
 };
 
 // ----------------------------------------------------------------------------
@@ -220,6 +222,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.inputMTime = undefined;
   // the parent node the WebGPU actor was found from
   model.actorParent = null;
+
+  macro.get(publicAPI, model, ['currentInput']);
 
   // Object methods
   vtkWebGPUPolyDataMapper(publicAPI, model);

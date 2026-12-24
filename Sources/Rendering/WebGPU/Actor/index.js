@@ -1,6 +1,7 @@
 import { mat4 } from 'gl-matrix';
 
 import macro from 'vtk.js/Sources/macros';
+import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
 import vtkProp from 'vtk.js/Sources/Rendering/Core/Prop';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 
@@ -43,7 +44,7 @@ function vtkWebGPUActor(publicAPI, model) {
         publicAPI.removeUnusedNodes();
       }
     } else if (model.renderable.getNestedVisibility()) {
-      // After the mapper node built, so the input is up to date.
+      // After the mapper node built, so its input is up to date.
       updateBufferShift();
     }
   };
@@ -149,37 +150,26 @@ function vtkWebGPUActor(publicAPI, model) {
   // The shift changes only in the build pass, never in getKeyMatrices.
   publicAPI.getBufferShift = () => model.bufferShift;
 
-  // Buffers store model coordinates relative to the center of the mapper's
-  // bounds, updated once per frame. The shift depends only on the geometry,
-  // so moving the camera or the actor never repacks vertices; the matrices
-  // carry those changes.
+  // Buffers store model coordinates relative to the center of the points that
+  // the mapper node packs, for glyphs those of the source. The shift depends
+  // only on these points, so moving the camera, the actor or the glyphs never
+  // repacks vertices; the matrices carry those changes.
   function updateBufferShift() {
-    // The center comes from the bounds, which change only with the mapper or
-    // its input.
-    const mapper = model.renderable.getMapper();
-    const input = mapper?.getInputData?.();
-    const boundsInputs = model.boundsInputs;
-    const mapperTime = mapper?.getMTime();
-    const mapperNode = model.children[0];
-    const inputTime = mapperNode?.getDataSetMTime
-      ? mapperNode.getDataSetMTime(input)
-      : input?.getMTime?.();
-    if (
-      boundsInputs[0] === mapper &&
-      boundsInputs[1] === mapperTime &&
-      boundsInputs[2] === input &&
-      boundsInputs[3] === inputTime
-    ) {
+    const points = model.children[0]?.getCurrentInput?.()?.getPoints();
+    // Modified times are unique, so this one also tells the points apart.
+    const pointsTime = points?.getMTime() ?? 0;
+    if (model.shiftTime === pointsTime) {
       return;
     }
-    boundsInputs[0] = mapper;
-    boundsInputs[1] = mapperTime;
-    boundsInputs[2] = input;
-    boundsInputs[3] = inputTime;
-    const center = mapper?.getCenter?.() ?? [0, 0, 0];
+    model.shiftTime = pointsTime;
+    const center = points
+      ? vtkBoundingBox.getCenter(points.getBounds())
+      : [0, 0, 0];
     for (let axis = 0; axis < 3; axis++) {
-      if (model.bufferShift[axis] !== -center[axis]) {
-        model.bufferShift[axis] = -center[axis];
+      // One point at infinity must not take the others along.
+      const shift = Number.isFinite(center[axis]) ? -center[axis] : 0;
+      if (model.bufferShift[axis] !== shift) {
+        model.bufferShift[axis] = shift;
         shiftChanged = true;
       }
     }
@@ -273,8 +263,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   macro.get(publicAPI, model, ['propID', 'keyMatricesTime']);
 
   model.bufferShift = [0, 0, 0, 0];
-  // mapper, mapper mtime, input, input mtime of the current buffer shift
-  model.boundsInputs = [];
+  // the modified time of the points that the buffer shift was made for
+  model.shiftTime = 0;
   // the parent node the WebGPU renderer and render window were found from
   model.contextParent = null;
 
