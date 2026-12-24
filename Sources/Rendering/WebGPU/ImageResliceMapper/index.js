@@ -1463,7 +1463,6 @@ export function extend(publicAPI, model, initialValues = {}) {
     const colorArray = model.colorLUTArray;
     const tmpTable = model.colorTmpTable;
     const rowStride = model.rowLength * 4;
-    colorArray.fill(0);
 
     for (let c = 0; c < numIComps; c++) {
       const property = getInputProperty(
@@ -1474,20 +1473,23 @@ export function extend(publicAPI, model, initialValues = {}) {
       if (cfun) {
         const cRange = cfun.getRange();
         cfun.getTable(cRange[0], cRange[1], model.rowLength, tmpTable, 1);
-        const componentOffset = c * rowStride * 2;
-        for (let i = 0; i < model.rowLength; i++) {
-          const idx = componentOffset + i * 4;
-          const nextRowIdx = idx + rowStride;
-          colorArray[idx] = 255.0 * tmpTable[i * 3];
-          colorArray[idx + 1] = 255.0 * tmpTable[i * 3 + 1];
-          colorArray[idx + 2] = 255.0 * tmpTable[i * 3 + 2];
-          colorArray[idx + 3] = 255.0;
-          colorArray[nextRowIdx] = colorArray[idx];
-          colorArray[nextRowIdx + 1] = colorArray[idx + 1];
-          colorArray[nextRowIdx + 2] = colorArray[idx + 2];
-          colorArray[nextRowIdx + 3] = colorArray[idx + 3];
-        }
       }
+      const componentOffset = c * rowStride * 2;
+      for (let i = 0; i < model.rowLength; i++) {
+        const idx = componentOffset + i * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          // Without a function the window and level give a gray value
+          colorArray[idx + channel] =
+            255.0 *
+            (cfun ? tmpTable[i * 3 + channel] : i / (model.rowLength - 1));
+        }
+        colorArray[idx + 3] = 255.0;
+      }
+      colorArray.copyWithin(
+        componentOffset + rowStride,
+        componentOffset,
+        componentOffset + rowStride
+      );
     }
 
     const newTex = model.device.getTextureManager().getTexture({
