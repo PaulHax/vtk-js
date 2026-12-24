@@ -114,7 +114,7 @@ async function expectCenter(scene, expected) {
 }
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'WebGPU meshes follow edited, added and removed lights',
+  'WebGPU meshes follow edited, added, switched and removed lights',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
@@ -130,8 +130,16 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       scene.renderer.addLight(second);
       await expectCenter(scene, YELLOW);
 
+      // Dim, so that a light that is counted twice shows
+      second.setIntensity(0.4);
+      first.setSwitch(false);
+      await expectCenter(scene, [102, 0, 0]);
+
+      first.setSwitch(true);
+      await expectCenter(scene, [102, 255, 0]);
+
       scene.renderer.removeLight(first);
-      await expectCenter(scene, RED);
+      await expectCenter(scene, [102, 0, 0]);
     } finally {
       gc.releaseResources();
     }
