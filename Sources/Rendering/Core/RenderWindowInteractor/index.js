@@ -11,10 +11,21 @@ const { vtkWarningMacro, vtkErrorMacro, normalizeWheel, vtkOnceErrorMacro } =
 // Global methods
 // ----------------------------------------------------------------------------
 
+// Spin amount (in normalized wheel units) needed to trigger a buffered wheel event.
+const SCROLL_THRESHOLD = 1;
+
 const EMPTY_MOUSE_EVENT = {
   ctrlKey: false,
   altKey: false,
   shiftKey: false,
+};
+
+// Bitmask values used in PointerEvent.buttons.
+const MOUSE_BUTTON_BITMASK = {
+  NONE: 0,
+  LEFT: 1,
+  RIGHT: 2,
+  MIDDLE: 4,
 };
 
 const deviceInputMap = {
@@ -110,11 +121,17 @@ function vtkRenderWindowInteractor(publicAPI, model) {
   // Factor to apply on wheel spin.
   let wheelCoefficient = 1;
 
+  // Accumulates fractional spinY deltas when mouseWheelSpinYBuffering is enabled.
+  let scrollBuffer = 0;
+
+  let wheelTimeoutID = 0;
+
   // Track mouse button bitmask for detecting chorded button interactions.
   // Per W3C Pointer Events spec §10, pointerdown/pointerup only fire for the
   // first press / last release. Chorded (additional) button changes while
   // another button is held are signaled via pointermove with updated `buttons`.
   let previousMouseButtons = 0;
+  let externalButtons = 0;
 
   // Tap / LongTap gesture tracking for touch and pen pointers.
   let tapInformation = { timer: null, pointerId: null };
@@ -320,9 +337,10 @@ function vtkRenderWindowInteractor(publicAPI, model) {
   const _unbindEvents = () => {
     // Clear any previous timeouts and state variables that control mouse / touchpad behavior.
     clearTimeout(model.moveTimeoutID);
-    clearTimeout(model.wheelTimeoutID);
+    clearTimeout(wheelTimeoutID);
     model.moveTimeoutID = 0;
-    model.wheelTimeoutID = 0;
+    wheelTimeoutID = 0;
+    scrollBuffer = 0;
     wheelCoefficient = 1.0;
 
     const { container } = model;
@@ -451,25 +469,35 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     }
   };
 
-  function handleChordedButtons(callData, previous, current) {
+  function handleChordedButtons(callData, previous, current, ignore = 0) {
+    const { LEFT, MIDDLE, RIGHT } = MOUSE_BUTTON_BITMASK;
     /* eslint-disable no-bitwise */
-    if ((previous & ~current & 1) !== 0)
+    if ((previous & ~current & LEFT & ~ignore) !== 0)
       publicAPI.leftButtonReleaseEvent(callData);
-    if ((previous & ~current & 4) !== 0)
+    if ((previous & ~current & MIDDLE & ~ignore) !== 0)
       publicAPI.middleButtonReleaseEvent(callData);
-    if ((previous & ~current & 2) !== 0)
+    if ((previous & ~current & RIGHT & ~ignore) !== 0)
       publicAPI.rightButtonReleaseEvent(callData);
-    if ((~previous & current & 1) !== 0)
+    if ((~previous & current & LEFT & ~ignore) !== 0)
       publicAPI.leftButtonPressEvent(callData);
-    if ((~previous & current & 4) !== 0)
+    if ((~previous & current & MIDDLE & ~ignore) !== 0)
       publicAPI.middleButtonPressEvent(callData);
-    if ((~previous & current & 2) !== 0)
+    if ((~previous & current & RIGHT & ~ignore) !== 0)
       publicAPI.rightButtonPressEvent(callData);
     /* eslint-enable no-bitwise */
   }
 
   publicAPI.handlePointerUp = (event) => {
-    if (pointerCache.has(event.pointerId)) {
+    const buttonBitMap = [
+      MOUSE_BUTTON_BITMASK.LEFT,
+      MOUSE_BUTTON_BITMASK.MIDDLE,
+      MOUSE_BUTTON_BITMASK.RIGHT,
+    ];
+    const buttonBit = buttonBitMap[event.button] ?? MOUSE_BUTTON_BITMASK.NONE;
+
+    /* eslint-disable no-bitwise */
+    if (pointerCache.has(event.pointerId) || externalButtons & buttonBit) {
+      /* eslint-enable no-bitwise */
       if (model.preventDefaultOnPointerUp) {
         preventDefault(event);
       }
@@ -484,24 +512,21 @@ function vtkRenderWindowInteractor(publicAPI, model) {
           break;
         case 'mouse':
         default: {
-          // buttons bitmask: 1=left, 4=middle, 2=right
-          const buttonBitMap = [1, 4, 2];
-          const buttonBit = buttonBitMap[event.button] ?? 0;
           const callData = {
             ...getModifierKeysFor(event),
             position: getScreenEventPositionFor(event),
             deviceType: getDeviceTypeFor(event),
           };
           // Mask out the primary button — handleMouseUp handles it below.
-          /* eslint-disable no-bitwise */
           handleChordedButtons(
             callData,
-            previousMouseButtons & ~buttonBit,
-            event.buttons & ~buttonBit
+            previousMouseButtons,
+            event.buttons,
+            buttonBit
           );
-          /* eslint-enable no-bitwise */
           publicAPI.handleMouseUp(event);
           previousMouseButtons = event.buttons;
+          externalButtons &= ~buttonBit;
           break;
         }
       }
@@ -557,8 +582,22 @@ function vtkRenderWindowInteractor(publicAPI, model) {
             position: getScreenEventPositionFor(event),
             deviceType: getDeviceTypeFor(event),
           };
-          handleChordedButtons(callData, previousMouseButtons, currentButtons);
+          const mousePressOutsideRWI =
+            previousMouseButtons === MOUSE_BUTTON_BITMASK.NONE;
+          if (mousePressOutsideRWI) {
+            // The first button(s) press event was not caught by the RWI,
+            // hence no press/release events must be fired by the chorded button handler.
+            externalButtons = currentButtons;
+          }
+          handleChordedButtons(
+            callData,
+            previousMouseButtons,
+            currentButtons,
+            externalButtons
+          );
           previousMouseButtons = currentButtons;
+          // Stop ignoring the released button(s) if it was released
+          externalButtons &= currentButtons;
         }
         publicAPI.handleMouseMove(event);
         break;
@@ -873,7 +912,7 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     // mouse wheel events have absolute spin values higher than 1.
     // Here the first spin value is "recorded", and used to normalize
     // all the following mouse wheel events.
-    if (model.wheelTimeoutID === 0) {
+    if (wheelTimeoutID === 0) {
       // we attempt to distinguish between trackpads and mice
       // .3 will be larger than the first trackpad event,
       // but small enough to detect some common edge case mice
@@ -887,25 +926,51 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     }
     callData.spinY /= wheelCoefficient;
 
-    if (model.wheelTimeoutID === 0) {
+    if (wheelTimeoutID === 0) {
       publicAPI.startMouseWheelEvent(callData);
-      publicAPI.mouseWheelEvent(callData);
     } else {
-      publicAPI.mouseWheelEvent(callData);
-      clearTimeout(model.wheelTimeoutID);
+      clearTimeout(wheelTimeoutID);
     }
 
-    if (model.mouseScrollDebounceByPass) {
+    let triggerMouseWheelEvent = true;
+
+    if (model.mouseWheelSpinYBuffering) {
+      triggerMouseWheelEvent = false;
+
+      // Reset the buffer when the scroll direction reverses so a direction
+      // change is never delayed by leftover buffer from the previous one.
+      if (
+        scrollBuffer !== 0 &&
+        Math.sign(callData.spinY) !== Math.sign(scrollBuffer)
+      ) {
+        scrollBuffer = 0;
+      }
+      scrollBuffer += callData.spinY;
+
+      if (Math.abs(scrollBuffer) >= SCROLL_THRESHOLD) {
+        callData.spinY = Math.trunc(scrollBuffer);
+        scrollBuffer -= callData.spinY;
+        triggerMouseWheelEvent = true;
+      }
+    }
+
+    if (triggerMouseWheelEvent) {
+      publicAPI.mouseWheelEvent(callData);
+    }
+
+    if (model.wheelEndDebounceDelay === 0) {
       publicAPI.extendAnimation(600);
       publicAPI.endMouseWheelEvent();
-      model.wheelTimeoutID = 0;
+      wheelTimeoutID = 0;
+      scrollBuffer = 0;
     } else {
       // start a timer to keep us animating while we get wheel events
-      model.wheelTimeoutID = setTimeout(() => {
+      wheelTimeoutID = setTimeout(() => {
         publicAPI.extendAnimation(600);
         publicAPI.endMouseWheelEvent();
-        model.wheelTimeoutID = 0;
-      }, 200);
+        wheelTimeoutID = 0;
+        scrollBuffer = 0;
+      }, model.wheelEndDebounceDelay);
     }
   };
 
@@ -978,11 +1043,12 @@ function vtkRenderWindowInteractor(publicAPI, model) {
       publicAPI.recognizeGesture('TouchMove', positions);
     } else if (pointers.length === 1) {
       if (
+        tapInformation.timer !== null &&
         distance2BetweenPositions(
           pointers[0].position,
           model.startingEventPositions[pointers[0].pointerId]
         ) >
-        model.longTapMaximumDistance * model.longTapMaximumDistance
+          model.longTapMaximumDistance * model.longTapMaximumDistance
       ) {
         cancelTapGesture();
       }
@@ -1348,6 +1414,18 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     superClass.delete();
   };
 
+  // mouseScrollDebounceByPass is deprecated; delegate to wheelEndDebounceDelay.
+  publicAPI.getMouseScrollDebounceByPass = () =>
+    model.wheelEndDebounceDelay === 0;
+  publicAPI.setMouseScrollDebounceByPass = (byPass) => {
+    vtkWarningMacro(
+      'mouseScrollDebounceByPass is deprecated. Use wheelEndDebounceDelay instead.'
+    );
+    return publicAPI.setWheelEndDebounceDelay(
+      byPass ? 0 : DEFAULT_VALUES.wheelEndDebounceDelay
+    );
+  };
+
   // Use the Page Visibility API to detect when we switch away from or back to
   // this tab, and reset the animationFrameStart. When tabs are not active, browsers
   // will stop calling requestAnimationFrame callbacks.
@@ -1383,12 +1461,12 @@ const DEFAULT_VALUES = {
   animationRequest: null,
   lastFrameTime: 0.1,
   recentAnimationFrameRate: 10.0,
-  wheelTimeoutID: 0,
   moveTimeoutID: 0,
   lastGamepadValues: {},
   preventDefaultOnPointerDown: false,
   preventDefaultOnPointerUp: false,
-  mouseScrollDebounceByPass: false,
+  wheelEndDebounceDelay: 200,
+  mouseWheelSpinYBuffering: false,
   longTapDuration: 500,
   longTapMaximumDistance: 30,
 };
@@ -1430,7 +1508,8 @@ export function extend(publicAPI, model, initialValues = {}) {
     'picker',
     'preventDefaultOnPointerDown',
     'preventDefaultOnPointerUp',
-    'mouseScrollDebounceByPass',
+    'wheelEndDebounceDelay',
+    'mouseWheelSpinYBuffering',
     'longTapDuration',
     'longTapMaximumDistance',
   ]);

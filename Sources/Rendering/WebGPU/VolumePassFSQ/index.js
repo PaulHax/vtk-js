@@ -5,7 +5,6 @@ import vtkWebGPUUniformBuffer from 'vtk.js/Sources/Rendering/WebGPU/UniformBuffe
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffer';
 import vtkWebGPUSampler from 'vtk.js/Sources/Rendering/WebGPU/Sampler';
-import vtkWebGPUTypes from 'vtk.js/Sources/Rendering/WebGPU/Types';
 import {
   addClipPlaneEntries,
   getClippingPlaneEquationsInCoords,
@@ -1399,15 +1398,14 @@ fn traverseAverage(vTex: texture_3d<f32>, vNum: i32, rowIdx: i32, rayLengthSC: f
   let raySpan = rayBounds.y - rayBounds.x;
   let tfunRows: f32 = f32(textureDimensions(tfunTexture).y);
   let firstValue = getTextureValue(vTex, tpos, vNum);
-  if (raySpan <= 1.0)
+  if (raySpan <= 1.0 && valueWithinIPRange(firstValue, vNum))
   {
     // Match the OpenGL mapper's effective coverage for a subsample projection
     // ray. Its rasterized entry/exit interval is 5/4 of the analytic interval
     // used by this fullscreen WebGPU pass.
-    let thinRayWeight = raySpan * 1.25;
     traverseVals[vNum] = processVolumeSample(
       vTex, fragPos, vNum, rowIdx,
-      minPosSC + rayStepSC * rayBounds.x, tpos, firstValue * thinRayWeight, tfunRows, false);
+      minPosSC + rayStepSC * rayBounds.x, tpos, firstValue, tfunRows, false);
     return;
   }
 
@@ -1439,7 +1437,7 @@ fn traverseAverage(vTex: texture_3d<f32>, vNum: i32, rowIdx: i32, rayLengthSC: f
   let endValue = getTextureValue(vTex, endTpos, vNum);
   if (valueWithinIPRange(endValue, vNum))
   {
-    sum = sum + endValue;
+    sum = sum + endValue * (rayBounds.y - curDist);
     totalWeight = totalWeight + rayBounds.y - curDist;
   }
 
@@ -1487,7 +1485,7 @@ fn traverseAdditive(vTex: texture_3d<f32>, vNum: i32, rowIdx: i32, rayLengthSC: 
   {
     traverseVals[vNum] = processVolumeSample(
       vTex, fragPos, vNum, rowIdx,
-      minPosSC + rayStepSC * rayBounds.x, tpos, firstValue * raySpan, tfunRows, false);
+      minPosSC + rayStepSC * rayBounds.x, tpos, firstValue, tfunRows, false);
     return;
   }
 
@@ -1515,7 +1513,7 @@ fn traverseAdditive(vTex: texture_3d<f32>, vNum: i32, rowIdx: i32, rayLengthSC: 
   let endValue = getTextureValue(vTex, endTpos, vNum);
   if (valueWithinIPRange(endValue, vNum))
   {
-    sum = sum + endValue;
+    sum = sum + endValue * (rayBounds.y - curDist);
   }
   traverseVals[vNum] = processVolumeSample(
     vTex, fragPos, vNum, rowIdx,
@@ -2033,7 +2031,6 @@ function vtkWebGPUVolumePassFSQ(publicAPI, model) {
     const compositeCalls = [];
     const clipInit = [];
     for (let i = 0; i < model.volumes.length; i++) {
-      // todo pass rowPos
       const actor = model.volumes[i].getRenderable();
       const mapper = actor.getMapper();
       const blendMode = mapper.getBlendMode();
@@ -2246,6 +2243,9 @@ function vtkWebGPUVolumePassFSQ(publicAPI, model) {
     // - tfun arrays - renderable/property mtime
 
     let mtime = publicAPI.getMTime();
+    // The LUT row order is part of the texture identity. The key contains each
+    // source function in pass order so that compatible passes share textures.
+    const volumeKeys = [];
     for (let i = 0; i < model.volumes.length; i++) {
       const vol = model.volumes[i].getRenderable();
       const image = vol.getMapper().getInputData();
@@ -2253,25 +2253,25 @@ function vtkWebGPUVolumePassFSQ(publicAPI, model) {
       // vtkVolume.getMTime() does not include the property, and the property
       // does not include the transfer functions, so check them explicitly
       // (the OpenGL mapper does this through transfer function hashes).
-      mtime = Math.max(
-        mtime,
+      const volumeKey = [
         vol.getMTime(),
         vol.getMapper().getMTime(),
         image.getMTime(),
-        vprop.getMTime()
-      );
+        vprop.getMTime(),
+      ];
       const scalars = image.getPointData() && image.getPointData().getScalars();
       const numComp = scalars ? scalars.getNumberOfComponents() : 1;
       const numIComps = vprop.getUseIndependentComponents(numComp)
         ? numComp
         : 1;
       for (let c = 0; c < numIComps; c++) {
-        mtime = Math.max(
-          mtime,
+        volumeKey.push(
           vprop.getRGBTransferFunction(c).getMTime(),
           vprop.getScalarOpacity(c).getMTime()
         );
       }
+      volumeKeys.push(volumeKey.join('.'));
+      mtime = Math.max(mtime, ...volumeKey);
     }
 
     if (
@@ -2380,8 +2380,13 @@ function vtkWebGPUVolumePassFSQ(publicAPI, model) {
       }
     }
 
+    // The sample distance is part of the opacity texture identity. Opacity
+    // depends on the ray step length.
+    const lutKey = `${volumeKeys.join('|')}-${model.numRows}`;
+
     {
       const treq = {
+        hash: `volumeColorLUT-${model.colorRowLength}-${lutKey}`,
         nativeArray: colorArray,
         width: model.colorRowLength,
         height: model.numRows * 2,
@@ -2395,6 +2400,7 @@ function vtkWebGPUVolumePassFSQ(publicAPI, model) {
 
     {
       const treq = {
+        hash: `volumeOpacityLUT-${model.opacityRowLength}-${model.sampleDist}-${lutKey}`,
         nativeArray: opacityArray,
         width: model.opacityRowLength,
         height: model.numRows * 2,
@@ -2772,13 +2778,11 @@ function vtkWebGPUVolumePassFSQ(publicAPI, model) {
       const iComps = vprop.getUseIndependentComponents(numComp);
       const numRowsForVolume = iComps ? numComp : 1;
 
-      // half float?
-      const tformat = model.textureViews[vidx + 4].getTexture().getFormat();
-      const tDetails = vtkWebGPUTypes.getDetailsFromTextureFormat(tformat);
-      const halfFloat =
-        tDetails.elementSize === 2 && tDetails.sampleType === 'float';
-
-      const volInfo = { scale: halfFloat ? 1.0 : 255.0, offset: 0.0 };
+      // Each texture format supplies the conversion scale for source values.
+      const volInfo = {
+        scale: model.textureViews[vidx + 4].getTexture().getScale(),
+        offset: 0.0,
+      };
 
       // three levels of shift scale combined into one
       // for performance in the fragment shader
@@ -2971,16 +2975,32 @@ function vtkWebGPUVolumePassFSQ(publicAPI, model) {
       }
     }
 
-    // add in 3d volume textures
+    // add in 3d volume textures. The volume node is the owner of its texture
+    // in the texture manager, because one pass draws the volumes of all
+    // renderers. The volume node releases the texture when it is deleted.
     for (let vidx = 0; vidx < model.volumes.length; vidx++) {
       const webgpuvol = model.volumes[vidx];
       const actor = webgpuvol.getRenderable();
       const volMapr = actor.getMapper();
       const image = volMapr.getInputData();
 
+      // Updated extents are valid for one upload. Reuse the current texture and
+      // then clear the extents to prevent repeated writes.
+      const vprop = actor.getProperty();
+      const updatedExtents = vprop?.getUpdatedExtents?.() ?? [];
+      const existingTexture = model.textureViews[vidx + 4]?.getTexture();
+      const preferSizeOverAccuracy = !!vprop?.getPreferSizeOverAccuracy?.();
       const newTex = model.device
         .getTextureManager()
-        .getTextureForImageData(image);
+        .getTextureForImageData(image, {
+          updatedExtents,
+          existingTexture,
+          preferSizeOverAccuracy,
+          owner: webgpuvol,
+        });
+      if (updatedExtents.length) {
+        vprop.setUpdatedExtents([]);
+      }
       if (
         !model.textureViews[vidx + 4] ||
         model.textureViews[vidx + 4].getTexture() !== newTex

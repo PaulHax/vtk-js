@@ -1,3 +1,5 @@
+/// <reference types="@webgpu/types" />
+
 import { vtkOutputPort } from './interfaces';
 
 /** Alias type for value that can be null */
@@ -7,19 +9,25 @@ declare type Nullable<T> = T | null;
  * Alias type for number that are floats
  * @ignorenaming
  */
-declare type float = number;
+export type Float = number;
 
 /**
  * Alias type for number that are doubles.
  * @ignorenaming
  */
-declare type double = number;
+export type Double = number;
 
 /**
  * Alias type for number that are integer
  * @ignorenaming
  */
-declare type int = number;
+export type Integer = number;
+
+/**
+ * Alias type for numbers that are nonnegative integers.
+ * @ignorenaming
+ */
+export type NonNegativeInteger = number;
 
 declare type TypedArray =
   | Uint32Array
@@ -55,10 +63,6 @@ declare type Matrix3x3 = [
   number,
   number,
 ];
-/**
- * @deprecated The `Point` type is deprecated, please use `Vector3` instead.
- */
-declare type Point = Vector3;
 declare type HSLColor = [number, number, number];
 declare type HSVColor = [number, number, number];
 declare type RGBColor = [number, number, number];

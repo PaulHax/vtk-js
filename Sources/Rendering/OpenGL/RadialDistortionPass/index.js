@@ -133,7 +133,7 @@ function vtkRadialDistortionPass(publicAPI, model) {
     gl.scissor(0, 0, size[0], size[1]);
 
     // activate texture
-    const tex = model.framebuffer.getColorTexture();
+    const tex = model.framebuffer.getColorBuffersByReference()[0];
     tex.activate();
     model.copyShader.setUniformi('distTexture', tex.getTextureUnit());
 
@@ -141,6 +141,23 @@ function vtkRadialDistortionPass(publicAPI, model) {
     gl.drawArrays(gl.TRIANGLES, 0, model.tris.getCABO().getElementCount());
     tex.deactivate();
   };
+
+  publicAPI.releaseGraphicsResources = macro.chain((viewNode) => {
+    if (model.framebuffer) {
+      model.framebuffer.releaseGraphicsResources();
+      model.framebuffer = null;
+    }
+    if (model.copyVAO) {
+      model.copyVAO.releaseGraphicsResources();
+      model.copyVAO = null;
+    }
+    // The shader cache owns the programs it hands out, so only drop the
+    // reference. A null shader is also what makes the next traverse rebuild
+    // the vertex array that reads from it.
+    model.copyShader = null;
+    model.tris.releaseGraphicsResources(viewNode);
+    publicAPI.modified();
+  }, publicAPI.releaseGraphicsResources);
 
   publicAPI.buildVBO = () => {
     const xdim = 20;

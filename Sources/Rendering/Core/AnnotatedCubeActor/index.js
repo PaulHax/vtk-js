@@ -40,6 +40,7 @@ function vtkAnnotatedCubeActor(publicAPI, model) {
   const mapper = vtkMapper.newInstance();
   const texture = vtkTexture.newInstance();
   texture.setInterpolate(true);
+  texture.setCubeMap(true);
 
   // private methods
 
@@ -57,7 +58,7 @@ function vtkAnnotatedCubeActor(publicAPI, model) {
     canvas.width = prop.resolution;
     canvas.height = prop.resolution;
 
-    const ctxt = canvas.getContext('2d');
+    const ctxt = canvas.getContext('2d', { willReadFrequently: true });
 
     // set background color
     ctxt.fillStyle = prop.faceColor;

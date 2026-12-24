@@ -5,6 +5,7 @@ import * as macro from 'vtk.js/Sources/macros';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import * as vtkMath from 'vtk.js/Sources/Common/Core/Math';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
+import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 
@@ -14,6 +15,7 @@ const { Wrap, Filter } = Constants;
 const { VtkDataTypes } = vtkDataArray;
 const { vtkDebugMacro, vtkErrorMacro, vtkWarningMacro, requiredParam } = macro;
 const { toHalf } = HalfFloat;
+const MAX_FINITE_HALF_FLOAT = 65504;
 
 // ----------------------------------------------------------------------------
 // vtkOpenGLTexture methods
@@ -163,7 +165,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           model.generateMipmap = true;
           publicAPI.setMinificationFilter(Filter.LINEAR_MIPMAP_LINEAR);
         }
-        if (data.length % 6 === 0) {
+        if (vtkTexture.useCubeMap(model.renderable)) {
           publicAPI.createCubeFromRaw({
             width: ext[1] - ext[0] + 1,
             height: ext[3] - ext[2] + 1,
@@ -287,16 +289,17 @@ function vtkOpenGLTexture(publicAPI, model) {
   };
 
   //---------------------------------------------------------------------------
-  publicAPI.releaseGraphicsResources = (rwin) => {
+  publicAPI.releaseGraphicsResources = (rwin = model._openGLRenderWindow) => {
     if (rwin && model.handle) {
-      rwin.activateTexture(publicAPI);
-      rwin.deactivateTexture(publicAPI);
+      // the GL context can outlive a deleted render window
+      if (!rwin.isDeleted()) {
+        rwin.deactivateTexture(publicAPI);
+      }
       model.context.deleteTexture(model.handle);
       model._prevTexParams = null;
       model.handle = 0;
       model.numberOfDimensions = 0;
       model.target = 0;
-      model.internalFormat = 0;
       model.format = 0;
       model.openGLDataType = 0;
       model.components = 0;
@@ -310,6 +313,11 @@ function vtkOpenGLTexture(publicAPI, model) {
       model.shaderProgram = null;
     }
   };
+
+  publicAPI.delete = macro.chain(
+    () => publicAPI.releaseGraphicsResources(),
+    publicAPI.delete
+  );
 
   //----------------------------------------------------------------------------
   publicAPI.bind = () => {
@@ -529,27 +537,29 @@ function vtkOpenGLTexture(publicAPI, model) {
     let shift = 0.0;
     let scale = 1.0;
 
-    // for all float type internal formats
+    // A normalized integer c of b bits is sampled as c / (2^b - 1) when
+    // unsigned, and as max(c / (2^(b-1) - 1), -1.0) when signed (OpenGL ES
+    // 3.0): the scale back is that divisor, with no shift
     switch (model.openGLDataType) {
       case model.context.BYTE:
-        scale = 127.5;
-        shift = scale - 128.0;
+        scale = 127.0;
+        shift = 0.0;
         break;
       case model.context.UNSIGNED_BYTE:
         scale = 255.0;
         shift = 0.0;
         break;
       case model.context.SHORT:
-        scale = 32767.5;
-        shift = scale - 32768.0;
+        scale = 32767.0;
+        shift = 0.0;
         break;
       case model.context.UNSIGNED_SHORT:
-        scale = 65536.0;
+        scale = 65535.0;
         shift = 0.0;
         break;
       case model.context.INT:
-        scale = 2147483647.5;
-        shift = scale - 2147483648.0;
+        scale = 2147483647.0;
+        shift = 0.0;
         break;
       case model.context.UNSIGNED_INT:
         scale = 4294967295.0;
@@ -610,12 +620,12 @@ function vtkOpenGLTexture(publicAPI, model) {
   //----------------------------------------------------------------------------
 
   /**
-   * Gets the number of pixels in the extent.
+   * Gets the number of scalar values, all components included, in the extent.
    * @param {Extent} extent
    */
-  function getExtentPixelCount(extent) {
+  function getExtentValueCount(extent) {
     const [sx, sy, sz] = getExtentSize(extent);
-    return sx * sy * sz;
+    return sx * sy * sz * model.components;
   }
 
   //----------------------------------------------------------------------------
@@ -623,7 +633,8 @@ function vtkOpenGLTexture(publicAPI, model) {
   /**
    * Reads a flattened extent from the image data and writes to the given output array.
    *
-   * Assumes X varies the fastest and Z varies the slowest.
+   * Assumes components are interleaved, X varies the fastest and Z varies the
+   * slowest.
    *
    * @param {*} data
    * @param {*} dataDims
@@ -633,6 +644,7 @@ function vtkOpenGLTexture(publicAPI, model) {
    * @returns
    */
   function readExtentIntoArray(data, dataDims, extent, outArray, outOffset) {
+    const numComps = model.components;
     const [xmin, xmax, ymin, ymax, zmin, zmax] = extent;
     const [dx, dy] = dataDims;
     const sxy = dx * dy;
@@ -645,8 +657,9 @@ function vtkOpenGLTexture(publicAPI, model) {
         // explicit alternative to data.subarray,
         // due to potential perf issues on v8
         for (
-          let readOffset = zyOffset + xmin, end = zyOffset + xmax;
-          readOffset <= end;
+          let readOffset = (zyOffset + xmin) * numComps,
+            end = (zyOffset + xmax + 1) * numComps;
+          readOffset < end;
           readOffset++, writeOffset++
         ) {
           outArray[writeOffset] = data[readOffset];
@@ -667,17 +680,17 @@ function vtkOpenGLTexture(publicAPI, model) {
    */
   function readExtents(data, extents, typedArrayConstructor = null) {
     const constructor = typedArrayConstructor || data.constructor;
-    const numPixels = extents.reduce(
-      (count, extent) => count + getExtentPixelCount(extent),
+    const numValues = extents.reduce(
+      (count, extent) => count + getExtentValueCount(extent),
       0
     );
-    const extentPixels = new constructor(numPixels);
+    const extentPixels = new constructor(numValues);
     const dataDims = [model.width, model.height, model.depth];
 
     let writeOffset = 0;
     extents.forEach((extent) => {
       readExtentIntoArray(data, dataDims, extent, extentPixels, writeOffset);
-      writeOffset += getExtentPixelCount(extent);
+      writeOffset += getExtentValueCount(extent);
     });
 
     return extentPixels;
@@ -762,6 +775,9 @@ function vtkOpenGLTexture(publicAPI, model) {
     const halfFloat = model.openGLDataType === model.context.HALF_FLOAT;
 
     if (halfFloat) {
+      // Uint16 can exceed the max half float: clamp to avoid infinite texels
+      // (NaN when linearly filtered)
+      const clampToFiniteHalf = dataType === VtkDataTypes.UNSIGNED_SHORT;
       for (let idx = 0; idx < data.length; idx++) {
         if (data[idx]) {
           const src = onlyUpdateExtents
@@ -771,8 +787,14 @@ function vtkOpenGLTexture(publicAPI, model) {
             onlyUpdateExtents ? src.length : pixCount
           );
           const newArrayLen = newArray.length;
-          for (let i = 0; i < newArrayLen; i++) {
-            newArray[i] = toHalf(src[i]);
+          if (clampToFiniteHalf) {
+            for (let i = 0; i < newArrayLen; i++) {
+              newArray[i] = toHalf(Math.min(src[i], MAX_FINITE_HALF_FLOAT));
+            }
+          } else {
+            for (let i = 0; i < newArrayLen; i++) {
+              newArray[i] = toHalf(src[i]);
+            }
           }
           pixData.push(newArray);
         } else {
@@ -1371,13 +1393,25 @@ function vtkOpenGLTexture(publicAPI, model) {
       model.openGLDataType === model.context.FLOAT &&
       model.context.getExtension('OES_texture_float_linear') === null &&
       isExactHalfFloat;
+    // Half float over float for 16 bit data, norm16 kept when usable (exact)
+    const preferHalfFloat =
+      preferSizeOverAccuracy &&
+      !getNorm16Ext() &&
+      (dataType === VtkDataTypes.SHORT ||
+        dataType === VtkDataTypes.UNSIGNED_SHORT);
     const useHalfFloat =
-      forceHalfFloat || model.openGLDataType === model.context.HALF_FLOAT;
+      forceHalfFloat ||
+      preferHalfFloat ||
+      model.openGLDataType === model.context.HALF_FLOAT;
 
     model.canUseHalfFloat = useHalfFloat && isExactHalfFloat;
   }
 
-  function processDataArray(dataArray, preferSizeOverAccuracy) {
+  function processDataArray(
+    dataArray,
+    preferSizeOverAccuracy,
+    keepDataType = false
+  ) {
     const numComps = dataArray.getNumberOfComponents();
     const dataType = dataArray.getDataType();
     const data = dataArray.getData();
@@ -1394,18 +1428,16 @@ function vtkOpenGLTexture(publicAPI, model) {
 
     const scaleOffsets = computeScaleOffsets(minArray, maxArray, numComps);
 
-    // preferSizeOverAccuracy will override norm16 due to bug with norm16 implementation
-    // https://bugs.chromium.org/p/chromium/issues/detail?id=1408247
-    setCanUseHalfFloat(
-      dataType,
-      scaleOffsets.offset,
-      scaleOffsets.scale,
-      preferSizeOverAccuracy
-    );
+    if (!keepDataType) {
+      setCanUseHalfFloat(
+        dataType,
+        scaleOffsets.offset,
+        scaleOffsets.scale,
+        preferSizeOverAccuracy
+      );
 
-    // since our default is to use half float, in case that we can't use it
-    // we need to use another type
-    if (!publicAPI.useHalfFloat()) {
+      // since our default is to use half float, in case that we can't use it
+      // we need to use another type
       publicAPI.getOpenGLDataType(dataType, true);
     }
 
@@ -1639,11 +1671,10 @@ function vtkOpenGLTexture(publicAPI, model) {
       for (let i = 0; i < updatedExtents.length; i++) {
         const extent = updatedExtents[i];
         const extentSize = getExtentSize(extent);
-        const extentPixelCount = getExtentPixelCount(extent);
         const textureData = new extentPixels.constructor(
           extentPixels.buffer,
           readOffset,
-          extentPixelCount
+          getExtentValueCount(extent)
         );
         readOffset += textureData.byteLength;
 
@@ -1720,9 +1751,12 @@ function vtkOpenGLTexture(publicAPI, model) {
     preferSizeOverAccuracy = false,
     updatedExtents = [],
   } = {}) => {
+    // Partial updates keep the allocated type (immutable texStorage3D)
+    const keepDataType = updatedExtents.length > 0 && !!model._prevTexParams;
     const { numComps, dataType, data, scaleOffsets } = processDataArray(
       dataArray,
-      preferSizeOverAccuracy
+      preferSizeOverAccuracy,
+      keepDataType
     );
 
     const offset = [];
