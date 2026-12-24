@@ -2,6 +2,8 @@ import { it, expect } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
 import vtkAppendPolyData from 'vtk.js/Sources/Filters/General/AppendPolyData';
 import vtkConeSource from 'vtk.js/Sources/Filters/Sources/ConeSource';
+import vtkTransform from 'vtk.js/Sources/Common/Transform/Transform';
+import vtkTransformPolyDataFilter from 'vtk.js/Sources/Filters/General/TransformPolyDataFilter';
 
 const model = {};
 const publicAPI = {};
@@ -173,23 +175,59 @@ it('checks each filter once when reading a clean chain', () => {
   expect(last.getOutputData()).not.toBe(output);
 });
 
-it('sees replacement and modification of a shared producer output', () => {
+it('runs each consumer once after a producer rewrites its output in place', () => {
   const source = newFilter();
-  const consumer = newFilter();
-  consumer.setInputConnection(source.getOutputPort());
-  const sibling = newFilter();
-  sibling.setInputConnection(source.getOutputPort());
-  const first = consumer.getOutputData();
-  expect(sibling.getOutputData().input).toBe(first.input);
+  let version = 0;
+  source.requestData = (inputs, output) => {
+    if (!output[0]) {
+      output[0] = {};
+      macro.obj(output[0], {});
+    }
+    output[0].version = ++version;
+  };
+  const [consumer, sibling] = [0, 1].map(() => {
+    const filter = newFilter();
+    filter.executions = 0;
+    filter.requestData = ([input], output) => {
+      filter.executions++;
+      output[0] = `version ${input.version}`;
+    };
+    filter.setInputConnection(source.getOutputPort());
+    return filter;
+  });
+  expect(consumer.getOutputData()).toBe('version 1');
 
   source.modified();
-  const replacement = sibling.getOutputData().input;
-  expect(replacement).not.toBe(first.input);
-  const second = consumer.getOutputData();
-  expect(second.input).toBe(replacement);
+  expect(consumer.getOutputData()).toBe('version 2');
+  expect(consumer.getOutputData()).toBe('version 2');
 
-  replacement.modified();
-  expect(consumer.getOutputData()).not.toBe(second);
+  source.modified();
+  source.update();
+  expect(consumer.getOutputData()).toBe('version 3');
+
+  source.modified();
+  expect(sibling.getOutputData()).toBe('version 4');
+  expect(consumer.getOutputData()).toBe('version 4');
+  expect(sibling.getOutputData()).toBe('version 4');
+  expect(consumer.executions).toBe(4);
+  expect(sibling.executions).toBe(1);
+  expect(version).toBe(4);
+});
+
+it('updates every consumer sharing arrays with a source that reuses its output', () => {
+  const cone = vtkConeSource.newInstance();
+  const filters = [0, 1].map(() => {
+    const filter = vtkTransformPolyDataFilter.newInstance();
+    filter.setTransform(vtkTransform.newInstance());
+    filter.setInputConnection(cone.getOutputPort());
+    return filter;
+  });
+  const getMaxX = (filter) => filter.getOutputData().getBounds()[1];
+  expect(filters.map(getMaxX)).toEqual([0.5, 0.5]);
+
+  // The first pull rewrites the cells both outputs share with the cone.
+  cone.setHeight(3);
+  expect(filters.map(getMaxX)).toEqual([1.5, 1.5]);
 });
 
 it('invalidates a filter when switching between already computed inputs', () => {

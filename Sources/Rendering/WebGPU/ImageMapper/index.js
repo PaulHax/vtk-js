@@ -182,7 +182,12 @@ function vtkWebGPUImageMapper(publicAPI, model) {
   publicAPI.render = () => {
     model.renderable.update();
 
-    model.currentInput = model.renderable.getCurrentImage();
+    const input = model.renderable.getCurrentImage();
+    if (model.currentInput !== input) {
+      model.currentInput = input;
+      // A filter can output an image that is older than the uniforms.
+      publicAPI.modified();
+    }
     if (!model.currentInput) {
       vtkErrorMacro('No input!');
       return;
@@ -242,8 +247,11 @@ function vtkWebGPUImageMapper(publicAPI, model) {
     if (
       publicAPI.getMTime() > utime ||
       model.renderable.getMTime() > utime ||
+      model.currentInput.getMTime() > utime ||
+      actor.getMTime() > utime ||
       actor.getProperty().getMTime() > utime ||
-      clippingPlanesMTime > utime
+      clippingPlanesMTime > utime ||
+      model.WebGPURenderer.getStabilizedTime() > utime
     ) {
       // compute the SCTCMatrix
       const image = volMapr.getCurrentImage();
@@ -406,6 +414,7 @@ function vtkWebGPUImageMapper(publicAPI, model) {
       model.UBO.setArray('oScale', oScale);
       model.UBO.setArray('oShift', oShift);
       model.UBO.setArray('componentWeight', componentWeight);
+      model.UBO.setArray('LabelScale', model.labelScale.fill(tScale));
       model.UBO.setValue('Opacity', ppty.getOpacity());
       const cp = publicAPI.getCoincidentParameters();
       model.UBO.setValue('CoincidentFactor', cp.factor);
@@ -652,18 +661,16 @@ function vtkWebGPUImageMapper(publicAPI, model) {
     superClassUpdateBuffers();
     const tViews = model.textureViews;
 
-    // Updated extents are valid for one upload. Reuse the current texture and
-    // then clear the extents to prevent repeated writes.
+    // Updated extents are valid for one upload. Clear them after the request to
+    // prevent repeated writes.
     const imageProperty = model.WebGPUImageSlice.getRenderable().getProperty();
     const updatedExtents = imageProperty?.getUpdatedExtents?.() ?? [];
-    const existingTexture = tViews[TextureSlot.IMAGE]?.getTexture();
     const preferSizeOverAccuracy =
       !!model.renderable.getPreferSizeOverAccuracy?.();
     const newTex = model.device
       .getTextureManager()
       .getTextureForImageData(model.currentInput, {
         updatedExtents,
-        existingTexture,
         preferSizeOverAccuracy,
         generateMipmaps: publicAPI.useImageMipmaps(),
         owner: model.imageTextureOwner,
@@ -696,6 +703,8 @@ function vtkWebGPUImageMapper(publicAPI, model) {
         model.textureViews.length,
         TextureSlot.OPACITY_LUT + 1
       );
+      model.labelOutlineThicknessString = undefined;
+      model.labelOutlineOpacityString = undefined;
     }
     publicAPI.updateUBO();
 
@@ -792,7 +801,7 @@ function vtkWebGPUImageMapper(publicAPI, model) {
             '      imgTextureSampler,',
             '      centerCoord,',
             '      0.0).r;',
-            '    let segmentIndex: i32 = i32(round(centerValue * 255.0));',
+            '    let segmentIndex: i32 = i32(round(centerValue * mapperUBO.LabelScale.x));',
             '    if (segmentIndex == 0) {',
             '      computedColor = vec4<f32>(0.0);',
             '    } else {',
@@ -1178,6 +1187,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('oScale', 'vec4<f32>');
   model.UBO.addEntry('oShift', 'vec4<f32>');
   model.UBO.addEntry('componentWeight', 'vec4<f32>');
+  // Turns a sample of each input texture back into its label value.
+  model.UBO.addEntry('LabelScale', 'vec4<f32>');
   model.UBO.addEntry('Opacity', 'f32');
   model.UBO.addEntry('CoincidentFactor', 'f32');
   model.UBO.addEntry('CoincidentOffset', 'f32');
@@ -1194,6 +1205,11 @@ export function extend(publicAPI, model, initialValues = {}) {
   publicAPI.releaseGraphicsResources = () => {
     model.device?.getTextureManager().releaseTexture(model.imageTextureOwner);
     superReleaseGraphicsResources();
+    // The texture views are gone, so each lookup texture has to be rebuilt.
+    model.colorTextureString = undefined;
+    model.opacityTextureString = undefined;
+    model.labelOutlineThicknessString = undefined;
+    model.labelOutlineOpacityString = undefined;
   };
   publicAPI.delete = macro.chain(() => {
     model.device?.getTextureManager().releaseTexture(model.imageTextureOwner);
@@ -1206,6 +1222,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.oScale = new Float32Array(4);
   model.oShift = new Float32Array(4);
   model.componentWeight = new Float32Array(4);
+  model.labelScale = new Float32Array(4);
   model.colorTmpTable = new Float32Array(model.rowLength * 3);
   model.opacityTmpTable = new Float32Array(model.rowLength);
   model.colorLUTArray = null;

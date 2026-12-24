@@ -63,6 +63,10 @@ export interface vtkPoints extends vtkDataArray {
   /**
    * Set the number of points for this object to hold.
    *
+   * If the number of points or the dimension differs from the current one,
+   * the storage is replaced by a zero-filled array. Without a dimension,
+   * points with another number of components become 3D points.
+   *
    * ```js
    * points.getData()[0] = x;
    * points.getData()[1] = y;
@@ -70,7 +74,7 @@ export interface vtkPoints extends vtkDataArray {
    * ```
    *
    * @param {Number} nbPoints
-   * @param {Number} [dimension]
+   * @param {Number} [dimension] The number of components per point (3 by default).
    */
   setNumberOfPoints(nbPoints: number, dimension?: number): void;
 

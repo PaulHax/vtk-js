@@ -27,7 +27,9 @@ function vtkWebGPUHardwareSelectionPass(publicAPI, model) {
 
     const device = viewNode.getDevice();
 
-    if (!model.selectionRenderEncoder) {
+    // The textures belong to one device, and a release or a device loss gives
+    // the view another one.
+    if (model.colorTexture?.getDevice() !== device) {
       publicAPI.createRenderEncoder();
 
       // create color texture

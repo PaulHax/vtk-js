@@ -145,7 +145,6 @@ describe('vtkWebGPUTextureManager texture ownership', () => {
     scalars.modified();
     const promotedTexture = textureManager.getTextureForImageData(imageData, {
       owner: ownerA,
-      existingTexture: halfFloatTexture,
       updatedExtents: [[0, 0, 0, 0, 0, 0]],
     });
     expect(promotedTexture.getFormat()).toBe('r32float');
@@ -156,7 +155,6 @@ describe('vtkWebGPUTextureManager texture ownership', () => {
     scalars.modified();
     const textureB = textureManager.getTextureForImageData(imageData, {
       owner: ownerB,
-      existingTexture: halfFloatTexture,
       updatedExtents: [[1, 1, 0, 0, 0, 0]],
     });
     expect(textureB).toBe(promotedTexture);
@@ -166,6 +164,42 @@ describe('vtkWebGPUTextureManager texture ownership', () => {
     device.submit();
     expect(halfFloatTexture.destroy).toHaveBeenCalledOnce();
     expect(promotedTexture.destroy).not.toHaveBeenCalled();
+  });
+
+  it('patches only the texture from the last request of the owner', () => {
+    const { device, textureManager } = createDevice([]);
+    const imageData = createImageData(new Float32Array([0, 1]));
+    const scalars = imageData.getPointData().getScalars();
+    const owner = {};
+    const updatedExtents = [[1, 1, 0, 0, 0, 0]];
+    const existingTexture = textureManager.getTextureForImageData(
+      createImageData(new Float32Array([2, 3])),
+      { owner: {} }
+    );
+    const texture = textureManager.getTextureForImageData(imageData, { owner });
+
+    scalars.modified();
+    textureManager.getTextureForImageData(imageData, {
+      owner,
+      existingTexture,
+      updatedExtents,
+    });
+    expect(texture.writeSubImageData).toHaveBeenCalledOnce();
+    expect(texture.writeImageData).not.toHaveBeenCalled();
+
+    // The extents do not cover the changes that an owner missed after it
+    // released the texture.
+    textureManager.releaseTexture(owner);
+    scalars.modified();
+    textureManager.getTextureForImageData(imageData, {
+      owner,
+      existingTexture: texture,
+      updatedExtents,
+    });
+    expect(texture.writeSubImageData).toHaveBeenCalledOnce();
+    expect(texture.writeImageData).toHaveBeenCalledOnce();
+    device.submit();
+    expect(texture.destroy).not.toHaveBeenCalled();
   });
 
   it('writes a full upload into the live texture of the data array', () => {

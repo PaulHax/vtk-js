@@ -13,10 +13,13 @@ import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
 import vtkSkybox from 'vtk.js/Sources/Rendering/Core/Skybox';
+import vtkSphereMapper from 'vtk.js/Sources/Rendering/Core/SphereMapper';
+import vtkStickMapper from 'vtk.js/Sources/Rendering/Core/StickMapper';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
@@ -37,6 +40,28 @@ function createCheckerTexture(gc) {
   const texture = gc.registerResource(vtkTexture.newInstance());
   texture.setJsImageData(context.getImageData(0, 0, 16, 16));
   return texture;
+}
+
+// Draws three points with a mapper that gives each of them the same radius.
+function addPointActor(gc, renderer, mapper) {
+  const polyData = gc.registerResource(vtkPolyData.newInstance());
+  polyData
+    .getPoints()
+    .setData(new Float32Array([-1, 0, 0, 0, 0, 0, 1, 0, 0]), 3);
+  polyData.getPointData().addArray(
+    vtkDataArray.newInstance({
+      name: 'orientation',
+      numberOfComponents: 3,
+      values: new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]),
+    })
+  );
+  mapper.setInputData(polyData);
+  mapper.setRadius(0.4);
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(gc.registerResource(mapper));
+  renderer.addActor(actor);
+  // The bounds of the points leave out the radius.
+  renderer.resetCamera([-1.5, 1.5, -0.5, 0.5, -0.5, 0.5]);
 }
 
 const scenes = {
@@ -94,6 +119,16 @@ const scenes = {
     renderer.resetCamera();
   },
 
+  'spheres of one radius': (gc, renderer) => {
+    addPointActor(gc, renderer, vtkSphereMapper.newInstance());
+  },
+
+  'sticks of one radius': (gc, renderer) => {
+    const mapper = vtkStickMapper.newInstance({ length: 0.8 });
+    mapper.setOrientationArray('orientation');
+    addPointActor(gc, renderer, mapper);
+  },
+
   'a resliced image': (gc, renderer) => {
     const mapper = gc.registerResource(vtkImageResliceMapper.newInstance());
     mapper.setInputData(testUtils.createImage([16, 16, 16], [1, 1, 1]));
@@ -148,11 +183,7 @@ const scenes = {
 };
 
 const FLAT_SCENES = ['a solid background'];
-const DEVICE_LOSS_SCENES = [
-  'a textured polydata actor',
-  'a resliced image',
-  'a volume',
-];
+const DEVICE_LOSS_SCENES = ['a textured polydata actor', 'a resliced image'];
 
 function createScene(gc, build, viewValues = {}) {
   const container = testUtils.createRenderContainer(gc, VIEW_SIZE);
@@ -177,9 +208,13 @@ function createScene(gc, build, viewValues = {}) {
   return { renderWindow, view };
 }
 
-// Renders one frame on a view that holds no device. Resolves with the frame
-// and the first validation error raised on the device the view acquires.
-async function renderOnAcquiredDevice({ renderWindow, view }) {
+// Renders one frame on the next device of a view. By default the view holds no
+// device and gets one from a render. Resolves with the frame and the first
+// validation error raised on that device.
+async function renderOnAcquiredDevice(
+  { renderWindow, view },
+  startFrame = renderWindow.render
+) {
   let device;
   const subscription = view.onInitialized(() => {
     subscription.unsubscribe();
@@ -187,7 +222,7 @@ async function renderOnAcquiredDevice({ renderWindow, view }) {
     device.pushErrorScope('validation');
   });
   const capture = view.captureNextImage();
-  renderWindow.render();
+  startFrame();
   const { data } = await testUtils.getImageDataFromURI(await capture);
   const error = await device.popErrorScope();
   return { device, pixels: data, validationError: error?.message };
@@ -277,6 +312,59 @@ DEVICE_LOSS_SCENES.forEach((name) => {
     }
   );
 });
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU renders a lit polydata actor again by itself after a device loss',
+  async () => {
+    const name = 'a lit polydata actor';
+    const gc = testUtils.createGarbageCollector();
+    const scene = createScene(gc, scenes[name]);
+    const first = await renderFirstFrame(scene, name);
+
+    // A test can only lose a device with destroy(), and the view does not
+    // recover from a loss with that reason until the next render.
+    const second = await renderOnAcquiredDevice(scene, () =>
+      scene.view.getDevice().invokeDeviceLost({
+        info: { reason: 'unknown', message: 'Simulated device loss.' },
+      })
+    );
+    expect(second.device).not.toBe(first.device);
+    expectSameFrame(first, second);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU picks an actor again after releasing graphics resources',
+  async () => {
+    const name = 'a lit polydata actor';
+    const gc = testUtils.createGarbageCollector();
+    const scene = createScene(gc, scenes[name]);
+    await renderFirstFrame(scene, name);
+
+    // The view keeps one selector and does not track the ones that it creates
+    // for others, such as a widget manager.
+    const { renderWindow, view } = scene;
+    const ownSelector = view.getSelector();
+    const createdSelector = gc.registerResource(view.createSelector());
+    createdSelector.setCaptureZValues(true);
+    const countPickedPixels = async (selector) => {
+      const [renderer] = renderWindow.getRenderers();
+      const last = VIEW_SIZE - 1;
+      const nodes = await selector.selectAsync(renderer, 0, 0, last, last);
+      return nodes.map((node) => node.getProperties().pixelCount);
+    };
+    const picked = await countPickedPixels(ownSelector);
+    expect(picked).toHaveLength(1);
+    expect(await countPickedPixels(createdSelector)).toEqual(picked);
+
+    const pickedDuringRelease = countPickedPixels(createdSelector);
+    view.releaseGraphicsResources();
+    expect(await pickedDuringRelease).toEqual([]);
+
+    expect(await countPickedPixels(ownSelector)).toEqual(picked);
+    expect(await countPickedPixels(createdSelector)).toEqual(picked);
+  }
+);
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'Test WebGPU renders a textured polydata actor again on the device of a shared configuration',

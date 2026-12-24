@@ -807,3 +807,18 @@ it('detaches shared storage when deep copying after a shallow copy', () => {
   target.setValue(0, 3);
   expect(source.getValue(0)).toBe(1);
 });
+
+it('keeps its storage when deep copying from a separate view of one buffer', () => {
+  const storage = new Float32Array([1, 2, 3, 4, 0, 0, 0, 0]);
+  const source = vtkDataArray.newInstance({ values: storage.subarray(0, 4) });
+  const target = vtkDataArray.newInstance({ values: storage.subarray(4, 8) });
+  target.deepCopy(source);
+  expect(Array.from(storage)).toEqual([1, 2, 3, 4, 1, 2, 3, 4]);
+
+  const overlapping = vtkDataArray.newInstance({
+    values: storage.subarray(2, 6),
+  });
+  overlapping.deepCopy(source);
+  overlapping.setValue(0, 9);
+  expect(Array.from(source.getData())).toEqual([1, 2, 3, 4]);
+});

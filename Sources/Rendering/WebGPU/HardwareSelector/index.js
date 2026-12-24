@@ -311,7 +311,12 @@ function vtkWebGPUHardwareSelector(publicAPI, model) {
     // then we can do this in core
     model._WebGPURenderWindow.getRenderable().preRender();
 
-    if (!(await model._WebGPURenderWindow.initialize())) {
+    // Capture in this call when the device is there, so that the scene is
+    // captured as the caller set it up.
+    if (
+      !model._WebGPURenderWindow.getInitialized() &&
+      !(await model._WebGPURenderWindow.initialize())
+    ) {
       return false;
     }
 
@@ -430,15 +435,18 @@ function vtkWebGPUHardwareSelector(publicAPI, model) {
 
     /* eslint-disable no-undef */
     const cLoad = colorBuffer.mapAsync(GPUMapMode.READ);
-    if (model.captureZValues) {
-      const zLoad = zbuffer.mapAsync(GPUMapMode.READ);
+    const zLoad = zbuffer?.mapAsync(GPUMapMode.READ);
+    /* eslint-enable no-undef */
+    try {
       await Promise.all([cLoad, zLoad]);
+    } catch {
+      // the device was released or lost, and the buffers with it
+      return false;
+    }
+    if (zbuffer) {
       result.depthValues = new Float32Array(zbuffer.getMappedRange().slice());
       zbuffer.unmap();
-    } else {
-      await cLoad;
     }
-    /* eslint-enable no-undef */
 
     result.colorValues = new Uint32Array(colorBuffer.getMappedRange().slice());
     colorBuffer.unmap();

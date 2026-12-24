@@ -483,18 +483,16 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
   };
 
   publicAPI.updateVolumeTexture = () => {
-    // Updated extents are valid for one upload. Reuse the current texture and
-    // then clear the extents to prevent repeated writes.
+    // Updated extents are valid for one upload. Clear them after the request to
+    // prevent repeated writes.
     const property = model.WebGPUImageSlice.getRenderable().getProperty();
     const updatedExtents = property?.getUpdatedExtents?.() ?? [];
-    const existingTexture = model.textureViews[0]?.getTexture();
     const preferSizeOverAccuracy =
       !!model.renderable.getPreferSizeOverAccuracy?.();
     const newTex = model.device
       .getTextureManager()
       .getTextureForImageData(model.currentImageDataInput, {
         updatedExtents,
-        existingTexture,
         preferSizeOverAccuracy,
         owner: model.volumeTextureOwner,
       });
@@ -1008,6 +1006,11 @@ export function extend(publicAPI, model, initialValues = {}) {
   publicAPI.releaseGraphicsResources = () => {
     model.device?.getTextureManager().releaseTexture(model.volumeTextureOwner);
     superReleaseGraphicsResources();
+    // The texture views are gone, so each lookup texture has to be rebuilt.
+    model.colorTextureString = null;
+    model.pwfTextureString = null;
+    // The sampler is tied to the device.
+    model.cprSampler = null;
   };
   publicAPI.delete = macro.chain(() => {
     model.device?.getTextureManager().releaseTexture(model.volumeTextureOwner);
