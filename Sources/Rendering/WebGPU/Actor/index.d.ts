@@ -58,8 +58,9 @@ export interface vtkWebGPUActor extends vtkViewNode {
 
   /**
    * The model-space translation added to this actor's vertex buffers: minus
-   * the center of the points in them. It changes only with these points, so
-   * camera and actor moves update the key matrices without repacking vertices.
+   * the center of the points in them, or zero for a skinned mesh. It changes
+   * only with these points, so camera and actor moves update the key matrices
+   * without repacking vertices.
    * @param {vtkWebGPURenderer} wgpuRen
    */
   getBufferShift(wgpuRen: vtkWebGPURenderer): Vector4;
