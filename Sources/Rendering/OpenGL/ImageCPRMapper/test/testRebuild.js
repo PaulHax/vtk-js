@@ -11,7 +11,7 @@ import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 
 const size = 8;
 
-function createSlice(gc) {
+function createSlice(gc, { colorTransferFunction, piecewiseFunction }) {
   const mapper = gc.registerResource(vtkImageCPRMapper.newInstance());
   mapper.setInputData(testUtils.createImage([size, size, size], [1, 1, 1]));
   const centerline = gc.registerResource(vtkPolyData.newInstance());
@@ -25,6 +25,8 @@ function createSlice(gc) {
   mapper.setWidth(size);
   const slice = gc.registerResource(vtkImageSlice.newInstance());
   slice.setMapper(mapper);
+  slice.getProperty().setRGBTransferFunction(colorTransferFunction);
+  slice.getProperty().setPiecewiseFunction(piecewiseFunction);
   return slice;
 }
 
@@ -37,26 +39,32 @@ function createTransferFunctions(gc) {
   const piecewiseFunction = gc.registerResource(
     vtkPiecewiseFunction.newInstance()
   );
-  piecewiseFunction.addPoint(0, 1);
+  piecewiseFunction.addPoint(0, 0.2);
   piecewiseFunction.addPoint(255, 1);
   return { colorTransferFunction, piecewiseFunction };
 }
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'keeps drawing slices that share transfer functions in two table layouts',
-  async () => {
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['color', 'colorTransferFunction'],
+  ['opacity', 'piecewiseFunction'],
+])(
+  'keeps drawing slices that share their %s function in two table layouts',
+  async (_, shared) => {
     const gc = testUtils.createGarbageCollector();
     const { renderer, renderWindow, view } = createTrackedRenderView(gc);
-    const { colorTransferFunction, piecewiseFunction } =
-      createTransferFunctions(gc);
-    const slices = [createSlice(gc), createSlice(gc)];
-    // The transfer-function cache holds one table layout at a time.
+    const functions = createTransferFunctions(gc);
+    const slices = [
+      createSlice(gc, functions),
+      createSlice(gc, {
+        ...createTransferFunctions(gc),
+        [shared]: functions[shared],
+      }),
+    ];
+    // The window caches one lookup texture per function, so with two table
+    // layouts each slice releases the texture that the other one drew with.
     slices[1].getProperty().setIndependentComponents(true);
-    slices.forEach((slice) => {
-      slice.getProperty().setRGBTransferFunction(colorTransferFunction);
-      slice.getProperty().setPiecewiseFunction(piecewiseFunction);
-      renderer.addActor(slice);
-    });
+    slices[1].setPosition(size, 0, 0);
+    slices.forEach((slice) => renderer.addActor(slice));
     renderer.resetCamera();
     const firstFrame = view.captureNextImage();
     renderWindow.render();
@@ -72,7 +80,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   async () => {
     const gc = testUtils.createGarbageCollector();
     const { renderer, renderWindow, view } = createTrackedRenderView(gc);
-    const slice = createSlice(gc);
+    const slice = createSlice(gc, createTransferFunctions(gc));
     renderer.addActor(slice);
     renderer.resetCamera();
     const wideFrame = view.captureNextImage();
