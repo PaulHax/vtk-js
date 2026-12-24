@@ -42,7 +42,7 @@ export interface IWebGPUTextureCreateOptions {
 /**
  * A texture upload. Exactly one of the source fields is used, in the order
  * canvas, imageBitmap, jsImageData, image, nativeArray. The image sources
- * overwrite the width, height, depth, format and flip fields of the request.
+ * overwrite the width, height, depth and format fields of the request.
  */
 export interface IWebGPUTextureImageRequest {
   canvas?: HTMLCanvasElement;
@@ -58,6 +58,11 @@ export interface IWebGPUTextureImageRequest {
    * The first slice written to. Defaults to 0.
    */
   originZ?: number;
+
+  /**
+   * Whether to flip the rows of an image source. Defaults to true, but to
+   * false for a canvas.
+   */
   flip?: boolean;
   format?: GPUTextureFormat;
 }
