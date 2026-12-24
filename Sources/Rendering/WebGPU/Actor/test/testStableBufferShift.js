@@ -371,6 +371,88 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  ['a parallel camera', () => {}],
+  ['a perspective camera', (_, camera) => camera.setParallelProjection(false)],
+  [
+    'a turned and scaled actor',
+    (actor) => {
+      actor.setScale(0.5, 0.8, 1);
+      actor.setOrientation(20, 30, 40);
+    },
+  ],
+  ['a flat actor', (actor) => actor.setScale(1, 1, 0)],
+])(
+  'WebGPU meshes with a far point are drawn like meshes without it, with %s',
+  async (_, setup) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const centers = [];
+      for (let i = 0; i < 16; i++) {
+        centers.push([(i % 4) - 1, Math.floor(i / 4) - 1]);
+      }
+      const images = [];
+      for (const far of [0, 1e7]) {
+        const scene = await createView(gc);
+        const polyData = quads(centers, 0.3, 0);
+        // no cell uses this point
+        polyData.getPoints().insertNextPoint(far, far, far);
+        const actor = addActor(gc, scene.renderer, polyData);
+        actor.getProperty().setColor(1, 0, 0);
+        lookAt(scene.camera, 0, 0);
+        setup(actor, scene.camera);
+        images.push(await capture(scene));
+      }
+      expect(rgbaAt(images[0], CENTER, CENTER)).toSatisfy(isRed);
+      expect(images[1].data).toEqual(images[0].data);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU meshes much larger than the view upload vertices only for distant views',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      const polyData = quads(
+        [
+          [0, 0],
+          [100, 0],
+          [1e7, 0],
+        ],
+        0.5,
+        0
+      );
+      const actor = addActor(gc, scene.renderer, polyData);
+      actor.getProperty().setColor(1, 0, 0);
+      lookAt(scene.camera, 0, 0);
+      await capture(scene);
+
+      // Both steps move the stabilized center.
+      for (const [x, uploads] of [
+        [100, 0],
+        [1e7, 1],
+      ]) {
+        lookAt(scene.camera, x, 0);
+        const { result, created } = await vertexUploads(scene.view, () =>
+          capture(scene)
+        );
+        expect(created, `at ${x}`).toBe(uploads);
+        // The quad is 16 px wide.
+        const row = [-9, -8, 7, 8].map((i) =>
+          isRed(rgbaAt(result, CENTER + i, CENTER))
+        );
+        expect(row, `at ${x}`).toEqual([false, true, true, false]);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU skinned meshes follow their joints',
   async () => {
