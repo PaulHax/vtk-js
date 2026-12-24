@@ -1536,7 +1536,9 @@ export function proxy(publicAPI, model) {
     parentDelete();
   };
 
-  // @todo fix infinite recursion due to active source
+  // A proxy refers to its manager, which leads to the data, views and
+  // representations of the whole application, so it serializes as null.
+  // vtkProxyManager.saveState() is the way to save proxies.
   publicAPI.getState = () => null;
 
   function registerLinks() {

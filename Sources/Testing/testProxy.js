@@ -1,6 +1,11 @@
 import { it, expect } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import vtkGeometryRepresentationProxy from 'vtk.js/Sources/Proxy/Representations/GeometryRepresentationProxy';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkProxyManager from 'vtk.js/Sources/Proxy/Core/ProxyManager';
+import vtkSourceProxy from 'vtk.js/Sources/Proxy/Core/SourceProxy';
+import vtkViewProxy from 'vtk.js/Sources/Proxy/Core/ViewProxy';
 
 // ----------------------------------------------------------------------------
 // vtkTestProxyClass methods
@@ -99,4 +104,27 @@ it('Proxy activation via .activate()', () => {
     proxyManager.getActiveSource(),
     'No active source after proxy creation'
   ).toBe(proxy);
+});
+
+it('Proxies serialize as null, also in the state of their view', () => {
+  const gc = testUtils.createGarbageCollector();
+  const proxyManager = newProxyManager({
+    definitions: {
+      Sources: { PolyData: { class: vtkSourceProxy } },
+      Representations: { Geometry: { class: vtkGeometryRepresentationProxy } },
+      Views: { View3D: { class: vtkViewProxy } },
+    },
+    representations: { View3D: { vtkPolyData: { name: 'Geometry' } } },
+  });
+  const source = proxyManager.createProxy('Sources', 'PolyData');
+  source.setInputData(vtkPolyData.newInstance());
+  const view = gc.registerResource(proxyManager.create3DView());
+  const representation = proxyManager.getRepresentation(source, view);
+
+  [proxyManager, source, view, representation].forEach((proxy) => {
+    expect(JSON.stringify(proxy), proxy.getClassName()).toBe('null');
+  });
+  // The representation proxy is a view prop of the renderer.
+  const rendererState = JSON.parse(JSON.stringify(view.getRenderer()));
+  expect(rendererState.props).toEqual([null]);
 });
