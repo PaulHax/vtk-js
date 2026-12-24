@@ -179,37 +179,53 @@ export function packAttributes(mapper, poly, attributes) {
   const { count, points, scale, rotation, opacity, color, anisotropic } =
     attributes;
   const shift = coordinateShift(attributes);
+  const [shiftX, shiftY, shiftZ] = shift;
   const position = points.getData();
   const positionComponents = points.getNumberOfComponents();
-  const rotationValues = rotation?.getData();
+  const rotations = rotation?.getData();
   const scales = anisotropic ? scale?.getData() : null;
   const readScale = reader(anisotropic ? null : scale, attributes.scaleLookup);
   const readOpacity = reader(opacity, attributes.opacityLookup);
   const colors = mapColors(mapper, poly, color);
-  const colorValues = colors?.getData();
+  const rgba = colors?.getData();
   const normalizedColor = color.direct ? 1 : 1 / 255;
   const data = new Float32Array(count * TUPLE_LENGTH);
-  for (let id = 0; id < count; id++) {
-    const offset = id * TUPLE_LENGTH;
-    for (let axis = 0; axis < 3; axis++) {
-      data[offset + axis] =
-        (axis < positionComponents
-          ? position[id * positionComponents + axis]
-          : 0) - shift[axis];
-    }
+  for (let id = 0, offset = 0; id < count; id++, offset += TUPLE_LENGTH) {
+    const xyz = id * positionComponents;
+    data[offset] = position[xyz] - shiftX;
+    data[offset + 1] =
+      (positionComponents > 1 ? position[xyz + 1] : 0) - shiftY;
+    data[offset + 2] =
+      (positionComponents > 2 ? position[xyz + 2] : 0) - shiftZ;
     data[offset + 3] = readOpacity(id);
-    const radius = readScale(id);
-    data[offset + 4] = scales?.[id * 3] ?? radius;
-    data[offset + 5] = scales?.[id * 3 + 1] ?? radius;
-    data[offset + 6] = scales?.[id * 3 + 2] ?? radius;
-    data[offset + 8] = rotationValues?.[id * 4] ?? 1;
-    data[offset + 9] = rotationValues?.[id * 4 + 1] ?? 0;
-    data[offset + 10] = rotationValues?.[id * 4 + 2] ?? 0;
-    data[offset + 11] = rotationValues?.[id * 4 + 3] ?? 0;
-    for (let channel = 0; channel < 4; channel++) {
-      data[offset + 12 + channel] = colorValues
-        ? colorValues[id * 4 + channel] * normalizedColor
-        : 1;
+    if (scales) {
+      data[offset + 4] = scales[id * 3];
+      data[offset + 5] = scales[id * 3 + 1];
+      data[offset + 6] = scales[id * 3 + 2];
+    } else {
+      const radius = readScale(id);
+      data[offset + 4] = radius;
+      data[offset + 5] = radius;
+      data[offset + 6] = radius;
+    }
+    if (rotations) {
+      data[offset + 8] = rotations[id * 4];
+      data[offset + 9] = rotations[id * 4 + 1];
+      data[offset + 10] = rotations[id * 4 + 2];
+      data[offset + 11] = rotations[id * 4 + 3];
+    } else {
+      data[offset + 8] = 1;
+    }
+    if (rgba) {
+      data[offset + 12] = rgba[id * 4] * normalizedColor;
+      data[offset + 13] = rgba[id * 4 + 1] * normalizedColor;
+      data[offset + 14] = rgba[id * 4 + 2] * normalizedColor;
+      data[offset + 15] = rgba[id * 4 + 3] * normalizedColor;
+    } else {
+      data[offset + 12] = 1;
+      data[offset + 13] = 1;
+      data[offset + 14] = 1;
+      data[offset + 15] = 1;
     }
   }
   return { data, shift, hasColors: !!colors, hasOpacity: !!opacity };
