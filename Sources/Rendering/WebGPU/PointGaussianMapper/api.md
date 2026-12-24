@@ -22,7 +22,8 @@ with subrange writes, page ranges or a slot order, and per-page translations
 that keep camera moves from rewriting tuples. Point sprite mappers can draw
 16-byte tuples from [point page storage](../PointPageStorage/api.md)
 instead. This backend has no custom GLSL,
-OpenGL-prepared texture access, point-id picking or clipping-plane support.
+OpenGL-prepared texture access or clipping-plane support. A hardware selection
+does not draw the points, so it picks what is behind them.
 
 For finite-support reconstruction data, enable `usePowerOpacity`. Each splat's
 input opacity comes from its opacity array, direct Float32 RGBA alpha, or
@@ -132,6 +133,11 @@ from the distance residual. Equal keys retain the logical input order.
 The GPU starts from the packed render centers. The CPU worker can use the
 original geometry and Float64 transforms, and may distinguish additional
 near-ties. Use the CPU worker when its exact order is required.
+
+A parallel projection uses the distance from the eye as well, not the depth.
+Overlapping splats away from the middle of the view can then blend in the
+wrong order if the eye is close to them. A camera farther back along the view
+direction draws the same picture and reduces the error.
 
 Upload the pages on the view's current device before publishing them.
 Republish `ranges` and `gpuSort` as new values when they change. Eye movement,

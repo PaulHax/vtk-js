@@ -42,6 +42,8 @@ export interface GaussianDepthSorter {
       distanceRange?: [number, number] | null;
       /** Copy the nearest distance back for getNearestDistance(). */
       readNearest?: boolean;
+      /** Forget the nearest distance, for a sort of other splats. */
+      forgetNearest?: boolean;
     }
   ): vtkWebGPUBuffer | null;
   /** Inspect sort failures. Recreate the sorter after device loss. */

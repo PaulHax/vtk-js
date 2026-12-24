@@ -52,7 +52,7 @@ export function packGaussianHarmonics(
 export type IGaussianPageStorageInitialValues = {
   /** Tuples per page. Default 65536. */
   pageTupleCount?: number;
-  /** Fixed number of pages. Default 1. */
+  /** Number of pages until grow(). Default 1. */
   pageCount?: number;
   /** GPU buffer label. Default 'gaussianPages'. */
   label?: string;
@@ -101,7 +101,11 @@ export type vtkWebGPUGaussianPageStorage = vtkObject & {
   /** One byte per page, 1 when the page is allocated, by reference. */
   getAllocationByReference(): Uint8Array;
 
-  /** Bind storage to the device and allocate both buffers as needed. */
+  /**
+   * Bind storage to the device and allocate both buffers as needed. Returns
+   * the generation. A mapper without gpuSort attaches its own device before
+   * drawing; with gpuSort the caller does it.
+   */
   attachDevice(device: vtkWebGPUDevice): number;
   getDevice(): vtkWebGPUDevice | null;
   /** Zero until a buffer exists, then incremented by every new buffer. */

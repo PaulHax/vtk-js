@@ -73,10 +73,9 @@ export type vtkWebGPUPointPageStorage = vtkObject & {
   /**
    * Create the GPU buffer on this device, unless it already exists there.
    * Each new buffer starts a generation with zeroed pages; allocations and
-   * origins carry over. A mapper attaches its own device before drawing, so
-   * callers compare getGeneration() with the generation they wrote at. The
-   * buffer lives on one device at a time: views on different devices need
-   * separate storages.
+   * origins carry over. A mapper never attaches the storage: it draws nothing
+   * while the storage has no buffer on its device. The buffer lives on one
+   * device at a time: views on different devices need separate storages.
    */
   attachDevice(device: vtkWebGPUDevice): number;
   getDevice(): vtkWebGPUDevice | null;

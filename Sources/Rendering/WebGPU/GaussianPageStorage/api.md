@@ -126,5 +126,7 @@ only the order.
 generation with zeroed pages while allocations and origins carry over. A
 mapper attaches its own device before drawing, so after device replacement
 or `releaseGraphicsResources` the generation changes and the caller rewrites
-its resident pages. The buffer lives on one device at a time, so mappers in
-views on different devices need separate storages.
+its resident pages. A mapper with `gpuSort` does not attach the storage: it
+draws nothing until the caller has attached and rewritten it. The buffer lives
+on one device at a time, so mappers in views on different devices need separate
+storages.
