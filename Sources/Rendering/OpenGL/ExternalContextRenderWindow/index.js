@@ -101,7 +101,6 @@ function resetGLState(gl, framebufferState, shaderCache, hostState) {
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
   framebufferState.binding = framebuffer;
-  framebufferState.known = true;
 
   gl.disable(gl.CULL_FACE);
   gl.disable(gl.DEPTH_TEST);
@@ -227,6 +226,8 @@ function vtkExternalContextRenderWindow(publicAPI, model, framebufferState) {
     publicAPI.prepareExternalRender(hostState);
     inExternalRender = true;
     renderRequestedDuringExternal = false;
+    // Until this call returns only vtk.js binds framebuffers
+    framebufferState.known = true;
     try {
       if (model.renderable) {
         model.renderable.preRender?.();
@@ -234,6 +235,7 @@ function vtkExternalContextRenderWindow(publicAPI, model, framebufferState) {
       }
     } finally {
       inExternalRender = false;
+      framebufferState.known = false;
       if (model.context) {
         resetScissorToGLDefault(model.context);
       }

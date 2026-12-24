@@ -222,6 +222,32 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test a pick between two host renders keeps the framebuffer of the host',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { gl, externalWindow, renderer } = createExternalContextWindow(gc);
+    const hostFramebuffer = createHostFramebuffer(gl, 400, 400);
+    const selector = externalWindow.getSelector();
+    selector.attach(externalWindow, renderer);
+    selector.setArea(0, 0, 10, 10);
+
+    externalWindow.renderExternal({
+      framebuffer: hostFramebuffer.framebuffer,
+      drawBuffers: [gl.COLOR_ATTACHMENT0],
+    });
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    selector.captureBuffers();
+    expect(
+      gl.getParameter(gl.FRAMEBUFFER_BINDING),
+      'The framebuffer of the last frame is not bound again'
+    ).toBe(null);
+
+    deleteHostFramebuffer(gl, hostFramebuffer);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'Test renderExternal draws into the currently bound host framebuffer',
   () => {
     const gc = testUtils.createGarbageCollector();
