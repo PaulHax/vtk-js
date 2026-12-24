@@ -1,4 +1,8 @@
 import macro from 'vtk.js/Sources/macros';
+import DataAccessHelper from 'vtk.js/Sources/IO/Core/DataAccessHelper';
+
+// Register the http data source of DataAccessHelper
+import 'vtk.js/Sources/IO/Core/DataAccessHelper/LiteHttpDataAccessHelper';
 
 // ----------------------------------------------------------------------------
 // vtkJSONReader methods
@@ -7,6 +11,11 @@ import macro from 'vtk.js/Sources/macros';
 function vtkJSONReader(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkJSONReader');
+
+  // Create default dataAccessHelper if not available
+  if (!model.dataAccessHelper) {
+    model.dataAccessHelper = DataAccessHelper.get('http');
+  }
 
   // Internal method to fetch Array
   function fetchData(url, option = {}) {

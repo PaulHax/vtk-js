@@ -63,23 +63,23 @@ function vtkActor2D(publicAPI, model) {
 
   //----------------------------------------------------------------------------
   publicAPI.setWidth = (w) => {
-    const pos = model.position2Coordinate.getValue();
-    model.position2Coordinate.setCoordinateSystemToNormalizedViewport();
-    model.position2Coordinate.setValue(w, pos[1]);
+    const pos = model.positionCoordinate2.getValue();
+    model.positionCoordinate2.setCoordinateSystemToNormalizedViewport();
+    model.positionCoordinate2.setValue(w, pos[1]);
   };
 
   //----------------------------------------------------------------------------
   publicAPI.setHeight = (w) => {
-    const pos = model.position2Coordinate.getValue();
-    model.position2Coordinate.setCoordinateSystemToNormalizedViewport();
-    model.position2Coordinate.setValue(pos[0], w);
+    const pos = model.positionCoordinate2.getValue();
+    model.positionCoordinate2.setCoordinateSystemToNormalizedViewport();
+    model.positionCoordinate2.setValue(pos[0], w);
   };
 
   //----------------------------------------------------------------------------
-  publicAPI.getWidth = () => model.position2Coordinate.getValue()[0];
+  publicAPI.getWidth = () => model.positionCoordinate2.getValue()[0];
 
   //----------------------------------------------------------------------------
-  publicAPI.getHeight = () => model.position2Coordinate.getValue()[1];
+  publicAPI.getHeight = () => model.positionCoordinate2.getValue()[1];
 
   publicAPI.getMTime = () => {
     let mt = model.mtime;

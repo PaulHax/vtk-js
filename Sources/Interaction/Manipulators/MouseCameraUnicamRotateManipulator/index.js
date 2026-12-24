@@ -352,9 +352,8 @@ function vtkMouseCameraUnicamRotateManipulator(publicAPI, model) {
     updateAndRender(interactor);
   };
 
-  publicAPI.getFocusSphereColor = () => {
+  publicAPI.getFocusSphereColor = () =>
     model.focusSphere.getProperty().getColor();
-  };
   publicAPI.setFocusSphereColor = (r, g, b) => {
     model.focusSphere.getProperty().setColor(r, g, b);
   };

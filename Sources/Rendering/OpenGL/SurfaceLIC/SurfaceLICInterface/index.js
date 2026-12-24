@@ -716,7 +716,10 @@ export function extend(publicAPI, model, initialValues = {}) {
 
 // ----------------------------------------------------------------------------
 
-export const newInstance = macro.newInstance(extend, 'vtkSurfaceLICInterface');
+export const newInstance = macro.newInstance(
+  extend,
+  'vtkOpenGLSurfaceLICInterface'
+);
 
 // ----------------------------------------------------------------------------
 

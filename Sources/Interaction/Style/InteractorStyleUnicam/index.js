@@ -28,9 +28,8 @@ function vtkInteractorStyleUnicam(publicAPI, model) {
   publicAPI.setUseHardwareSelector = (useHardwareSelector) => {
     model.unicamManipulator.setUseHardwareSelector(useHardwareSelector);
   };
-  publicAPI.getFocusSphereColor = () => {
+  publicAPI.getFocusSphereColor = () =>
     model.unicamManipulator.getFocusSphereColor();
-  };
   publicAPI.setFocusSphereColor = (r, g, b) => {
     model.unicamManipulator.setFocusSphereColor(r, g, b);
   };

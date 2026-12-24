@@ -801,9 +801,9 @@ function vtkCubeAxesActor(publicAPI, model) {
 
   // Make sure the grid share the actor property
   const superSetProp = publicAPI.setProperty;
-  publicAPI.setProperty = (p) => {
-    const res = superSetProp(p);
-    model.gridActor.setProperty(p);
+  publicAPI.setProperty = (...args) => {
+    const res = superSetProp(...args);
+    model.gridActor.setProperty(...args);
     return res;
   };
 }
@@ -819,7 +819,7 @@ function defaultValues(publicAPI, model, initialValues) {
     dataBounds: [...vtkBoundingBox.INIT_BOUNDS],
     faceVisibilityAngle: 8,
     gridLines: true,
-    axisLabels: null,
+    axisLabels: ['X-Axis', 'Y-Axis', 'Z-Axis'],
     axisTitlePixelOffset: 35.0,
     tickLabelPixelOffset: 12.0,
     generateTicks: defaultGenerateTicks,
@@ -853,7 +853,6 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   // internal variables
   model.lastFacesToDraw = [false, false, false, false, false, false];
-  model.axisLabels = ['X-Axis', 'Y-Axis', 'Z-Axis'];
   model.tickCounts = [];
   model.textValues = [];
   model.lastTickBounds = [];

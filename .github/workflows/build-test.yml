@@ -56,6 +56,9 @@ jobs:
           npm install --no-audit --no-fund "$GITHUB_WORKSPACE/$tarball"
           node -e "require('@kitware/vtk.js/Utilities/config/rules-vtk')"
           node -e "require('@kitware/vtk.js/Utilities/config/chainWebpack')"
+          node -e "import('@kitware/vtk.js/Filters.js')"
+          node -e "import('@kitware/vtk.js/IO.js')"
+          node -e "import('@kitware/vtk.js/Proxy.js')"
           npx --no-install vtkDataConverter --help
       - name: Tests
         env:

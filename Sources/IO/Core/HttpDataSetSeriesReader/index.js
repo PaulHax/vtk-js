@@ -166,13 +166,13 @@ function vtkHttpDataSetSeriesReader(publicAPI, model) {
   // Toggle arrays to load
   publicAPI.enableArray = (location, name, enable = true) => {
     if (model.currentReader) {
-      model.currentReader.reader.enableArray(location, name, enable);
+      model.currentReader.enableArray(location, name, enable);
     }
   };
 
   publicAPI.loadData = () => {
     if (model.currentReader) {
-      model.currentReader.reader.loadData();
+      model.currentReader.loadData();
     }
   };
 }
