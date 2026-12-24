@@ -801,9 +801,9 @@ function vtkCubeAxesActor(publicAPI, model) {
 
   // Make sure the grid share the actor property
   const superSetProp = publicAPI.setProperty;
-  publicAPI.setProperty = (p) => {
-    const res = superSetProp(p);
-    model.gridActor.setProperty(p);
+  publicAPI.setProperty = (...args) => {
+    const res = superSetProp(...args);
+    model.gridActor.setProperty(...args);
     return res;
   };
 }
