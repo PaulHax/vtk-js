@@ -68,6 +68,36 @@ describe('vtkTexture compressed data', () => {
     expect(texture.getMTime()).toBe(unchanged);
   });
 
+  it('tells equal bytes from changed ones at any offset of their buffers', () => {
+    const texture = vtkTexture.newInstance();
+    texture.setCompressedData(makePayload());
+    const owned = texture.getCompressedDataByReference();
+    expect(owned).toEqual(makePayload());
+
+    // the levels of a container file are views into one buffer
+    [0, 4, 1].forEach((offset) => {
+      const payload = makePayload();
+      payload.levels.forEach((level) => {
+        const view = new Uint8Array(new ArrayBuffer(24), offset, 16);
+        view.set(level.data);
+        level.data = view;
+      });
+      expect(texture.setCompressedData(payload)).toBe(false);
+      expect(texture.getCompressedDataByReference()).toBe(owned);
+    });
+
+    [0, 4, 1].forEach((offset, i) => {
+      const payload = makePayload();
+      const view = new Uint8Array(new ArrayBuffer(24), offset, 16);
+      view.set(payload.levels[i].data);
+      view[15] = 99;
+      payload.levels[i].data = view;
+      expect(texture.setCompressedData(payload)).toBe(true);
+      expect(texture.getCompressedData()).toEqual(payload);
+      texture.setCompressedData(makePayload());
+    });
+  });
+
   it('clears every other source when compressed data is set', () => {
     const texture = vtkTexture.newInstance();
     const jsImageData = {

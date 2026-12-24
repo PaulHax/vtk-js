@@ -374,15 +374,14 @@ describe('vtkOpenGLTexture compressed uploads', () => {
     );
   });
 
-  it('does not copy compressed mip bytes again on steady renders', () => {
+  it('reads the compressed mips once, without a copy, on steady renders', () => {
     const renderable = vtkTexture.newInstance();
     renderable.setCompressedData(makePayload());
-    const initialData = renderable.getCompressedData();
     let getterCalls = 0;
     const countedRenderable = {
-      getCompressedData: () => {
+      getCompressedDataByReference: () => {
         getterCalls += 1;
-        return initialData;
+        return renderable.getCompressedDataByReference();
       },
       hasCompressedData: renderable.hasCompressedData,
       isCompressedDataComplete: renderable.isCompressedDataComplete,
@@ -403,6 +402,11 @@ describe('vtkOpenGLTexture compressed uploads', () => {
 
     expect(getterCalls).toBe(1);
     expect(context.compressedTexImage2D).toHaveBeenCalledTimes(3);
+    renderable.getCompressedDataByReference().levels.forEach((level, index) => {
+      expect(context.compressedTexImage2D.mock.calls[index].at(-1)).toBe(
+        level.data
+      );
+    });
   });
 
   it('deletes compressed storage before rebuilding from another source', () => {
@@ -485,8 +489,8 @@ describe('vtkOpenGLTexture compressed uploads', () => {
   it('attempts an undecodable payload once per context, not once per render', () => {
     // A format the context cannot decode leaves no handle behind. Without a
     // latch, the enclosing "no handle yet" rebuild condition is true again on
-    // the next render, so every frame deep copies the whole mip chain out of
-    // the renderable and reports the same failure again.
+    // the next render, so every frame probes the formats of the context and
+    // reports the same failure again.
     const etcOnly = makeContext({
       extensions: {
         WEBGL_compressed_texture_etc: EXTENSIONS.WEBGL_compressed_texture_etc,
@@ -497,10 +501,8 @@ describe('vtkOpenGLTexture compressed uploads', () => {
     texture.setOpenGLRenderWindow(etcRenderWindow);
     const renderable = vtkTexture.newInstance();
     renderable.setCompressedData(makePayload('bc7', false));
-    // Counting payload reads measures the cost the latch exists to avoid:
-    // each attempt deep copies every mip level out of the renderable. The
-    // methods are frozen on the renderable, so count through a delegating
-    // stand-in rather than a spy.
+    // Each attempt reads the payload. The methods are frozen on the
+    // renderable, so count through a delegating stand-in rather than a spy.
     let payloadReads = 0;
     const countingRenderable = {};
     Object.getOwnPropertyNames(renderable)
@@ -508,9 +510,9 @@ describe('vtkOpenGLTexture compressed uploads', () => {
       .forEach((name) => {
         countingRenderable[name] = renderable[name];
       });
-    countingRenderable.getCompressedData = () => {
+    countingRenderable.getCompressedDataByReference = () => {
       payloadReads += 1;
-      return renderable.getCompressedData();
+      return renderable.getCompressedDataByReference();
     };
     texture.setRenderable(countingRenderable);
     // vtkErrorMacro captures its logger at module load, so hook the logger

@@ -121,9 +121,8 @@ function vtkOpenGLTexture(publicAPI, model) {
         publicAPI.destroyTexture();
       }
       if (hasCompressedData) {
-        // Reading the payload deep copies every mip out of the renderable and
-        // uploading it re-specifies every level, so both are done once per
-        // (payload, context) pair. A payload the context cannot decode also
+        // Uploading the payload re-specifies every level, so it is done once
+        // per (payload, context) pair. A payload the context cannot decode also
         // fails once per pair instead of retrying - and re-reporting - on
         // every render, and a sampler-only change keeps the existing handle.
         const payloadMTime =
@@ -137,7 +136,7 @@ function vtkOpenGLTexture(publicAPI, model) {
             publicAPI.destroyTexture();
           }
           const uploaded = publicAPI.create2DFromCompressed(
-            model.renderable.getCompressedData()
+            model.renderable.getCompressedDataByReference()
           );
           model._compressedUploadContext = model.context;
           model._compressedUploadTime.modified();

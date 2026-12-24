@@ -96,6 +96,12 @@ export interface vtkTexture extends vtkTextureBase {
   getCompressedData(): Nullable<CompressedTextureData>;
 
   /**
+   * Returns the compressed payload of this texture itself, without a copy.
+   * Its content must not be changed.
+   */
+  getCompressedDataByReference(): Nullable<CompressedTextureData>;
+
+  /**
    * Sets an ordered compressed mip prefix. The first level must match the base
    * dimensions and each following level must halve both logical dimensions.
    * This source is mutually exclusive with image, canvas, and pipeline inputs.

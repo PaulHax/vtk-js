@@ -64,9 +64,9 @@ function compressedLevelByteLength(width, height) {
   return Math.ceil(width / 4) * Math.ceil(height / 4) * 16;
 }
 
-function cloneCompressedData(payload) {
+function validateCompressedData(payload) {
   if (payload === null) {
-    return null;
+    return;
   }
   if (!payload || typeof payload !== 'object') {
     throw new TypeError('compressed data must be an object or null');
@@ -93,7 +93,7 @@ function cloneCompressedData(payload) {
 
   let expectedWidth = payload.width;
   let expectedHeight = payload.height;
-  const levels = payload.levels.map((level, index) => {
+  payload.levels.forEach((level, index) => {
     if (!level || typeof level !== 'object') {
       throw new TypeError(
         `compressed texture level ${index} must be an object`
@@ -126,23 +126,42 @@ function cloneCompressedData(payload) {
         `compressed texture level ${index} data must contain ${expectedByteLength} bytes`
       );
     }
-    const result = {
-      width: level.width,
-      height: level.height,
-      data: new Uint8Array(level.data),
-    };
     expectedWidth = Math.max(1, expectedWidth >> 1);
     expectedHeight = Math.max(1, expectedHeight >> 1);
-    return result;
   });
+}
 
-  return {
-    format: payload.format,
-    width: payload.width,
-    height: payload.height,
-    srgb: payload.srgb,
-    levels,
-  };
+function cloneCompressedData(payload) {
+  return (
+    payload && {
+      format: payload.format,
+      width: payload.width,
+      height: payload.height,
+      srgb: payload.srgb,
+      levels: payload.levels.map((level) => ({
+        width: level.width,
+        height: level.height,
+        data: new Uint8Array(level.data),
+      })),
+    }
+  );
+}
+
+// The data consists of 16 byte blocks: compare 32 bit words, or single bytes
+// when a view does not start on a word.
+function compressedBytesEqual(left, right) {
+  const aligned = left.byteOffset % 4 === 0 && right.byteOffset % 4 === 0;
+  const [a, b] = [left, right].map((data) =>
+    aligned
+      ? new Uint32Array(data.buffer, data.byteOffset, data.byteLength / 4)
+      : data
+  );
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function compressedDataEquals(left, right) {
@@ -160,19 +179,14 @@ function compressedDataEquals(left, right) {
   ) {
     return false;
   }
-  return left.levels.every((level, index) => {
-    const other = right.levels[index];
-    if (
-      level.width !== other.width ||
-      level.height !== other.height ||
-      level.data.byteLength !== other.data.byteLength
-    ) {
+  // Valid payloads that agree so far have levels of the same sizes. The small
+  // levels come first, since most changes show there.
+  for (let i = left.levels.length - 1; i >= 0; i--) {
+    if (!compressedBytesEqual(left.levels[i].data, right.levels[i].data)) {
       return false;
     }
-    return level.data.every(
-      (value, byteIndex) => value === other.data[byteIndex]
-    );
-  });
+  }
+  return true;
 }
 
 // ----------------------------------------------------------------------------
@@ -376,6 +390,7 @@ function vtkTexture(publicAPI, model) {
   };
 
   publicAPI.getCompressedData = () => cloneCompressedData(model.compressedData);
+  publicAPI.getCompressedDataByReference = () => model.compressedData;
 
   // Payload identity, decoupled from the object mtime: sampler and other
   // property changes must not be mistaken for a new compressed payload by
@@ -393,10 +408,11 @@ function vtkTexture(publicAPI, model) {
   };
 
   publicAPI.setCompressedData = (payload) => {
-    const next = cloneCompressedData(payload);
-    if (compressedDataEquals(model.compressedData, next)) {
+    validateCompressedData(payload);
+    if (compressedDataEquals(model.compressedData, payload)) {
       return false;
     }
+    const next = cloneCompressedData(payload);
 
     if (next !== null) {
       clearPendingImageListener();
