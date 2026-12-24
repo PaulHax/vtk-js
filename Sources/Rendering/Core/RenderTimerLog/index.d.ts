@@ -67,7 +67,8 @@ export interface vtkRenderTimerLog extends vtkObject {
   startScopedEvent(name: string): IRenderTimerLogScopedEvent;
 
   /**
-   * Get whether a frame with complete timing information is ready.
+   * Get whether a frame with complete timing information is ready. Frames can
+   * be read only while logging is enabled.
    */
   frameReady(): boolean;
 

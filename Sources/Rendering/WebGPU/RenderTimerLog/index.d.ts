@@ -81,11 +81,11 @@ export function newInstance(
  * vtkWebGPURenderTimerLog is the WebGPU implementation of vtkRenderTimerLog,
  * given by vtkWebGPURenderWindow.getRenderTimer().
  *
- * WebGPU writes timestamps only at the beginning and end of render passes.
- * Each render pass is an event named after its encoder's label, inside the
- * event that is open when the pass begins. An event that is not a pass spans
- * the passes that it contains, and an event that contains no pass is left out
- * of the frame.
+ * The log times the render passes that vtkWebGPURenderEncoder begins, and no
+ * other work, such as compute passes and copies. Each render pass is an event
+ * named after its encoder's label, inside the event that is open when the
+ * pass begins. An event that is not a pass spans the passes that it contains,
+ * and an event that contains no pass is left out of the frame.
  *
  * Every render is a frame of its own with one event, named
  * `vtkRenderWindow::Render`. It is ready once the GPU has done that work,
