@@ -8,7 +8,7 @@ import { getClipPlaneShaderChecks } from 'vtk.js/Sources/Rendering/WebGPU/Helper
 // that the rasterizer clips at the right place.
 export function wideLineOffset(lineInstance) {
   return [
-    '    var numSteps: f32 = ceil(mapperUBO.LineWidth - 1.0);',
+    '    var numSteps: f32 = max(1.0, ceil(mapperUBO.LineWidth - 1.0));',
     `    var offset: f32 = (mapperUBO.LineWidth - 1.0) * (f32(${lineInstance} / 2u) - numSteps/2.0) / numSteps;`,
     '    var clipOffset: f32 = 2.0 * offset * pCoord.w;',
     `    pCoord.x += (f32(${lineInstance}) % 2.0) * clipOffset / rendererUBO.viewportSize.x;`,

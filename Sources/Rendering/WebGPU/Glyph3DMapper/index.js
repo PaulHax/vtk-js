@@ -33,7 +33,8 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
     }
   };
 
-  const lineInstances = 'u32(ceil(mapperUBO.LineWidth * 2.0))';
+  // the number of instances that the superclass sets for a wide line
+  const lineInstances = '(2u * u32(ceil(mapperUBO.LineWidth)))';
   const glyphIndex = () =>
     publicAPI.haveWideLines()
       ? `(input.instanceIndex / ${lineInstances})`
