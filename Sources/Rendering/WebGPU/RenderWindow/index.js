@@ -220,7 +220,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         device: model.device.getHandle(),
         format: model.presentationFormat,
         alphaMode: 'premultiplied',
-        // COPY_SRC lets each frame keep a copy of the presented image.
+        // COPY_SRC lets getPixelsAsync() read the canvas.
         usage:
           GPUTextureUsage.RENDER_ATTACHMENT |
           GPUTextureUsage.COPY_DST |
@@ -233,8 +233,8 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   };
 
   publicAPI.getCurrentTexture = () => {
-    model._presentationAcquired = true;
-    return model.context.getCurrentTexture();
+    model._presentedTexture = model.context.getCurrentTexture();
+    return model._presentedTexture;
   };
 
   // The canvas texture of a frame starts with whatever an earlier render of
@@ -244,43 +244,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     model._presentationWritten = true;
     return loadOp;
   };
-
-  // The canvas can be read only in the task that rendered it. Each frame
-  // that drew to it therefore copies it into a texture that outlives the
-  // task, which is what captures read: the composited image of every
-  // renderer, viewport and layer, at the canvas size.
-  function copyPresentedImage(commandEncoder) {
-    const source = model.context.getCurrentTexture();
-    let target = model._presentedImage;
-    if (
-      target?.width !== source.width ||
-      target?.height !== source.height ||
-      target?.format !== source.format
-    ) {
-      target?.destroy();
-      /* eslint-disable no-undef */
-      /* eslint-disable no-bitwise */
-      target = model.device.getHandle().createTexture({
-        label: 'presentedImage',
-        size: [source.width, source.height],
-        format: source.format,
-        usage: GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
-      });
-      /* eslint-enable no-bitwise */
-      /* eslint-enable no-undef */
-      model._presentedImage = target;
-    }
-    commandEncoder.copyTextureToTexture(
-      { texture: source },
-      { texture: target },
-      [source.width, source.height]
-    );
-  }
-
-  function destroyPresentedImage() {
-    model._presentedImage?.destroy();
-    model._presentedImage = undefined;
-  }
 
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
@@ -299,7 +262,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         publicAPI.recreateSwapChain();
       }
       model.commandEncoder = model.device.createCommandEncoder();
-      model._presentationAcquired = false;
       model._presentationWritten = false;
       model.frameTimer.attachCommandEncoder(model.commandEncoder);
     }
@@ -499,7 +461,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       }
     }
     releaseViewNodeResources(publicAPI);
-    destroyPresentedImage();
+    model._presentedTexture = null;
     model.frameTimer.releaseGraphicsResources();
     model.frameTimer.setDevice(null);
     const rp = vtkRenderPass.newInstance();
@@ -702,13 +664,11 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       publicAPI.initialize();
     } else {
       model.frameTimer.beginFrame();
+      model._presentedTexture = null;
       if (model.renderPasses) {
         for (let index = 0; index < model.renderPasses.length; ++index) {
           model.renderPasses[index].traverse(publicAPI, null);
         }
-      }
-      if (model.commandEncoder && model._presentationAcquired) {
-        copyPresentedImage(model.commandEncoder);
       }
       model.frameTimer.endFrame(model.commandEncoder);
       if (model.commandEncoder) {
@@ -763,10 +723,21 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     return null;
   };
 
+  // A canvas can be read only in the task that rendered it. A read in a later
+  // task gets an empty texture, which the canvas then presents, so the view
+  // is drawn into it first. Frames keep no copy of the canvas for a read that
+  // may never come.
   publicAPI.getPixelsAsync = async () => {
-    const texture = model._presentedImage;
+    if (
+      model._presentedTexture &&
+      model._presentedTexture !== model.context.getCurrentTexture()
+    ) {
+      model.renderable?.preRender();
+      publicAPI.traverseAllPasses();
+    }
+    const texture = model._presentedTexture;
     if (!texture) {
-      // Nothing was presented yet: the canvas is transparent.
+      // The last frame drew nothing, or there was none.
       const [width, height] = model.size;
       return {
         width,

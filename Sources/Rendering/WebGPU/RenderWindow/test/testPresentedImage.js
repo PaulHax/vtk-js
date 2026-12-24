@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/All';
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
@@ -137,6 +137,20 @@ function expectRgbaNear(actual, expected, tolerance = 1) {
   );
 }
 
+// Resolves in a later task, after the page was painted: the canvas has given
+// up the texture of the last frame.
+const nextPaint = () =>
+  new Promise((resolve) => {
+    requestAnimationFrame(() => setTimeout(resolve));
+  });
+
+// The number of frames that a call renders.
+async function countFrames({ view }, call) {
+  const before = view.getFrameTimer().getFrameId();
+  await call();
+  return view.getFrameTimer().getFrameId() - before;
+}
+
 // The canvas image of a frame, the pixels read back after it and a
 // screenshot of the next frame of the same scene.
 async function presentedImages(scene) {
@@ -184,6 +198,134 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       const pixels = await scene.view.getPixelsAsync();
       expect(Array.from(pixels.colorValues)).toEqual(Array.from(second.data));
     } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'pixels and screenshots read the canvas in the task of the frame, and frames keep no copy of it',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const copy = vi.spyOn(GPUCommandEncoder.prototype, 'copyTextureToTexture');
+    try {
+      const scene = await createScene(gc);
+      const { renderWindow, view } = scene;
+      const renderer = addRenderer(gc, scene, [0, 0, 1, 1], [1, 0, 0]);
+      addSquare(gc, renderer, 10, 0, [0, 1, 0]);
+
+      const shown = show(scene);
+      // A selection builds the scene for passes of its own.
+      const selection = view.createSelector().selectAsync(renderer, 0, 0, 1, 1);
+      let pixels;
+      const framesForPixels = await countFrames(scene, async () => {
+        pixels = await view.getPixelsAsync();
+      });
+      expect(framesForPixels).toBe(0);
+      expect(Array.from(pixels.colorValues)).toEqual(Array.from(shown.data));
+      await selection;
+
+      const framesForScreenshot = await countFrames(scene, () => {
+        const screenshot = view.captureNextImage();
+        renderWindow.render();
+        return screenshot;
+      });
+      expect(framesForScreenshot).toBe(1);
+
+      view.setSize(WIDTH + 8, HEIGHT);
+      show(scene);
+      expect(copy).not.toHaveBeenCalled();
+    } finally {
+      copy.mockRestore();
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'pixels read in a later task are those of one more frame, which the canvas shows',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const { view } = scene;
+      const renderer = addRenderer(gc, scene, [0, 0, 1, 1], [1, 0, 0]);
+      addSquare(gc, renderer, 10, 0, [0, 1, 0]);
+
+      const shown = show(scene);
+      await nextPaint();
+      let reads;
+      let canvas;
+      const frames = await countFrames(scene, async () => {
+        const pending = [view.getPixelsAsync(), view.getPixelsAsync()];
+        canvas = readCanvas(scene);
+        reads = await Promise.all(pending);
+      });
+      expect(frames).toBe(1);
+      expect(Array.from(canvas.data)).toEqual(Array.from(shown.data));
+      reads.forEach(({ colorValues }) =>
+        expect(Array.from(colorValues)).toEqual(Array.from(shown.data))
+      );
+
+      // The scene and the size changed after the last frame. The new renderer
+      // has no camera yet.
+      await nextPaint();
+      const added = gc.registerResource(
+        vtkRenderer.newInstance({ background: [0, 0, 1] })
+      );
+      added.setViewport(0.5, 0, 1, 1);
+      addSquare(gc, added, 10, 0, [1, 1, 1]);
+      scene.renderWindow.addRenderer(added);
+      view.setSize(WIDTH + 8, HEIGHT + 4);
+      const { width, height, colorValues } = await view.getPixelsAsync();
+      expect([width, height]).toEqual([WIDTH + 8, HEIGHT + 4]);
+      const changed = { data: colorValues, width };
+      expect(rgbaAt(changed, 2, 2)).toEqual([255, 0, 0, 255]);
+      expect(rgbaAt(changed, width - 3, 2)).toEqual([0, 0, 255, 255]);
+      expect(rgbaAt(changed, width * 0.75, height / 2)[1]).toBeGreaterThan(0);
+      expect(Array.from(colorValues)).toEqual(Array.from(show(scene).data));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'pixels of a view whose last frame drew nothing are transparent and leave the canvas alone',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const acquire = vi.spyOn(GPUCanvasContext.prototype, 'getCurrentTexture');
+    try {
+      const scene = await createScene(gc);
+      const { view } = scene;
+      const renderer = addRenderer(gc, scene, [0, 0, 1, 1], [1, 0, 0]);
+      const expectEmpty = async () => {
+        acquire.mockClear();
+        let pixels;
+        const frames = await countFrames(scene, async () => {
+          pixels = await view.getPixelsAsync();
+        });
+        expect(frames).toBe(0);
+        expect(acquire).not.toHaveBeenCalled();
+        expect([pixels.width, pixels.height]).toEqual([WIDTH, HEIGHT]);
+        expect(pixels.colorValues.length).toBe(WIDTH * HEIGHT * 4);
+        expect(pixels.colorValues.every((value) => value === 0)).toBe(true);
+      };
+      await expectEmpty();
+
+      show(scene);
+      renderer.setDraw(false);
+      scene.renderWindow.render();
+      await expectEmpty();
+      await nextPaint();
+      await expectEmpty();
+
+      renderer.setDraw(true);
+      show(scene);
+      view.releaseGraphicsResources();
+      await expectEmpty();
+    } finally {
+      acquire.mockRestore();
       gc.releaseResources();
     }
   }

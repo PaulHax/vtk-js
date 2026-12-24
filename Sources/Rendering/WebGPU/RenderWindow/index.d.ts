@@ -75,7 +75,7 @@ export interface IWebGPUWindowResizeEvent {
 }
 
 /**
- * The image the canvas presented at the last frame.
+ * The image that the canvas presents.
  */
 export interface IWebGPUPixels {
   width: number;
@@ -231,15 +231,24 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   getPropFromID(id: number): Nullable<vtkViewNode>;
 
   /**
-   * Read back the image the canvas presented at the last frame that drew to
-   * it: every renderer, viewport and layer composited, at the canvas size,
-   * whatever the image reduction factor of the forward pass. It does not
-   * render. The counterpart of `vtkRenderWindow::GetPixelData` in VTK.
+   * Read back the image that the canvas presents: every renderer, viewport
+   * and layer composited, at the canvas size, whatever the image reduction
+   * factor of the forward pass. The counterpart of
+   * `vtkRenderWindow::GetPixelData` in VTK.
    *
-   * A canvas can be read only in the task that rendered it, so every frame
-   * that draws to the canvas also copies it into a texture of the canvas
-   * size, which this reads. Before the first such frame the image is
-   * transparent black.
+   * A call in the task that rendered the last frame reads that frame:
+   *
+   * ```js
+   * renderWindow.render();
+   * const pixels = await view.getPixelsAsync();
+   * ```
+   *
+   * A canvas can be read only in the task that rendered it, so a call in a
+   * later task renders the view once more and reads that frame, which also
+   * shows what changed in the scene since the last one.
+   *
+   * The image is transparent black, and nothing is rendered, before the first
+   * frame and when no renderer drew in the last one.
    */
   getPixelsAsync(): Promise<IWebGPUPixels>;
 
