@@ -385,6 +385,8 @@ function scalarColoring(publicAPI, model) {
       model.colorCoordinates = null;
       model.colorTextureMap = null;
       model.colorMapColors = null;
+      // the same scalars can come back
+      model.colorBuildString = null;
       return;
     }
 
