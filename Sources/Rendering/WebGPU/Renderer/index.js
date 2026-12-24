@@ -183,13 +183,13 @@ function vtkWebGPURenderer(publicAPI, model) {
 
   publicAPI.updateSSBO = () => {
     const lights = model.renderable
-      .getLights()
+      .getLightsByReference()
       .filter((light) => light.getSwitch() > 0);
     const keyMats = model.webgpuCamera.getKeyMatrices(publicAPI);
 
     let lightTimeString = `${model.renderable.getMTime()}`;
     for (let i = 0; i < lights.length; i++) {
-      lightTimeString += lights[i].getMTime();
+      lightTimeString += `,${lights[i].getMTime()}`;
     }
 
     if (lightTimeString !== model.lightTimeString) {
@@ -199,32 +199,40 @@ function vtkWebGPURenderer(publicAPI, model) {
       const lightTypeArray = new Float32Array(lights.length * 4);
       const lightAttenuationArray = new Float32Array(lights.length * 4);
 
+      // Shared by the lights. Plain arrays keep double precision.
+      const position = [];
+      const direction = [];
+
       for (let i = 0; i < lights.length; i++) {
         const offset = i * 4;
 
-        // Position
-        const viewCoordinatePosition = lights[i].getPosition();
-        vec3.transformMat4(
-          viewCoordinatePosition,
-          viewCoordinatePosition,
-          keyMats.wcvc
+        // The transformed getters return the same vector, so copy the first
+        vec3.copy(position, lights[i].getTransformedPosition());
+        vec3.subtract(
+          direction,
+          position,
+          lights[i].getTransformedFocalPoint()
         );
-        // viewCoordinatePosition
-        lightPosArray[offset] = viewCoordinatePosition[0];
-        lightPosArray[offset + 1] = viewCoordinatePosition[1];
-        lightPosArray[offset + 2] = viewCoordinatePosition[2];
+        vec3.normalize(direction, direction);
+
+        // View coordinate position
+        vec3.transformMat4(position, position, keyMats.wcvc);
+        lightPosArray[offset] = position[0];
+        lightPosArray[offset + 1] = position[1];
+        lightPosArray[offset + 2] = position[2];
         lightPosArray[offset + 3] = 0;
 
-        // Rotation (All are negative to correct for -Z being forward)
-        lightDirArray[offset] = -lights[i].getDirection()[0];
-        lightDirArray[offset + 1] = -lights[i].getDirection()[1];
-        lightDirArray[offset + 2] = -lights[i].getDirection()[2];
+        // World unit vector from the focal point to the light
+        lightDirArray[offset] = direction[0];
+        lightDirArray[offset + 1] = direction[1];
+        lightDirArray[offset + 2] = direction[2];
         lightDirArray[offset + 3] = 0;
 
         // Color
-        lightColorArray[offset] = lights[i].getColor()[0];
-        lightColorArray[offset + 1] = lights[i].getColor()[1];
-        lightColorArray[offset + 2] = lights[i].getColor()[2];
+        const color = lights[i].getColorByReference();
+        lightColorArray[offset] = color[0];
+        lightColorArray[offset + 1] = color[1];
+        lightColorArray[offset + 2] = color[2];
         lightColorArray[offset + 3] = lights[i].getIntensity() * 5; // arbitrary multiplication to fix the dullness of low value PBR lights
 
         // Type
@@ -239,7 +247,7 @@ function vtkWebGPURenderer(publicAPI, model) {
         ); // Outer Phi
         lightTypeArray[offset + 3] = 0;
 
-        const attenuation = lights[i].getAttenuationValues();
+        const attenuation = lights[i].getAttenuationValuesByReference();
         lightAttenuationArray[offset] = attenuation[0];
         lightAttenuationArray[offset + 1] = attenuation[1];
         lightAttenuationArray[offset + 2] = attenuation[2];
@@ -260,6 +268,10 @@ function vtkWebGPURenderer(publicAPI, model) {
         model.SSBO.addEntry('LightData', 'vec4<f32>'); // Other data (type, etc, etc, etc)
         model.SSBO.addEntry('LightAttenuation', 'vec4<f32>');
         ssboLightCount = lights.length;
+
+        // A light switch modifies only the light, so updateUBO misses it
+        model.UBO.setValue('LightCount', lights.length);
+        model.UBO.sendIfNeeded(model._parent.getDevice());
       }
 
       model.SSBO.setAllInstancesFromArray('LightPos', lightPosArray);
