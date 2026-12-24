@@ -187,12 +187,33 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     try {
       const scene = await createScene(gc);
       const light = createLight(WHITE);
+      light.setPosition(4, 0, 4);
       scene.renderer.addLight(light);
-      await expectCenter(scene, WHITE);
+      await expectCenter(scene, [180, 180, 180]);
 
-      // A quarter turn about x makes the light shine along the plane
-      light.setTransformMatrix(mat4.fromXRotation(mat4.create(), Math.PI / 2));
-      await expectCenter(scene, BLACK);
+      // Turned the wrong way, the light would shine along the plane
+      light.setTransformMatrix(mat4.fromYRotation(mat4.create(), -Math.PI / 4));
+      await expectCenter(scene, WHITE);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU spot light is aimed by its transform matrix',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const light = createLight(WHITE);
+      light.setPositional(true);
+      light.setConeAngle(10);
+      // Shines along the plane until the matrix puts it above the center
+      light.setPosition(-2, 0, 0);
+      light.setTransformMatrix(mat4.fromYRotation(mat4.create(), Math.PI / 2));
+      scene.renderer.addLight(light);
+      await expectLitAt(scene, [16, 16], OPPOSITE_PIXEL);
     } finally {
       gc.releaseResources();
     }
