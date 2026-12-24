@@ -1,5 +1,6 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
+import macro from 'vtk.js/Sources/macros';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -60,6 +61,28 @@ async function createScene(gc, api, polyData, options, parallel) {
   camera.setParallelProjection(parallel);
   camera.setParallelScale(2);
   return { renderWindow, renderer, view, mapper, actor };
+}
+
+// Bytes that one frame uploads or allocates, by buffer label.
+function renderBytes({ renderWindow, view }) {
+  const device = view.getDevice().getHandle();
+  const create = vi.spyOn(device, 'createBuffer');
+  const write = vi.spyOn(device.queue, 'writeBuffer');
+  try {
+    renderWindow.render();
+    const bytes = {};
+    const add = (label, size) => {
+      bytes[label] = (bytes[label] ?? 0) + size;
+    };
+    create.mock.calls.forEach(([{ label, size }]) => add(label, size));
+    write.mock.calls.forEach(([{ label }, , data]) =>
+      add(label, data.byteLength)
+    );
+    return bytes;
+  } finally {
+    create.mockRestore();
+    write.mockRestore();
+  }
 }
 
 function pointArray(gc, polyData, name, components, values) {
@@ -315,6 +338,58 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       const after = await capture(scene);
       expect(rgbaAt(after, 66, CENTER)[2]).toBe(0);
       expect(rgbaAt(after, CENTER, CENTER)[2]).toBeGreaterThan(180);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU draws the points of the verts cells',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const polyData = createPolyData(
+        gc,
+        [-0.75, 0, 0, 0, 0, 0, 0.75, 0, 0],
+        [255, 0, 0, 255, 0, 0, 255, 0, 0]
+      );
+      const verts = polyData.getVerts();
+      verts.setData(Uint32Array.of(1, 0, 1, 1, 1, 2));
+      const scene = await createScene(
+        gc,
+        'WebGPU',
+        polyData,
+        { emissive: false, scaleFactor: 0.1 },
+        true
+      );
+      const lit = async () => {
+        const image = await capture(scene);
+        return [30, CENTER, 66].map((x) => rgbaAt(image, x, CENTER)[0] > 100);
+      };
+      // One cell per point, in order, needs no list of point ids, only the
+      // element that a bound array must have.
+      expect(renderBytes(scene).splatOrder).toBe(4);
+      expect(await lit()).toEqual([true, true, true]);
+
+      verts.setData(Uint32Array.of(2, 2, 0));
+      expect(renderBytes(scene).splatOrder).toBe(8);
+      expect(await lit()).toEqual([true, false, true]);
+
+      verts.setData(Uint32Array.of(2, 0, 1, 1, 2));
+      expect(await lit()).toEqual([true, true, true]);
+
+      const errors = [];
+      macro.setLoggerFunction('error', (...args) =>
+        errors.push(args.join(' '))
+      );
+      try {
+        verts.setData(Uint32Array.of(1, 0, 1, 3));
+        expect(await lit()).toEqual([false, false, false]);
+        expect(errors.join()).toContain('outside the input');
+      } finally {
+        macro.setLoggerFunction('error', console.error);
+      }
     } finally {
       gc.releaseResources();
     }

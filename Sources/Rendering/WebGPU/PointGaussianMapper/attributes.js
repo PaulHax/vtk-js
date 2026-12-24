@@ -215,6 +215,26 @@ export function packAttributes(mapper, poly, attributes) {
   return { data, shift, hasColors: !!colors, hasOpacity: !!opacity };
 }
 
+function allBelow(ids, count) {
+  for (let i = 0; i < ids.length; i++) {
+    if (ids[i] >= count) return false;
+  }
+  return true;
+}
+
+// Whether the cells list every point once, in order, as readers write them.
+function listsPointsInOrder(cells, count) {
+  let next = 0;
+  for (let i = 0; i < cells.length;) {
+    const end = i + cells[i] + 1;
+    for (i++; i < end; i++, next++) {
+      if (cells[i] !== next) return false;
+    }
+  }
+  return next === count;
+}
+
+// The point ids to draw, or null to draw every point once, in order.
 export function instanceOrder(verts, pointOrder, count) {
   if (pointOrder) {
     const indices = pointOrder.getData();
@@ -222,7 +242,7 @@ export function instanceOrder(verts, pointOrder, count) {
       !(indices instanceof Uint32Array) ||
       pointOrder.getNumberOfComponents() !== 1 ||
       verts?.getNumberOfCells() ||
-      indices.some((id) => id >= count)
+      !allBelow(indices, count)
     ) {
       throw new Error(
         'pointOrder requires one-component Uint32 input point ids and no verts cells.'
@@ -234,15 +254,17 @@ export function instanceOrder(verts, pointOrder, count) {
     return null;
   }
   const cells = verts.getData();
-  const indices = new Uint32Array(cells.length - verts.getNumberOfCells());
-  for (let cell = 0, offset = 0; cell < cells.length;) {
-    const size = cells[cell++];
-    const next = cell + size;
-    indices.set(cells.subarray(cell, next), offset);
-    offset += size;
-    cell = next;
+  if (listsPointsInOrder(cells, count)) {
+    return null;
   }
-  if (indices.some((id) => id >= count)) {
+  const indices = new Uint32Array(cells.length - verts.getNumberOfCells());
+  for (let i = 0, next = 0; i < cells.length;) {
+    const end = i + cells[i] + 1;
+    for (i++; i < end; i++, next++) {
+      indices[next] = cells[i];
+    }
+  }
+  if (!allBelow(indices, count)) {
     throw new Error('verts cells reference a point outside the input.');
   }
   return indices;
