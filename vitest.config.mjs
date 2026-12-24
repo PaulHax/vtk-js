@@ -87,7 +87,9 @@ export default defineConfig({
     outputFile: { junit: 'Utilities/TestResults/junit-report.xml' },
     fileParallelism: false, // GPU tests should run sequentially
     maxWorkers: 1, // Single worker for GPU resource management
-    retry: ci ? 1 : 0,
+    // Retry flaky tests on CI, but not an unexpected log: a message that appears
+    // once per page would be missing from the second attempt.
+    retry: ci ? { count: 1, condition: /^(?!Unexpected console)/ } : 0,
     allowOnly: !ci,
     browser: {
       enabled: true,

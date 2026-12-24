@@ -21,6 +21,7 @@ aroundEach(async (runTest) => {
         allowance.count -= 1;
         return;
       }
+      // vitest.config.mjs matches the start of this text to skip the CI retry.
       unexpected ??= new Error(
         `Unexpected console.${level}: ${message}\n\n` +
           `If the test causes this on purpose, call allowLogs('${level}', /part of the message/) ` +
