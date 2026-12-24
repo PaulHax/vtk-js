@@ -20,7 +20,7 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   model.classHierarchy.push('vtkWebGPURenderEncoder');
 
   publicAPI.begin = (encoder) => {
-    model.drawCallbacks = [];
+    model._drawCallbacks = [];
     model.handle = encoder.beginRenderPass(model.description);
     if (model.label) {
       model.handle.pushDebugGroup(model.label);
@@ -29,8 +29,8 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
 
   publicAPI.end = () => {
     // loop over registered pipelines and their callbacks
-    for (let i = 0; i < model.drawCallbacks.length; i++) {
-      const pStruct = model.drawCallbacks[i];
+    for (let i = 0; i < model._drawCallbacks.length; i++) {
+      const pStruct = model._drawCallbacks[i];
       const pl = pStruct.pipeline;
 
       publicAPI.setPipeline(pl);
@@ -162,14 +162,14 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   // register pipeline callbacks from a mapper
   publicAPI.registerDrawCallback = (pipeline, cb) => {
     // if there is a matching pipeline just add the cb
-    for (let i = 0; i < model.drawCallbacks.length; i++) {
-      if (model.drawCallbacks[i].pipeline === pipeline) {
-        model.drawCallbacks[i].callbacks.push(cb);
+    for (let i = 0; i < model._drawCallbacks.length; i++) {
+      if (model._drawCallbacks[i].pipeline === pipeline) {
+        model._drawCallbacks[i].callbacks.push(cb);
         return;
       }
     }
 
-    model.drawCallbacks.push({ pipeline, callbacks: [cb] });
+    model._drawCallbacks.push({ pipeline, callbacks: [cb] });
   };
 
   // simple forwarders
