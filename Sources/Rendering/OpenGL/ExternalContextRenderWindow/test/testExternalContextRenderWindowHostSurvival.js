@@ -1,8 +1,10 @@
 import { it, expect } from 'vitest';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  countDifferingPixels,
+} from 'vtk.js/Sources/Testing/testUtils';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
-import createExternalContextWindow from './helpers';
+import createExternalContextWindow, { paintHost } from './helpers';
 
 const VERT_SRC = `
   attribute vec2 aPos;
@@ -107,6 +109,29 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     gl.deleteProgram(hostProg);
     gl.deleteVertexArray(hostVAO);
     gl.deleteBuffer(hostBuf);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test a host that binds no vertex array leaves those of vtk.js alone',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { gl, externalWindow } = createExternalContextWindow(gc);
+    const picture = paintHost(gl, externalWindow);
+
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(600), gl.STATIC_DRAW);
+    for (let attribute = 0; attribute < 4; attribute++) {
+      gl.enableVertexAttribArray(attribute);
+      gl.vertexAttribPointer(attribute, 2, gl.FLOAT, false, 0, 0);
+    }
+    expect(countDifferingPixels(paintHost(gl, externalWindow), picture)).toBe(
+      0
+    );
+
+    gl.deleteBuffer(buffer);
     gc.releaseResources();
   }
 );

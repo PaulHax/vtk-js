@@ -229,8 +229,12 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
       }
     } finally {
       inExternalRender = false;
-      if (model.context) {
-        resetScissorToGLDefault(model.context);
+      const gl = model.context;
+      if (gl) {
+        resetScissorToGLDefault(gl);
+        // A host that binds no vertex array would edit the one of vtk.js
+        gl.bindVertexArray(null);
+        gl.useProgram(null);
       }
       const shaderCache = publicAPI.getShaderCache();
       if (shaderCache) {

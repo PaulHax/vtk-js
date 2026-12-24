@@ -66,3 +66,35 @@ export default function createExternalContextWindow(
 
   return { gl, externalWindow, renderer, renderWindow };
 }
+
+// The whole picture of the framebuffer that the host has bound
+export function readHost(gl) {
+  const picture = new ImageData(gl.drawingBufferWidth, gl.drawingBufferHeight);
+  gl.readPixels(
+    0,
+    0,
+    picture.width,
+    picture.height,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    new Uint8Array(picture.data.buffer)
+  );
+  return picture;
+}
+
+// A frame of a host that paints its own picture before vtk.js draws
+export function paintHost(gl, externalWindow, framebuffer = null) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.colorMask(true, true, true, true);
+  gl.depthMask(true);
+  gl.clearColor(0.5, 0.5, 0.5, 1);
+  gl.clearDepth(1);
+  gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.clear(gl.DEPTH_BUFFER_BIT);
+  externalWindow.renderExternal({
+    framebuffer,
+    drawBuffers: [framebuffer ? gl.COLOR_ATTACHMENT0 : gl.BACK],
+  });
+  return readHost(gl);
+}

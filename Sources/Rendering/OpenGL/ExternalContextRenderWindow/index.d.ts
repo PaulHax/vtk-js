@@ -55,8 +55,8 @@ export interface vtkExternalContextRenderWindow extends vtkOpenGLRenderWindow {
    * Reset vtk.js GL state and sync size before an external-context render.
    * Called by renderExternal(); exposed for hosts that drive the render pass
    * themselves. Such a host owns the exit side of renderExternal's contract
-   * too, scissor included: renderer clears narrow SCISSOR_TEST to the
-   * renderer's rect, and nothing disables it again on this path.
+   * too: renderer clears narrow SCISSOR_TEST to the renderer's rect, and
+   * nothing disables it or unbinds the program and VAO again on this path.
    */
   prepareExternalRender(hostState?: IHostGLState): void;
 
