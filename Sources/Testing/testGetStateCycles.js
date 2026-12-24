@@ -1,6 +1,10 @@
 import { it, expect } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import { createConeActor } from 'vtk.js/Sources/Testing/renderTestUtils';
 
 // ----------------------------------------------------------------------------
 // vtkCycleNode: minimal vtkObject that references other vtkObjects
@@ -94,3 +98,32 @@ it('Test getState works again after an exception', () => {
   b.setOther(null);
   expect(a.getState()?.other?.vtkClass).toBe('vtkCycleNode');
 });
+
+// Rendering creates the view nodes, passes and GPU objects, which refer back to
+// one another.
+async function stringifyRenderedView(viewAPI) {
+  const gc = testUtils.createGarbageCollector();
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  renderWindow.addRenderer(renderer);
+  renderer.addActor(createConeActor(gc));
+  renderer.resetCamera();
+
+  const view = gc.registerResource(renderWindow.newAPISpecificView(viewAPI));
+  view.setContainer(testUtils.createRenderContainer(gc));
+  renderWindow.addView(view);
+  view.setSize(64, 64);
+
+  const image = view.captureNextImage();
+  renderWindow.render();
+  await image;
+  return JSON.stringify(view);
+}
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test JSON.stringify of a rendered WebGL view',
+  async () => {
+    const state = JSON.parse(await stringifyRenderedView('WebGL'));
+    expect(state.vtkClass).toBe('vtkOpenGLRenderWindow');
+  }
+);
