@@ -89,7 +89,10 @@ Each pass receives three views in `traverse(renNode, viewNode, views)`.
 
 - Read resolved color from `colorTextureView`.
 - Draw into `colorAttachmentTextureView` with `loadOp: 'load'` to keep the
-  opaque image. A later MSAA resolve can overwrite edits to resolved color.
+  opaque image. With more than one sample, give `colorTextureView` as the
+  resolve target too. The rest of the frame shows the resolved color, and
+  nothing else is sure to resolve what the pass drew. Drawing only into the
+  resolved color is not enough either, as a later pass can resolve over it.
 - Sample `depthTextureView` only while detached. It has the same sample
   count as the color attachment.
 
@@ -101,6 +104,9 @@ const overlay = {
   traverse(rendererNode, viewNode, attachments) {
     const view = attachments.colorAttachmentTextureView.getHandle();
     const color = { view, loadOp: 'load', storeOp: 'store' };
+    if (viewNode.getMultiSample() > 1) {
+      color.resolveTarget = attachments.colorTextureView.getHandle();
+    }
     const encoder = viewNode.getCommandEncoder();
     const draw = encoder.beginRenderPass({ colorAttachments: [color] });
     // Record overlay commands here.

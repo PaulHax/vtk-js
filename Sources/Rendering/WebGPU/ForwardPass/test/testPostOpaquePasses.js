@@ -170,8 +170,42 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+// Draws green over the left half of the opaque image, as the README shows.
+function overlayPass(gpuDevice, sampleCount) {
+  const module = gpuDevice.createShaderModule({
+    code: `
+      @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+        return vec4f(f32(i % 2u) - 1.0, f32(i / 2u) * 2.0 - 1.0, 0.0, 1.0);
+      }
+      @fragment fn fs() -> @location(0) vec4f {
+        return vec4f(0.0, 1.0, 0.0, 1.0);
+      }`,
+  });
+  const pipeline = gpuDevice.createRenderPipeline({
+    layout: 'auto',
+    vertex: { module },
+    primitive: { topology: 'triangle-strip' },
+    multisample: { count: sampleCount },
+    fragment: { module, targets: [{ format: 'rgba16float' }] },
+  });
+  return {
+    traverse(rendererNode, viewNode, attachments) {
+      const view = attachments.colorAttachmentTextureView.getHandle();
+      const color = { view, loadOp: 'load', storeOp: 'store' };
+      if (viewNode.getMultiSample() > 1) {
+        color.resolveTarget = attachments.colorTextureView.getHandle();
+      }
+      const encoder = viewNode.getCommandEncoder();
+      const draw = encoder.beginRenderPass({ colorAttachments: [color] });
+      draw.setPipeline(pipeline);
+      draw.draw(4);
+      draw.end();
+    },
+  };
+}
+
 it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
-  'keeps the opaque image under a post-pass that loads it, at %i samples',
+  'shows an overlay that a post-pass draws on the opaque image, at %i samples',
   async (multiSample) => {
     const resources = testUtils.createGarbageCollector();
     try {
@@ -190,33 +224,28 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
       makePlane(resources, sceneRenderer, { color: [1, 0, 0] });
       sceneRenderer.resetCamera();
       forward.setPostOpaquePasses(sceneRenderer, [
-        {
-          traverse(rendererNode, renderNode, gpuViews) {
-            const attachment = {
-              view: gpuViews.colorAttachmentTextureView.getHandle(),
-              loadOp: 'load',
-              storeOp: 'store',
-            };
-            if (multiSample > 1) {
-              attachment.resolveTarget = gpuViews.colorTextureView.getHandle();
-            }
-            renderNode
-              .getCommandEncoder()
-              .beginRenderPass({ colorAttachments: [attachment] })
-              .end();
-          },
-        },
+        overlayPass(gpuView.getDevice().getHandle(), multiSample),
       ]);
 
-      const framePixels = await capture({
-        view: gpuView,
-        renderWindow: renderTarget,
+      const checkFrame = async (overlay, plane) => {
+        const framePixels = await capture({
+          view: gpuView,
+          renderWindow: renderTarget,
+        });
+        const middle = CANVAS_SIZE / 2;
+        checkPixel(rgbaAt(framePixels, middle - 4, middle), overlay, 3);
+        checkPixel(rgbaAt(framePixels, middle + 4, middle), plane, 3);
+        checkPixel(rgbaAt(framePixels, 1, 1), [0, 255, 0]);
+        checkPixel(rgbaAt(framePixels, CANVAS_SIZE - 2, 1), [0, 0, 255]);
+      };
+      await checkFrame([0, 255, 0], [255, 0, 0]);
+
+      makePlane(resources, sceneRenderer, {
+        color: [0, 0, 1],
+        opacity: 0.5,
+        z: 0.1,
       });
-      checkPixel(
-        rgbaAt(framePixels, CANVAS_SIZE / 2, CANVAS_SIZE / 2),
-        [255, 0, 0]
-      );
-      checkPixel(rgbaAt(framePixels, 1, 1), [0, 0, 255]);
+      await checkFrame([0, 128, 128], [128, 0, 128]);
     } finally {
       resources.releaseResources();
     }
