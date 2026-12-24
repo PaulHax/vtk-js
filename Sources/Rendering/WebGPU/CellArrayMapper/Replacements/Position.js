@@ -2,18 +2,18 @@ import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import vtkWebGPUTypes from 'vtk.js/Sources/Rendering/WebGPU/Types';
 import { getClipPlaneShaderChecks } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ClippingPlanes';
 
+// Offset pCoord for one copy of a wide line. The offset is in clip space, so it
+// also holds for a vertex behind the camera. The depth moves toward the viewer,
+// at most to the near plane, and a vertex in front of that plane stays there, so
+// that the rasterizer clips at the right place.
 export function wideLineOffset(lineInstance) {
   return [
     '    var numSteps: f32 = ceil(mapperUBO.LineWidth - 1.0);',
     `    var offset: f32 = (mapperUBO.LineWidth - 1.0) * (f32(${lineInstance} / 2u) - numSteps/2.0) / numSteps;`,
-    // Apply the screen-space offset in clip coordinates so this also
-    // works at w = 0 or when a segment crosses behind the camera.
-    '    var clipOffset = 2.0 * offset * pCoord.w;',
+    '    var clipOffset: f32 = 2.0 * offset * pCoord.w;',
     `    pCoord.x += (f32(${lineInstance}) % 2.0) * clipOffset / rendererUBO.viewportSize.x;`,
     `    pCoord.y += (f32(${lineInstance} + 1u) % 2.0) * clipOffset / rendererUBO.viewportSize.y;`,
-    '    if (pCoord.w > 0.0 && pCoord.z >= 0.0 && pCoord.z <= pCoord.w) {',
-    '      pCoord.z = min(pCoord.w, pCoord.z + 0.00001 * pCoord.w);',
-    '    }',
+    '    pCoord.z = min(pCoord.z + 0.00001 * pCoord.w, max(pCoord.z, pCoord.w));', // could become a setting
   ];
 }
 
@@ -119,12 +119,14 @@ function replaceShaderPosition(publicAPI, model, hash, pipeline, vertexInput) {
     ]).result;
   }
   code = vtkWebGPUShaderCache.substitute(code, '//VTK::Position::Impl', [
-    // Preserve the original depth of out-of-range vertices so the rasterizer
-    // can clip segments and triangles at the correct location.
     // Match the OpenGL coincident topology constant offset scale (~1 / 2^16 = 0.000016).
-    '    if (pCoord.w > 0.0 && pCoord.z >= 0.0 && pCoord.z <= pCoord.w) {',
-    '      let depthBias = -0.000016 * mapperUBO.CoincidentOffset;',
-    '      pCoord.z = clamp(pCoord.z + depthBias * pCoord.w, 0.0, pCoord.w);',
+    // The depth moves at most to the near or far plane, and a vertex past that
+    // plane stays there, so that the rasterizer clips at the right place.
+    '    let depthOffset = 0.000016 * mapperUBO.CoincidentOffset;',
+    '    if (depthOffset < 0.0) {',
+    '      pCoord.z = min(pCoord.z - depthOffset * pCoord.w, max(pCoord.z, pCoord.w));',
+    '    } else if (depthOffset > 0.0) {',
+    '      pCoord.z -= clamp(depthOffset * pCoord.w, -abs(pCoord.z), abs(pCoord.z));',
     '    }',
     '    output.Position = pCoord;',
   ]).result;
