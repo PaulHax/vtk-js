@@ -1158,6 +1158,9 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     return model._glInformation;
   };
 
+  const isSelecting = () =>
+    model.children.some((oglRenderer) => !!oglRenderer.getSelector?.());
+
   publicAPI.traverseAllPasses = () => {
     if (model.renderPasses) {
       for (let index = 0; index < model.renderPasses.length; ++index) {
@@ -1165,7 +1168,8 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       }
     }
     publicAPI.copyParentContent();
-    if (model.notifyStartCaptureImage) {
+    // A selection draws nothing on the canvas
+    if (model.notifyStartCaptureImage && !isSelecting()) {
       getCanvasDataURL();
     }
     const childrenRW = model.renderable.getChildRenderWindowsByReference();
@@ -1176,11 +1180,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
 
   publicAPI.copyParentContent = () => {
     const rootParent = model.rootOpenGLRenderWindow;
-    if (
-      !rootParent ||
-      !model.context2D ||
-      model.children.some((oglRenderer) => !!oglRenderer.getSelector?.())
-    ) {
+    if (!rootParent || !model.context2D || isSelecting()) {
       return;
     }
     const parentCanvas = rootParent.getCanvas();
