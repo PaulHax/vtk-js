@@ -49,9 +49,17 @@ export interface IWebGPUTextureRequest {
 
 export type WebGPUImageDataTextureOptions = {
   /**
-   * Modified regions of the image, used to patch an existing texture.
+   * All regions of the image that changed since the last request of `owner`.
+   * They patch the texture from that request. The image must keep the same
+   * scalar array and be edited in place. Otherwise the full image is uploaded
+   * and another texture may be returned.
    */
   updatedExtents?: Extent[];
+  /**
+   * Texture to patch with `updatedExtents` when the request has no `owner`. It
+   * is patched only when this manager created or last wrote it for the scalars
+   * of the image.
+   */
   existingTexture?: Nullable<vtkWebGPUTexture>;
   /**
    * Allow half float storage even when it cannot represent all scalar values.
