@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { setLoggerFunction } from 'vtk.js/Sources/macros';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
@@ -141,6 +141,27 @@ function captureWarnings() {
   setLoggerFunction('warn', (message) => warnings.push(message));
   onTestFinished(() => setLoggerFunction('warn', originalWarn));
   return warnings;
+}
+
+// The GPU objects of render timer logs on a device that are not destroyed.
+function trackTimerObjects(deviceHandle) {
+  const objects = new Set();
+  ['createBuffer', 'createQuerySet'].forEach((method) => {
+    const create = deviceHandle[method].bind(deviceHandle);
+    deviceHandle[method] = (descriptor) => {
+      const object = create(descriptor);
+      if (descriptor.label?.startsWith('renderTimerLog')) {
+        const destroy = object.destroy.bind(object);
+        object.destroy = () => {
+          objects.delete(object);
+          destroy();
+        };
+        objects.add(object);
+      }
+      return object;
+    };
+  });
+  return objects;
 }
 
 function expectWithin(event, parent) {
@@ -371,6 +392,45 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       'OpaquePass',
       'forwardPassBlit',
     ]);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'leaves nothing behind when a view is deleted with frames in flight',
+  async (context) => {
+    const { renderWindow, timer, view } = await createTimedScene(context);
+    const device = view.getDevice();
+    const timerObjects = trackTimerObjects(device.getHandle());
+    const rejections = [];
+    const onRejection = ({ reason }) => rejections.push(reason);
+    window.addEventListener('unhandledrejection', onRejection);
+    onTestFinished(() =>
+      window.removeEventListener('unhandledrejection', onRejection)
+    );
+
+    // Deletes the view after the first readback is mapped and before the timer
+    // reads it, as another promise that settles at the same time can do.
+    const { mapAsync } = GPUBuffer.prototype;
+    const mapping = vi.spyOn(GPUBuffer.prototype, 'mapAsync');
+    onTestFinished(() => mapping.mockRestore());
+    const deleted = new Promise((resolve) => {
+      mapping.mockImplementationOnce(async function mapThenDelete(...args) {
+        await mapAsync.apply(this, args);
+        renderWindow.removeView(view);
+        view.delete();
+        resolve();
+      });
+    });
+    renderWindow.render();
+    renderWindow.render();
+    expect(timerObjects.size).toBeGreaterThan(0);
+
+    await deleted;
+    await device.onSubmittedWorkDone();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(rejections).toEqual([]);
+    expect(timerObjects.size).toBe(0);
+    expect(timer.isDeleted()).toBe(true);
   }
 );
 

@@ -131,6 +131,10 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
       // Destroying the readback or losing the device rejects the mapping.
       return;
     }
+    if (readback.mapState !== 'mapped') {
+      // It was destroyed after the mapping resolved.
+      return;
+    }
     const timestamps = new BigUint64Array(readback.getMappedRange(0, size));
     passes.forEach((pass, index) => {
       pass.startTime = Number(timestamps[2 * index]);
