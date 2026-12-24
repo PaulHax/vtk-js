@@ -131,6 +131,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     const keyMats = model.WebGPUActor.getKeyMatrices(model.WebGPURenderer);
     if (
       !selector &&
+      // a selection fills in an id and a depth offset of its own
+      !model._uboSelector &&
       model.WebGPUActor.getKeyMatricesTime().getMTime() <= utime &&
       publicAPI.getMTime() <= utime &&
       actor.getMTime() <= utime &&
@@ -141,6 +143,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     ) {
       return;
     }
+    model._uboSelector = selector;
 
     // Matrix Updates
     model.UBO.setArray('BCWCMatrix', keyMats.bcwc);
@@ -1007,6 +1010,7 @@ const DEFAULT_VALUES = {
   renderEncoder: null,
   textures: null,
   usePrimitiveIndex: false,
+  _uboSelector: null,
 };
 
 // ----------------------------------------------------------------------------
