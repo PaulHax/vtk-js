@@ -80,7 +80,17 @@ export interface vtkTexture extends vtkTextureBase {
   /** Return the number of non-singleton dimensions in the texture input. */
   getDimensionality(): number;
 
+  /** Returns a copy of the sampler, or null when it was not set. */
   getSampler(): Nullable<TextureSampler>;
+
+  /**
+   * Sets the filters and wrap modes to use instead of those that follow from
+   * repeat and interpolate, or null to go back to these. WebGL only.
+   *
+   * A mipmap filter needs a mip chain. Images and 8 bit input data get one when
+   * they are uploaded, compressed data must bring one that reaches 1x1. Other
+   * textures use `nearest` or `linear`, whichever the filter begins with.
+   */
   setSampler(sampler: Nullable<TextureSampler>): boolean;
   getFlipY(): boolean;
   setFlipY(flipY: boolean): boolean;

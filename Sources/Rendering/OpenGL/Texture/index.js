@@ -54,6 +54,22 @@ function vtkOpenGLTexture(publicAPI, model) {
     };
   }
 
+  // generateMipmap() works for images and for input data of 8 bits
+  function sourceAllowsMipmaps() {
+    const scalars = model.renderable
+      .getInputData()
+      ?.getPointData()
+      .getScalars();
+    return !scalars || scalars.getDataType() === VtkDataTypes.UNSIGNED_CHAR;
+  }
+
+  // texStorage fixes the number of levels, so a mip chain is allocated at once
+  function getStorageLevels() {
+    return model._mipmapStorage
+      ? Math.floor(Math.log2(Math.max(model.width, model.height))) + 1
+      : 1;
+  }
+
   // Renders myself
   publicAPI.render = (renWin = null) => {
     if (renWin) {
@@ -78,14 +94,17 @@ function vtkOpenGLTexture(publicAPI, model) {
     const wantsMipmaps = sampler
       ? samplerUsesMipmaps(sampler)
       : model.renderable.getInterpolate();
-    if (hasCompressedData) {
+    // A mipmap filter leaves a texture without a mip chain black
+    const samplerMipmaps =
+      sampler !== null &&
+      wantsMipmaps &&
+      (hasCompressedData ? completeCompressedChain : sourceAllowsMipmaps());
+    if (hasCompressedData || (sampler && !samplerMipmaps)) {
       publicAPI.setGenerateMipmap(false);
     }
     if (sampler) {
       publicAPI.setMinificationFilter(
-        hasCompressedData &&
-          !completeCompressedChain &&
-          samplerUsesMipmaps(sampler)
+        wantsMipmaps && !samplerMipmaps
           ? samplerBaseFilter(sampler.minFilter)
           : SAMPLER_FILTERS.get(sampler.minFilter)
       );
@@ -122,8 +141,13 @@ function vtkOpenGLTexture(publicAPI, model) {
       !model.handle ||
       model.renderable.getMTime() > model.textureBuildTime.getMTime()
     ) {
-      if (model.compressed && !hasCompressedData) {
+      const mipmapStorage = samplerMipmaps && !hasCompressedData;
+      if (
+        (model.compressed && !hasCompressedData) ||
+        model._mipmapStorage !== mipmapStorage
+      ) {
         publicAPI.destroyTexture();
+        model._mipmapStorage = mipmapStorage;
       }
       if (hasCompressedData) {
         // Uploading the payload re-specifies every level, so it is done once
@@ -245,7 +269,11 @@ function vtkOpenGLTexture(publicAPI, model) {
             data.push(scalars);
           }
         }
-        if (wantsMipmaps && inScalars.getNumberOfComponents() === 4) {
+        if (
+          sampler
+            ? samplerMipmaps
+            : wantsMipmaps && inScalars.getNumberOfComponents() === 4
+        ) {
           model.generateMipmap = true;
           if (!sampler)
             publicAPI.setMinificationFilter(Filter.LINEAR_MIPMAP_LINEAR);
@@ -977,7 +1005,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     if (useTexStorage(dataType)) {
       model.context.texStorage2D(
         model.target,
-        1,
+        getStorageLevels(),
         model.internalFormat,
         model.width,
         model.height
@@ -1423,7 +1451,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     if (useTexStorage(VtkDataTypes.UNSIGNED_CHAR)) {
       model.context.texStorage2D(
         model.target,
-        1,
+        getStorageLevels(),
         model.internalFormat,
         model.width,
         model.height
@@ -1501,7 +1529,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     if (useTexStorage(VtkDataTypes.UNSIGNED_CHAR)) {
       model.context.texStorage2D(
         model.target,
-        1,
+        getStorageLevels(),
         model.internalFormat,
         model.width,
         model.height
@@ -2054,6 +2082,7 @@ const DEFAULT_VALUES = {
   allocatedGPUMemoryInBytes: 0,
   compressed: false,
   _compressedUploadContext: null,
+  _mipmapStorage: false,
   _wrapFromRenderable: false,
   // by default it is enabled
   enableUseHalfFloat: true,
