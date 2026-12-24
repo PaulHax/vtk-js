@@ -13,6 +13,10 @@ function vtkOpenGLActor(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLActor');
 
+  // The first texture that the shader of the mapper was made for
+  let shaderTarget;
+  let shaderComponents;
+
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -116,6 +120,17 @@ function vtkOpenGLActor(publicAPI, model) {
       if (child.getHandle()) {
         model.activeTextures.push(child);
       }
+    }
+
+    // The mapper makes its shader for the first texture, which can appear,
+    // disappear or change without a change of the actor.
+    const texture = model.activeTextures[0];
+    const target = texture?.getTarget();
+    const components = texture?.getComponents();
+    if (target !== shaderTarget || components !== shaderComponents) {
+      shaderTarget = target;
+      shaderComponents = components;
+      model.oglmapper.modified();
     }
   };
 
