@@ -44,22 +44,29 @@ function addTranslucentSphere(gc, renderer) {
 }
 
 // Skips the test when the browser offers no WebGPU device.
-async function createScene(
-  context,
-  { optionalFeatures, rendererCount = 1 } = {}
-) {
+async function createConfiguration(context, optionalFeatures) {
   const configuration = vtkWebGPUConfiguration.newInstance(
     optionalFeatures && { optionalFeatures }
   );
-  const gc = testUtils.createGarbageCollector();
   onTestFinished(() => {
-    gc.releaseResources();
     configuration.finalize();
     configuration.delete();
   });
   if (!(await configuration.initialize())) {
     context.skip('No WebGPU device is available.');
   }
+  return configuration;
+}
+
+async function createScene(
+  context,
+  { sharedConfiguration, optionalFeatures, rendererCount = 1 } = {}
+) {
+  const configuration =
+    sharedConfiguration ??
+    (await createConfiguration(context, optionalFeatures));
+  const gc = testUtils.createGarbageCollector();
+  onTestFinished(() => gc.releaseResources());
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
   const renderers = Array.from({ length: rendererCount }, (_, i) => {
     const renderer = gc.registerResource(vtkRenderer.newInstance());
@@ -84,7 +91,14 @@ async function createScene(
   });
   view.initialize();
   await initialized;
-  return { gc, renderWindow, renderers, view, timer: view.getRenderTimer() };
+  return {
+    configuration,
+    gc,
+    renderWindow,
+    renderers,
+    view,
+    timer: view.getRenderTimer(),
+  };
 }
 
 async function createTimedScene(context, options) {
@@ -236,17 +250,39 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     );
     await scene.view.getDevice().onSubmittedWorkDone();
     expect(scene.timer.frameReady()).toBe(false);
+
+    // A ready frame goes before a pending one.
+    scene.renderWindow.render();
+    while (!scene.timer.frameReady()) {
+      await scene.view.getDevice().onSubmittedWorkDone();
+    }
+    scene.renderers[0].removeActor(scene.renderers[0].getActors()[1]);
+    scene.renderWindow.render();
+    expect(expectRenderFrame(await popWhenReady(scene))).not.toContain(
+      'translucentRender'
+    );
   }
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'records no frame while logging is disabled',
+  'adds nothing to a frame while logging is disabled',
   async (context) => {
     const scene = await createTimedScene(context);
+    const timerObjects = trackTimerObjects(scene.view.getDevice().getHandle());
+    const beginRenderPass = vi.spyOn(
+      GPUCommandEncoder.prototype,
+      'beginRenderPass'
+    );
+    onTestFinished(() => beginRenderPass.mockRestore());
     scene.timer.setLoggingEnabled(false);
     await renderChecked(scene);
     await scene.view.getDevice().onSubmittedWorkDone();
 
+    expect(timerObjects.size).toBe(0);
+    expect(beginRenderPass).toHaveBeenCalled();
+    beginRenderPass.mock.calls.forEach(([descriptor]) => {
+      expect(descriptor.timestampWrites).toBeUndefined();
+    });
     scene.timer.setLoggingEnabled(true);
     expect(scene.timer.frameReady()).toBe(false);
     expect(scene.timer.popFirstReadyFrame()).toEqual({ events: [] });
@@ -262,6 +298,40 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     // Each renderer begins at least two render passes.
     const passes = expectRenderFrame(await popWhenReady(scene));
     expect(passes.length).toBeGreaterThanOrEqual(34);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'nests render passes in the open events',
+  async (context) => {
+    const scene = await createTimedScene(context);
+    const { timer, view } = scene;
+    const warnings = captureWarnings();
+    wrapForwardPass(view, (render) => {
+      const outer = timer.startScopedEvent('Outer');
+      timer.markStartEvent('Empty');
+      timer.markEndEvent();
+      timer.markStartEvent('Inner');
+      render();
+      timer.markEndEvent();
+      outer.stop();
+      outer.stop();
+    });
+
+    await renderChecked(scene);
+    const { events } = await popWhenReady(scene);
+
+    expect(getNames(events)).toEqual([
+      {
+        [RENDER_EVENT]: [
+          { Outer: [{ Inner: ['OpaquePass', 'forwardPassBlit'] }] },
+        ],
+      },
+    ]);
+    const inner = events[0].events[0].events[0];
+    inner.events.forEach((pass) => expectWithin(pass, inner));
+    expectWithin(inner, events[0]);
+    expect(warnings).toEqual([]);
   }
 );
 
@@ -392,6 +462,37 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       'OpaquePass',
       'forwardPassBlit',
     ]);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps the frames of views that share a device apart',
+  async (context) => {
+    const opaque = await createTimedScene(context);
+    const translucent = await createTimedScene(context, {
+      sharedConfiguration: opaque.configuration,
+    });
+    addTranslucentSphere(translucent.gc, translucent.renderers[0]);
+    expect(opaque.view.getDevice() === translucent.view.getDevice()).toBe(true);
+
+    opaque.renderWindow.render();
+    translucent.renderWindow.render();
+    opaque.renderWindow.render();
+    const frames = [
+      await popWhenReady(opaque),
+      await popWhenReady(opaque),
+      await popWhenReady(translucent),
+    ].map(expectRenderFrame);
+    expect(
+      frames.map((passes) => passes.includes('translucentRender'))
+    ).toEqual([false, false, true]);
+
+    // Releasing one view leaves the frames of the other alone.
+    opaque.renderWindow.render();
+    translucent.renderWindow.render();
+    translucent.view.releaseGraphicsResources();
+    expect(translucent.timer.isSupported()).toBe(false);
+    expectRenderFrame(await popWhenReady(opaque));
   }
 );
 
