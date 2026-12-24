@@ -415,14 +415,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     model.cullFaceMode = null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.depthMask(true);
-    gl.blendFuncSeparate(
-      gl.SRC_ALPHA,
-      gl.ONE_MINUS_SRC_ALPHA,
-      gl.ONE,
-      gl.ONE_MINUS_SRC_ALPHA
-    );
-    gl.depthFunc(gl.LEQUAL);
-    gl.enable(gl.BLEND);
+    applyDefaultState(gl);
   };
   // The public method is wrapped below, so keep what the canvas calls
   const { restoreContext } = publicAPI;
