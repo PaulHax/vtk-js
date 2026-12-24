@@ -121,3 +121,16 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)('Test Actor2D', () => {
   renderWindow.render();
   return promise;
 });
+
+it('Test Actor2D width and height', () => {
+  const actor2D = vtkActor2D.newInstance();
+  expect([actor2D.getWidth(), actor2D.getHeight()]).toEqual([0.5, 0.5]);
+
+  actor2D.setWidth(0.25);
+  actor2D.setHeight(0.75);
+
+  expect([actor2D.getWidth(), actor2D.getHeight()]).toEqual([0.25, 0.75]);
+  expect(actor2D.getActualPositionCoordinate2().getValue()).toEqual([
+    0.25, 0.75, 0,
+  ]);
+});
