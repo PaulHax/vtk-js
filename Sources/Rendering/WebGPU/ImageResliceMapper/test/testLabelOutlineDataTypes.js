@@ -66,9 +66,16 @@ function createLabelProperty(gc, outlineThickness) {
   return property;
 }
 
+// An overlay is an input that shows nothing, added before or after a first
+// frame.
 async function renderLabelmap(
   ArrayType,
-  { underlay = false, slabThickness = 0, outlineThickness = [1, 3] }
+  {
+    underlay = false,
+    overlay = null,
+    slabThickness = 0,
+    outlineThickness = [1, 3],
+  }
 ) {
   const gc = testUtils.createGarbageCollector();
   try {
@@ -95,6 +102,15 @@ async function renderLabelmap(
       underlay ? 1 : 0,
       createLabelProperty(gc, outlineThickness)
     );
+    const addOverlay = () => {
+      const transparent = gc.registerResource(vtkImageProperty.newInstance());
+      transparent.setOpacity(0);
+      actor.setProperty(mapper.getNumberOfInputPorts(), transparent);
+      mapper.addInputData(createImage(gc, new Uint8Array(voxelCount)));
+    };
+    if (overlay === 'before') {
+      addOverlay();
+    }
     renderer.addActor(actor);
     renderer.getActiveCamera().setParallelProjection(true);
     renderer.resetCamera();
@@ -104,9 +120,16 @@ async function renderLabelmap(
     renderWindow.addView(view);
     view.setSize(viewSize, viewSize);
 
-    const captured = view.captureNextImage();
-    renderWindow.render();
-    return await testUtils.getImageDataFromURI(await captured);
+    const draw = async () => {
+      const captured = view.captureNextImage();
+      renderWindow.render();
+      return testUtils.getImageDataFromURI(await captured);
+    };
+    if (overlay === 'after') {
+      await draw();
+      addOverlay();
+    }
+    return await draw();
   } finally {
     gc.releaseResources();
   }
@@ -131,5 +154,23 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
       const pixels = await renderLabelmap(ArrayType, options);
       expect(countDifferingPixels(pixels, expected), ArrayType.name).toBe(0);
     }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU ImageResliceMapper keeps the outlines when an input is added',
+  async () => {
+    const options = { underlay: true };
+    const expected = await renderLabelmap(Uint8Array, {
+      ...options,
+      overlay: 'before',
+    });
+    const alone = await renderLabelmap(Uint8Array, options);
+    expect(countDifferingPixels(alone, expected)).toBe(0);
+    const pixels = await renderLabelmap(Uint8Array, {
+      ...options,
+      overlay: 'after',
+    });
+    expect(countDifferingPixels(pixels, expected)).toBe(0);
   }
 );

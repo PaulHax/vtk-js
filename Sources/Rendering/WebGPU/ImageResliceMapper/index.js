@@ -1307,10 +1307,13 @@ function vtkWebGPUImageResliceMapper(publicAPI, model) {
     const width = getOutlineTextureWidth(model, dataWidth);
     const hash = `${dataHash}-${width}`;
 
-    if (hash === model._labelOutlineThicknessHash) {
+    // The slot depends on the number of inputs
+    const slot = getLabelOutlineThicknessSlot(model);
+    const slotHash = `${slot}-${hash}`;
+    if (slotHash === model._labelOutlineThicknessHash) {
       return;
     }
-    model._labelOutlineThicknessHash = hash;
+    model._labelOutlineThicknessHash = slotHash;
 
     const table = new Uint8Array(width * height);
     fillLabelOutlineTextureTable(table, dataArrays, width);
@@ -1329,7 +1332,7 @@ function vtkWebGPUImageResliceMapper(publicAPI, model) {
       minFilter: 'nearest',
       magFilter: 'nearest',
     });
-    model.textureViews[getLabelOutlineThicknessSlot(model)] = tview;
+    model.textureViews[slot] = tview;
   };
 
   publicAPI.updateLabelOutlineOpacityTexture = () => {
@@ -1351,10 +1354,13 @@ function vtkWebGPUImageResliceMapper(publicAPI, model) {
     const width = getOutlineTextureWidth(model, dataWidth);
     const hash = `${dataHash}-${width}`;
 
-    if (hash === model._labelOutlineOpacityHash) {
+    // The slot depends on the number of inputs
+    const slot = getLabelOutlineOpacitySlot(model);
+    const slotHash = `${slot}-${hash}`;
+    if (slotHash === model._labelOutlineOpacityHash) {
       return;
     }
-    model._labelOutlineOpacityHash = hash;
+    model._labelOutlineOpacityHash = slotHash;
 
     const table = new Float32Array(width * height);
     fillLabelOutlineTextureTable(table, dataArrays, width);
@@ -1373,7 +1379,7 @@ function vtkWebGPUImageResliceMapper(publicAPI, model) {
       minFilter: 'nearest',
       magFilter: 'nearest',
     });
-    model.textureViews[getLabelOutlineOpacitySlot(model)] = tview;
+    model.textureViews[slot] = tview;
   };
 }
 
