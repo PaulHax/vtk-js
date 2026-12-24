@@ -69,6 +69,7 @@ uniform sampler2D colorTexture;
 uniform sampler2D opacityTexture;
 uniform sampler2D jtexture;
 uniform sampler2D labelOutlineThicknessTexture;
+uniform float labelOutlineTextureWidth;
 
 struct Volume {
   // ---- Volume geometry settings ----
@@ -80,9 +81,10 @@ struct Volume {
   vec3 inverseDimensions; // 1/vec3(dimensions)
   mat3 vecISToVCMatrix;   // convert from IS to VC without translation
   mat3 vecVCToISMatrix;   // convert from VC to IS without translation
+  mat3 normalISToVCMatrix; // convert a normal from IS to VC
   mat4 PCWCMatrix;
   mat4 worldToIndex;
-  float diagonalLength; // in VC, this is: length(size)
+  float diagonalLength; // in VC, this is the length of the actor bounds diagonal
 
   // ---- Texture settings ----
 
@@ -91,6 +93,12 @@ struct Volume {
   vec4 colorTextureShift;
   vec4 opacityTextureScale;
   vec4 opacityTextureShift;
+
+  // Scale and offset from a texture sample back to the input's scalar value:
+  // 255 for 8-bit data, 65535 or 32767 for unsigned or signed norm16, 1 for
+  // float and half float
+  vec4 textureScale;
+  vec4 textureOffset;
 
   // The heights defined below are the locations for the up to four components
   // of the transfer functions. The transfer functions have a height of (2 *
@@ -179,10 +187,6 @@ bool isLabelOutlineBitSet(int segmentIndex) {
   return ((labelOutlineBitmasks[arrayIndex] & (1u << bitIndex)) != 0u);
 }
 
-// if you want to see the raw tiled
-// data in webgl1 uncomment the following line
-// #define debugtile
-
 // camera values
 uniform float camThick;
 uniform float camNear;
@@ -217,15 +221,15 @@ vec4 rawSampleTexture(vec3 pos) {
   #ifdef EnabledMultiTexturePerVolume
     vec4 rawSample;
     rawSample[0] = texture(volumeTexture[0], pos)[0];
-  #if vtkNumberOfComponents > 1
-    rawSample[1] = texture(volumeTexture[1], pos)[0];
-  #endif
-  #if vtkNumberOfComponents > 2
-    rawSample[2] = texture(volumeTexture[2], pos)[0];
-  #endif
-  #if vtkNumberOfComponents > 3
-    rawSample[3] = texture(volumeTexture[3], pos)[0];
-  #endif
+    #if vtkNumberOfComponents > 1
+      rawSample[1] = texture(volumeTexture[1], pos)[0];
+    #endif
+    #if vtkNumberOfComponents > 2
+      rawSample[2] = texture(volumeTexture[2], pos)[0];
+    #endif
+    #if vtkNumberOfComponents > 3
+      rawSample[3] = texture(volumeTexture[3], pos)[0];
+    #endif
     return rawSample;
   #else
     return texture(volumeTexture[0], pos);
@@ -351,6 +355,13 @@ vec3 vecISToVC(vec3 dirIS) {
   return volume.vecISToVCMatrix * dirIS;
 }
 
+// Rotate a normal to view coordinate
+// Normals use the inverse transpose transform, which is different from
+// vecISToVCMatrix when the actor matrix scales or shears the volume
+vec3 normalISToVC(vec3 normalIS) {
+  return volume.normalISToVCMatrix * normalIS;
+}
+
 // Rotate vector to idx coordinate
 vec3 vecVCToIS(vec3 dirVC) {
   return volume.vecVCToISMatrix * dirVC;
@@ -407,7 +418,7 @@ vec4 computeDensityNormal(vec3 opacityUCoords[2], float opacityTextureHeight,
   }
 
   // Normalize
-  opacityG.xyz = normalize(vecISToVC(opacityG.xyz));
+  opacityG.xyz = normalize(normalISToVC(opacityG.xyz));
 
   return opacityG;
 }
@@ -446,7 +457,7 @@ vec4 computeNormalForDensity(vec3 posIS, out vec3 scalarInterp[2],
   if (result.w == 0.0) {
     return vec4(0.0);
   }
-  result.xyz = normalize(vecISToVC(result.xyz));
+  result.xyz = normalize(normalISToVC(result.xyz));
   return result;
 }
 
@@ -503,7 +514,7 @@ mat4 computeMat4Normal(vec3 posIS, vec4 tValue) {
       vec3 normal = vec3(distX[component], distY[component], distZ[component]);
       float normalLength = length(normal);
       if (normalLength > 0.0) {
-        normal = normalize(vecISToVC(normal));
+        normal = normalize(normalISToVC(normal));
       }
       result[component] = vec4(normal, normalLength);
     }
@@ -516,7 +527,7 @@ mat4 computeMat4Normal(vec3 posIS, vec4 tValue) {
       vec3 normal = vec3(distX[component], distY[component], distZ[component]);
       float normalLength = length(normal);
       if (normalLength > 0.0) {
-        normal = normalize(vecISToVC(normal));
+        normal = normalize(normalISToVC(normal));
       }
       result[component] = vec4(normal, normalLength);
     }
@@ -529,7 +540,7 @@ mat4 computeMat4Normal(vec3 posIS, vec4 tValue) {
       vec3 normal = vec3(distX[component], distY[component], distZ[component]);
       float normalLength = length(normal);
       if (normalLength > 0.0) {
-        normal = normalize(vecISToVC(normal));
+        normal = normalize(normalISToVC(normal));
       }
       result[component] = vec4(normal, normalLength);
     }
@@ -542,7 +553,7 @@ mat4 computeMat4Normal(vec3 posIS, vec4 tValue) {
       vec3 normal = vec3(distX[component], distY[component], distZ[component]);
       float normalLength = length(normal);
       if (normalLength > 0.0) {
-        normal = normalize(vecISToVC(normal));
+        normal = normalize(normalISToVC(normal));
       }
       result[component] = vec4(normal, normalLength);
     }
@@ -577,9 +588,12 @@ vec2 rayIntersectVolumeDistances(vec3 rayOriginVC, vec3 rayDirVC) {
   // Compute origin and direction in IS
   vec3 rayOriginIS = posVCtoIS(rayOriginVC);
   vec3 rayDirIS = vecVCToIS(rayDirVC);
+  // Division by zero is unspecified in GLSL ES, so zero components of the
+  // direction get an infinite inverse instead.
   // Don't check for infinity as the min/max combination afterward will always
   // find an intersection before infinity
-  vec3 invDir = 1.0 / rayDirIS;
+  vec3 isParallel = vec3(equal(rayDirIS, vec3(0.0)));
+  vec3 invDir = mix(1.0 / (rayDirIS + isParallel), vec3(infinity), isParallel);
 
   // We have: bound = origin + t * dir
   // So: t = (1/dir) * (bound - origin)
@@ -950,10 +964,12 @@ vec4 getColorForLabelOutline() {
   vec4 tColor = vec4(getColorFromTexture(centerValue.r, 0, 0.5),
                      getOpacityFromTexture(centerValue.r, 0, 0.5));
 
-  int segmentIndex = int(centerValue.r * 255.0);
+  int segmentIndex = int(
+      round(centerValue.r * volume.textureScale[0] + volume.textureOffset[0]));
 
   // Use texture sampling for outlineThickness
-  float textureCoordinate = float(segmentIndex - 1) / 1024.0;
+  float textureCoordinate =
+      float(segmentIndex - 1) / labelOutlineTextureWidth;
   float textureValue =
       texture2D(labelOutlineThicknessTexture, vec2(textureCoordinate, 0.5)).r;
   int actualThickness = int(textureValue * 255.0);
@@ -1336,7 +1352,7 @@ bool valueWithinScalarRange(vec4 val) {
     for (int k = 0; k < vtkMaximumNumberOfSamples / 2; ++k) {
       ivec3 texCoord = ivec3(neighborPosIS * volumeDimensions);
       vec4 texValue = rawFetchTexture(texCoord);
-      if (int(texValue.g) == segmentIndex) {
+      if (int(round(texValue.g)) == segmentIndex) {
         // not on edge
         return false;
       }
@@ -1347,7 +1363,7 @@ bool valueWithinScalarRange(vec4 val) {
     for (int k = 0; k < vtkMaximumNumberOfSamples / 2; ++k) {
       ivec3 texCoord = ivec3(neighborPosIS * volumeDimensions);
       vec4 texValue = rawFetchTexture(texCoord);
-      if (int(texValue.g) == segmentIndex) {
+      if (int(round(texValue.g)) == segmentIndex) {
         // not on edge
         return false;
       }
@@ -1517,7 +1533,10 @@ void applyBlend(vec3 rayOriginVC, vec3 rayDirVC, float minDistance,
     vec4 value = getTextureValue(posIS);
 
     if (raySteps <= 1.0) {
-      gl_FragData[0] = getColorForValue(value * raySteps, posVC, posIS);
+      gl_FragData[0] = vec4(0.0);
+      if (valueWithinScalarRange(value)) {
+        gl_FragData[0] = getColorForValue(value, posVC, posIS);
+      }
       return;
     }
 
@@ -1563,17 +1582,20 @@ void applyBlend(vec3 rayOriginVC, vec3 rayDirVC, float minDistance,
     posIS = posVCtoIS(posVC);
     value = getTextureValue(posIS);
     if (valueWithinScalarRange(value)) {
-      sum += value;
+      sum += value * (raySteps - stepsTraveled);
       #if vtkBlendMode == AVERAGE_INTENSITY_BLEND
         totalWeight += raySteps - stepsTraveled;
       #endif
     }
 
-    #if vtkBlendMode == AVERAGE_INTENSITY_BLEND
-      sum /= vec4(totalWeight, totalWeight, totalWeight, 1.0);
-    #endif
-
-    gl_FragData[0] = getColorForValue(sum, posVC, posIS);
+    if (totalWeight > 0.0) {
+      #if vtkBlendMode == AVERAGE_INTENSITY_BLEND
+        sum /= vec4(totalWeight, totalWeight, totalWeight, 1.0);
+      #endif
+      gl_FragData[0] = getColorForValue(sum, posVC, posIS);
+    } else {
+      gl_FragData[0] = vec4(0.0);
+    }
   #endif
 
   #if vtkBlendMode == RADON_TRANSFORM_BLEND
@@ -1647,7 +1669,7 @@ void applyBlend(vec3 rayOriginVC, vec3 rayDirVC, float minDistance,
     posIS += jitter * stepIS;
     stepsTraveled += jitter;
     vec3 maxPosIS = posIS; // Store the position of the max value
-    int segmentIndex = int(value.g);
+    int segmentIndex = int(round(value.g));
     bool originalPosHasSeenNonZero = false;
 
     if (segmentIndex != 0) {
@@ -1668,7 +1690,7 @@ void applyBlend(vec3 rayOriginVC, vec3 rayDirVC, float minDistance,
 
       // compute the scalar
       tValue = getTextureValue(posIS);
-      segmentIndex = int(tValue.g);
+      segmentIndex = int(round(tValue.g));
 
       if (segmentIndex != 0) {
         originalPosHasSeenNonZero = true;
@@ -1736,7 +1758,7 @@ void applyBlend(vec3 rayOriginVC, vec3 rayDirVC, float minDistance,
 
       // Use texture sampling for outlineThickness so that we can have
       // per segment thickness
-      float textureCoordinate = float(s - 1) / 1024.0;
+      float textureCoordinate = float(s - 1) / labelOutlineTextureWidth;
       float textureValue =
           texture2D(labelOutlineThicknessTexture, vec2(textureCoordinate, 0.5)).r;
 

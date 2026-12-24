@@ -4,6 +4,7 @@ import macro from 'vtk.js/Sources/macros';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
+import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
 
 // ----------------------------------------------------------------------------
 // vtkWebGPUVolume methods
@@ -19,11 +20,9 @@ function vtkWebGPUVolume(publicAPI, model) {
       return;
     }
     if (prepass) {
-      model.WebGPURenderer =
-        publicAPI.getFirstAncestorOfType('vtkWebGPURenderer');
-      model.WebGPURenderWindow = model.WebGPURenderer.getFirstAncestorOfType(
-        'vtkWebGPURenderWindow'
-      );
+      const { renderer, renderWindow } = getWebGPUContext(publicAPI);
+      model.WebGPURenderer = renderer;
+      model.WebGPURenderWindow = renderWindow;
       // for the future if we support hardware selection of volumes
       if (model.propID === undefined) {
         model.propID = model.WebGPURenderWindow.getUniquePropID();
@@ -57,7 +56,10 @@ function vtkWebGPUVolume(publicAPI, model) {
     if (!input) {
       return;
     }
-    const extent = input.getExtent();
+    // Volume textures occupy voxel cells, whose outer faces are half a voxel
+    // beyond the point extent. Match ImageData.getBounds() and the OpenGL
+    // volume mapper by building the depth-bounds cube from that spatial extent.
+    const extent = input.getSpatialExtent();
     const m = model.renderable.getMatrix();
 
     let count = 0;
@@ -137,6 +139,13 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   // Object methods
   vtkWebGPUVolume(publicAPI, model);
+
+  // The volume pass gets the volume texture with this node as its owner.
+  publicAPI.delete = macro.chain(() => {
+    model.WebGPURenderWindow?.getDevice()
+      ?.getTextureManager()
+      .releaseTexture(publicAPI);
+  }, publicAPI.delete);
 }
 
 // ----------------------------------------------------------------------------

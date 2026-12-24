@@ -137,7 +137,7 @@ function vtkTransform(publicAPI, model) {
     // convert to radians
     const angle = vtkMath.radiansFromDegrees(degrees);
 
-    const q = quat.create();
+    const q = new Float64Array(4);
     quat.setAxisAngle(q, [x, y, z], angle);
 
     const quatMat = new Float64Array(16);
@@ -257,6 +257,10 @@ function vtkTransform(publicAPI, model) {
       outArr[i + 1] = tmp[1];
       outArr[i + 2] = tmp[2];
     }
+    // An identity 3x3 part keeps the normals. The output does not change.
+    if (!vtkMath.isIdentity3x3(matrix3x3, 0)) {
+      outNormals.dataChange();
+    }
   };
 
   /**
@@ -282,15 +286,20 @@ function vtkTransform(publicAPI, model) {
     const inArr = inVectors.getData();
     const outArr = outVectors.getData();
     const tmp = [0, 0, 0];
+    const matrix3x3 = mat3.fromMat4(mat3.create(), model.matrix);
     for (let i = 0; i < inArr.length; i += 3) {
       tmp[0] = inArr[i];
       tmp[1] = inArr[i + 1];
       tmp[2] = inArr[i + 2];
-      publicAPI.transformVector(tmp, tmp);
-      vtkMath.normalize(tmp);
+      // Vectors keep their magnitude. Only normals are normalized.
+      publicAPI.transformVector(tmp, tmp, matrix3x3);
       outArr[i] = tmp[0];
       outArr[i + 1] = tmp[1];
       outArr[i + 2] = tmp[2];
+    }
+    // An identity 3x3 part keeps the vectors. The output does not change.
+    if (!vtkMath.isIdentity3x3(matrix3x3, 0)) {
+      outVectors.dataChange();
     }
   };
 

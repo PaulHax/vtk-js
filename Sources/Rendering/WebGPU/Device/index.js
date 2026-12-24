@@ -41,6 +41,14 @@ export class WeakRefMap extends Map {
     // else entry is undefined
     return entry;
   }
+
+  deleteValue(value) {
+    super.forEach((entry, key) => {
+      if (entry.deref() === value) {
+        super.delete(key);
+      }
+    });
+  }
 }
 /* eslint-enable no-undef */
 
@@ -51,13 +59,37 @@ function vtkWebGPUDevice(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPUDevice');
   publicAPI.initialize = (handle) => {
+    if (model.handle === handle) {
+      return;
+    }
     model.handle = handle;
+    model.generation += 1;
+    const generation = model.generation;
+    handle?.lost?.then((info) => {
+      if (model.handle === handle && model.generation === generation) {
+        publicAPI.invokeDeviceLost({ info, generation });
+      }
+    });
   };
+
+  publicAPI.hasFeature = (name) => !!model.handle?.features?.has(name);
 
   publicAPI.createCommandEncoder = () => model.handle.createCommandEncoder();
 
   publicAPI.submitCommandEncoder = (commandEncoder) => {
     model.handle.queue.submit([commandEncoder.finish()]);
+    const callbacks = model.afterSubmitCallbacks;
+    model.afterSubmitCallbacks = [];
+    for (let i = 0; i < callbacks.length; i++) {
+      callbacks[i]();
+    }
+  };
+
+  // A command encoder that is not yet submitted can refer to a resource that
+  // a caller releases. The callback runs after the next submit, when a
+  // destroy() waits for the submitted work instead of making it invalid.
+  publicAPI.afterNextSubmit = (callback) => {
+    model.afterSubmitCallbacks.push(callback);
   };
 
   publicAPI.getShaderModule = (sd) => model.shaderCache.getShaderModule(sd);
@@ -130,6 +162,11 @@ function vtkWebGPUDevice(publicAPI, model) {
   // is the object already cached?
   publicAPI.hasCachedObject = (hash) => model.objectCache.getValue(hash);
 
+  // remove all cache entries that refer to this object
+  publicAPI.removeCachedObject = (value) => {
+    model.objectCache.deleteValue(value);
+  };
+
   publicAPI.getCachedObject = (hash, creator, ...args) => {
     if (!hash) {
       vtkErrorMacro('attempt to cache an object without a hash');
@@ -152,6 +189,7 @@ function vtkWebGPUDevice(publicAPI, model) {
 // ----------------------------------------------------------------------------
 const DEFAULT_VALUES = {
   handle: null,
+  generation: 0,
   pipelines: null,
   shaderCache: null,
   bindGroupLayouts: null,
@@ -166,8 +204,11 @@ export function extend(publicAPI, model, initialValues = {}) {
   // Build VTK API
   macro.obj(publicAPI, model);
 
+  macro.event(publicAPI, model, 'deviceLost');
+
   macro.setGet(publicAPI, model, ['handle']);
   macro.get(publicAPI, model, [
+    'generation',
     'bufferManager',
     'shaderCache',
     'textureManager',
@@ -191,6 +232,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.textureManager.setDevice(publicAPI);
 
   model.pipelines = {};
+
+  model.afterSubmitCallbacks = [];
 
   // For more macro methods, see "Sources/macros.js"
   // Object specific methods

@@ -68,6 +68,10 @@ function vtkVolumeProperty(publicAPI, model) {
     return model.componentData[index].colorChannels;
   };
 
+  publicAPI.getUseIndependentComponents = (numberOfComponents) =>
+    (model.independentComponents && numberOfComponents >= 2) ||
+    !!model.colorMixPreset;
+
   // Set the color of a volume to a gray transfer function
   publicAPI.setGrayTransferFunction = (index = 0, func = null) => {
     let modified = false;
@@ -243,11 +247,6 @@ function vtkVolumeProperty(publicAPI, model) {
     const cap = macro.capitalize(val);
     publicAPI[`get${cap}`] = (index) => model.componentData[index][`${val}`];
   });
-
-  publicAPI.setAverageIPScalarRange = (min, max) => {
-    console.warn('setAverageIPScalarRange is deprecated use setIpScalarRange');
-    publicAPI.setIpScalarRange(min, max);
-  };
 
   publicAPI.getFilterModeAsString = () =>
     macro.enumToString(FilterMode, model.filterMode);

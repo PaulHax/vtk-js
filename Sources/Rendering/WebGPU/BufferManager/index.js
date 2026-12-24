@@ -41,7 +41,7 @@ function _getFormatForDataArray(dataArray) {
       format = 'uint16';
       break;
     case VtkDataTypes.SHORT:
-      format = 'sin16';
+      format = 'sint16';
       break;
     default:
       format = 'float32';
@@ -101,7 +101,8 @@ function packArray(indexBuffer, inArrayData, numComp, outputType, options) {
   const stride = numComp + (packExtra ? 1 : 0);
   const packedVBO = macro.newTypedArray(outputType, flatSize * stride);
 
-  // pick the right function based on point versus cell data
+  // pick the right function based on point versus cell data. An index
+  // buffer of point ids has no flat map, and the data stays in point order.
   let flatIdMap = indexBuffer.getFlatIdToPointId();
   let flatIdOffset = 0;
   if (options.cellData) {
@@ -142,9 +143,15 @@ function packArray(indexBuffer, inArrayData, numComp, outputType, options) {
   }
 
   // for each entry in the flat array process it
-  for (let index = 0; index < flatSize; index++) {
-    const inArrayId = numComp * (flatIdMap[index] - flatIdOffset);
-    addAPoint(inArrayId);
+  if (flatIdMap) {
+    for (let index = 0; index < flatSize; index++) {
+      const inArrayId = numComp * (flatIdMap[index] - flatIdOffset);
+      addAPoint(inArrayId);
+    }
+  } else {
+    for (let index = 0; index < flatSize; index++) {
+      addAPoint(numComp * index);
+    }
   }
 
   result.nativeArray = packedVBO;
@@ -180,7 +187,7 @@ function generateNormals(cellArray, pointArray) {
   const size = cellArrayData.length;
   let vboidx = 0;
 
-  for (let index = 0; index < size; ) {
+  for (let index = 0; index < size;) {
     const normal = getNormal(
       pointData,
       cellArrayData[index + 1],
@@ -195,6 +202,46 @@ function generateNormals(cellArray, pointArray) {
   }
 
   return packedVBO;
+}
+
+// Build a cache key from the request fields that determine buffer contents, so
+// callers cannot forget a content affecting field (e.g. shift or scale, which
+// _createBuffer bakes into the packed data). Returns null for usages whose
+// contents are not fully described by these fields (RawVertex / UniformArray /
+// Storage / Texture carry a raw nativeArray); those callers must supply
+// req.hash themselves.
+function _computeBufferHash(req) {
+  switch (req.usage) {
+    case BufferUsage.Index:
+    case BufferUsage.PointArray:
+    case BufferUsage.NormalsFromPoints:
+      break;
+    default:
+      return null;
+  }
+
+  let hash = `u${req.usage}`;
+
+  if (req.format) hash += `f${req.format}`;
+  if (req.dataArray) hash += `d${req.dataArray.getMTime()}`;
+  if (req.cells) hash += `c${req.cells.getMTime()}`;
+  if (req.indexBuffer) hash += `i${req.indexBuffer.getMTime?.() ?? 0}`;
+  if (req.representation !== undefined) hash += `R${req.representation}`;
+  if (req.primitiveType !== undefined) hash += `P${req.primitiveType}`;
+  if (req.cellOffset !== undefined) hash += `O${req.cellOffset}`;
+  if (req.cellData) hash += 'cd';
+  if (req.pointIds) hash += 'pi';
+  if (req.packExtra) hash += 'pe';
+
+  if (req.shift !== undefined) {
+    hash += `s${Array.isArray(req.shift) ? req.shift.join() : req.shift}`;
+  }
+
+  if (req.scale !== undefined) {
+    hash += `S${Array.isArray(req.scale) ? req.scale.join() : req.scale}`;
+  }
+
+  return hash;
 }
 
 // ----------------------------------------------------------------------------
@@ -224,6 +271,16 @@ function vtkWebGPUBufferManager(publicAPI, model) {
       buffer.buildIndexBuffer(req);
       buffer.createAndWrite(req.nativeArray, gpuUsage);
       buffer.setArrayInformation([{ format: req.format }]);
+      const primitiveToCellId = buffer.getPrimitiveToCellId();
+      if (primitiveToCellId?.length) {
+        buffer.setPrimitiveToCellIdBuffer(
+          _createBuffer({
+            usage: BufferUsage.Storage,
+            nativeArray: primitiveToCellId,
+            label: 'cellPrimitiveMap',
+          })
+        );
+      }
     }
 
     // create one if not done already
@@ -282,16 +339,18 @@ function vtkWebGPUBufferManager(publicAPI, model) {
       buffer.setStrideInBytes(
         vtkWebGPUTypes.getByteStrideFromBufferFormat(req.format)
       );
+      // cell data on a flat index buffer is read from the provoking vertex
+      let interpolation = 'perspective';
+      if (req.cellData) {
+        interpolation = 'flat';
+      }
       buffer.setArrayInformation([
-        {
-          offset: 0,
-          format: req.format,
-          interpolation: req.cellData ? 'flat' : 'perspective',
-        },
+        { offset: 0, format: req.format, interpolation },
       ]);
     }
 
-    // handle normals from points, snorm8x4
+    // handle normals from points, snorm8x4, one flat value for each cell of
+    // the cell array (the flat index buffer path)
     if (req.usage === BufferUsage.NormalsFromPoints) {
       gpuUsage = GPUBufferUsage.VERTEX;
       const arrayType = vtkWebGPUTypes.getNativeTypeFromBufferFormat(
@@ -335,13 +394,36 @@ function vtkWebGPUBufferManager(publicAPI, model) {
   publicAPI.hasBuffer = (hash) => model.device.hasCachedObject(hash);
 
   publicAPI.getBuffer = (req) => {
-    // if we have a source the get/create/cache the buffer
-    if (req.hash) {
-      return model.device.getCachedObject(req.hash, _createBuffer, req);
+    // Prefer an explicit caller hash, otherwise derive one from the request
+    // fields that determine the buffer contents so shift/scale/etc. cannot be
+    // silently dropped from the cache key.
+    const hash = req.hash ?? _computeBufferHash(req);
+    if (hash) {
+      return model.device.getCachedObject(hash, _createBuffer, req);
     }
 
     return _createBuffer(req);
   };
+
+  // Get a cached read only storage buffer. createNativeArray runs only when
+  // the hash is not in the cache.
+  publicAPI.getStorageBuffer = (hash, createNativeArray, label) =>
+    model.device.getCachedObject(hash, () =>
+      _createBuffer({
+        usage: BufferUsage.Storage,
+        nativeArray: createNativeArray(),
+        label,
+      })
+    );
+
+  // Generated normals, one snorm8x4 value for each cell of the cell array,
+  // for a storage buffer.
+  publicAPI.getStorageBufferForCellNormals = (cells, points) =>
+    publicAPI.getStorageBuffer(
+      `cellNormals${cells.getMTime()}P${points.getMTime()}`,
+      () => generateNormals(cells, points),
+      'cellNormals'
+    );
 
   publicAPI.getBufferForPointArray = (dataArray, indexBuffer) => {
     const format = _getFormatForDataArray(dataArray);
@@ -355,6 +437,9 @@ function vtkWebGPUBufferManager(publicAPI, model) {
     return publicAPI.getBuffer(buffRequest);
   };
 
+  // A cell array on a flat index buffer: one flat value for each cell.
+  // cellOffset is subtracted from the global cell id, so a data array with
+  // one value for each cell of the whole dataset needs cellOffset 0.
   publicAPI.getBufferForCellArray = (
     dataArray,
     indexBuffer,

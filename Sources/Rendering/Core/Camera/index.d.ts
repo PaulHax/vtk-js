@@ -1,11 +1,13 @@
 import { mat4 } from 'gl-matrix';
 import { vtkObject } from '../../../interfaces';
-import { Bounds, Vector3, Range } from '../../../types';
+import { Bounds, Nullable, Vector3, Range } from '../../../types';
 
 /**
  *
  */
 export interface ICameraInitialValues {
+  explicitProjectionMatrix?: Nullable<mat4>;
+  modelTransformMatrix?: mat4;
   position?: number[];
   focalPoint?: number[];
   viewUp?: number[];
@@ -95,9 +97,9 @@ export interface vtkCamera extends vtkObject {
   elevation(angle: number): void;
 
   /**
-   * Not implemented yet
+   * @param {mat4} matrix The matrix to fill with the camera light transform.
    */
-  getCameraLightTransformMatrix(): void;
+  getCameraLightTransformMatrix(matrix: mat4): mat4;
 
   /**
    * Get the location of the near and far clipping planes along the direction
@@ -139,6 +141,12 @@ export interface vtkCamera extends vtkObject {
    * Get the distance from the camera position to the focal point.
    */
   getDistance(): number;
+
+  /**
+   * Get the explicit projection matrix, or null when the camera computes
+   * its projection from its standard parameters.
+   */
+  getExplicitProjectionMatrix(): Nullable<mat4>;
 
   /**
    * Get the focal of the camera in world coordinates.
@@ -241,8 +249,15 @@ export interface vtkCamera extends vtkObject {
    * @param {Number} aspect Camera frustum aspect ratio.
    * @param {Number} nearz Camera frustum near plane.
    * @param {Number} farz Camera frustum far plane.
+   * @param {mat4} [out] Optional output matrix to mutate and return, instead
+   * of allocating a new one.
    */
-  getProjectionMatrix(aspect: number, nearz: number, farz: number): mat4;
+  getProjectionMatrix(
+    aspect: number,
+    nearz: number,
+    farz: number,
+    out?: mat4
+  ): mat4;
 
   /**
    * Not implemented yet
@@ -310,7 +325,7 @@ export interface vtkCamera extends vtkObject {
    * This matrix could be used for model related transformations such as scale, shear, rotations and translations.
    * @returns {mat4} mat The value of the model transform matrix.
    */
-  getModelTransformMatrix(): mat4;
+  getModelTransformMatrix(): Nullable<mat4>;
 
   /**
    * Get the ViewPlaneNormal.
@@ -397,7 +412,7 @@ export interface vtkCamera extends vtkObject {
    * of projection.
    * @param {Range} clippingRange
    */
-  setClippingRangeFrom(clippingRange: Range): boolean;
+  setClippingRangeFrom(clippingRange: Range): void;
 
   /**
    * Used to handle convert js device orientation angles
@@ -426,13 +441,14 @@ export interface vtkCamera extends vtkObject {
     beta: number,
     gamma: number,
     screen: number
-  ): boolean;
+  ): void;
 
   /**
    * Set the direction of projection.
    * @param {Number} x The x coordinate.
    * @param {Number} y The y coordinate.
    * @param {Number} z The z coordinate.
+   * @return {Boolean} true if the direction changed.
    */
   setDirectionOfProjection(x: number, y: number, z: number): boolean;
 
@@ -443,7 +459,7 @@ export interface vtkCamera extends vtkObject {
    * This distance must be positive.
    * @param {Number} distance The value of the distance.
    */
-  setDistance(distance: number): boolean;
+  setDistance(distance: number): void;
 
   /**
    * Set the focal of the camera in world coordinates.
@@ -452,12 +468,6 @@ export interface vtkCamera extends vtkObject {
    * @param {Number} z The z coordinate.
    */
   setFocalPoint(x: number, y: number, z: number): boolean;
-
-  /**
-   * Set the focal of the camera in world coordinates.
-   * @param {Vector3} focalPoint
-   */
-  setFocalPointFrom(focalPoint: Vector3): boolean;
 
   /**
    * Set the value of the FreezeDolly instance variable.
@@ -479,7 +489,7 @@ export interface vtkCamera extends vtkObject {
    * @param {Number} alpha The aplha angle value.
    * @param {Number} beta The beta angle value.
    */
-  setObliqueAngles(alpha: number, beta: number): boolean;
+  setObliqueAngles(alpha: number, beta: number): void;
 
   /**
    * Set the value of the OrientationWXYZ.
@@ -488,7 +498,7 @@ export interface vtkCamera extends vtkObject {
    * @param {Number} y The y coordinate.
    * @param {Number} z The z coordinate.
    */
-  setOrientationWXYZ(degrees: number, x: number, y: number, z: number): boolean;
+  setOrientationWXYZ(degrees: number, x: number, y: number, z: number): void;
 
   /**
    * Set the value of the ParallelProjection.
@@ -520,7 +530,7 @@ export interface vtkCamera extends vtkObject {
    * Set the value of the physicalTranslation.
    * @param {Number[]} physicalTranslation The value of the physicalTranslation.
    */
-  setPhysicalTranslationFrom(physicalTranslation: number[]): boolean;
+  setPhysicalTranslationFrom(physicalTranslation: number[]): void;
 
   /**
    *
@@ -534,7 +544,7 @@ export interface vtkCamera extends vtkObject {
    *
    * @param {Number[]} physicalViewNorth
    */
-  setPhysicalViewNorthFrom(physicalViewNorth: number[]): boolean;
+  setPhysicalViewNorthFrom(physicalViewNorth: number[]): void;
 
   /**
    *
@@ -548,7 +558,7 @@ export interface vtkCamera extends vtkObject {
    *
    * @param {Number[]} physicalViewUp
    */
-  setPhysicalViewUpFrom(physicalViewUp: number[]): boolean;
+  setPhysicalViewUpFrom(physicalViewUp: number[]): void;
 
   /**
    * Set the position of the camera in world coordinates.
@@ -559,17 +569,29 @@ export interface vtkCamera extends vtkObject {
   setPosition(x: number, y: number, z: number): boolean;
 
   /**
-   *
-   * @param {mat4} mat
+   * Set the camera's position and focal point in world coordinates.
+   * @param {Number[]} position The position.
+   * @param {Number[]} focalPoint The focal point.
    */
-  setProjectionMatrix(mat: mat4): boolean;
+  setPositionAndFocalPoint(position: number[], focalPoint: number[]): boolean;
+
+  /**
+   * Set the explicit projection matrix, or null to use a projection computed
+   * from the camera's standard parameters.
+   */
+  setExplicitProjectionMatrix(mat: Nullable<mat4>): boolean;
+
+  /**
+   * @deprecated Use setExplicitProjectionMatrix instead.
+   */
+  setProjectionMatrix(mat: Nullable<mat4>): boolean;
 
   /**
    * Set the roll angle of the camera about the direction of projection.
    * @todo Not implemented yet
    * @param {Number} angle The value of the roll angle.
    */
-  setRoll(angle: number): boolean;
+  setRoll(angle: number): void;
 
   /**
    * Set top left corner point of the screen.
@@ -593,7 +615,7 @@ export interface vtkCamera extends vtkObject {
    * Set top left corner point of the screen.
    * @param {Vector3} screenBottomLeft The screenBottomLeft coordiante.
    */
-  setScreenBottomLeftFrom(screenBottomLeft: Vector3): boolean;
+  setScreenBottomLeftFrom(screenBottomLeft: Vector3): void;
 
   /**
    *
@@ -613,7 +635,7 @@ export interface vtkCamera extends vtkObject {
    * Set bottom right corner point of the screen.
    * @param {Vector3} screenBottomRight The screenBottomRight coordiante.
    */
-  setScreenBottomRightFrom(screenBottomRight: Vector3): boolean;
+  setScreenBottomRightFrom(screenBottomRight: Vector3): void;
 
   /**
    * Set top right corner point of the screen.
@@ -637,7 +659,7 @@ export interface vtkCamera extends vtkObject {
    * Set top right corner point of the screen.
    * @param {Vector3} screenTopRight The screenTopRight coordiante.
    */
-  setScreenTopRightFrom(screenTopRight: Vector3): boolean;
+  setScreenTopRightFrom(screenTopRight: Vector3): void;
 
   /**
    * Set the distance between clipping planes.
@@ -646,13 +668,13 @@ export interface vtkCamera extends vtkObject {
    * 'thickness' beyond the near clipping plane.
    * @param {Number} thickness
    */
-  setThickness(thickness: number): boolean;
+  setThickness(thickness: number): void;
 
   /**
    *
    * @param {Number} thickness The value of the thickness.
    */
-  setThicknessFromFocalPoint(thickness: number): boolean;
+  setThicknessFromFocalPoint(thickness: number): void;
 
   /**
    * Set the value of the useHorizontalViewAngle.
@@ -686,6 +708,17 @@ export interface vtkCamera extends vtkObject {
   /**
    * Set the model transform matrix for the camera.
    * This matrix could be used for model related transformations such as scale, shear, rotations and translations.
+   * It is applied to world coordinates before the camera transform, so the
+   * resulting view matrix is `view * modelTransform`. A common use is a global
+   * vertical exaggeration, e.g. a scale of (1, 1, 10) on world Z.
+   *
+   * The matrix is in gl-matrix column-major order, like `userMatrix` on
+   * vtkProp3D, so a matrix from vtkTransform or vtkMatrixBuilder can be passed
+   * directly.
+   *
+   * Note the camera pose (position, focalPoint, viewUp, clippingRange) is
+   * interpreted after this transform is applied, so it is expressed in
+   * transformed space rather than world space.
    * @param {mat4} mat The value of the model transform matrix.
    */
   setModelTransformMatrix(mat: mat4): void;
@@ -708,7 +741,7 @@ export interface vtkCamera extends vtkObject {
    * Set the view up direction for the camera.
    * @param {Vector3} viewUp The viewUp coordinate.
    */
-  setViewUpFrom(viewUp: Vector3): boolean;
+  setViewUpFrom(viewUp: Vector3): void;
 
   /**
    * Set the center of the window in viewport coordinates.
@@ -727,7 +760,7 @@ export interface vtkCamera extends vtkObject {
    * Set the center of the window in viewport coordinates from an array.
    * @param {Range} windowCenter
    */
-  setWindowCenterFrom(windowCenter: Range): boolean;
+  setWindowCenterFrom(windowCenter: Range): void;
 
   /**
    *
@@ -779,6 +812,33 @@ export function newInstance(initialValues?: ICameraInitialValues): vtkCamera;
  * complex methods allow the manipulation of the computer graphics model
  * including view up vector, clipping planes, and camera perspective.
  */
+export declare const DEFAULT_VALUES: Readonly<{
+  position: number[];
+  focalPoint: number[];
+  viewUp: number[];
+  directionOfProjection: number[];
+  parallelProjection: boolean;
+  useHorizontalViewAngle: boolean;
+  viewAngle: number;
+  parallelScale: number;
+  clippingRange: number[];
+  windowCenter: number[];
+  viewPlaneNormal: number[];
+  useOffAxisProjection: boolean;
+  screenBottomLeft: number[];
+  screenBottomRight: number[];
+  screenTopRight: number[];
+  freezeFocalPoint: boolean;
+  explicitProjectionMatrix: null;
+  viewMatrix: null;
+  modelTransformMatrix: null;
+  cameraLightTransform: mat4;
+  physicalTranslation: number[];
+  physicalScale: number;
+  physicalViewUp: number[];
+  physicalViewNorth: number[];
+}>;
+
 export declare const vtkCamera: {
   newInstance: typeof newInstance;
   extend: typeof extend;

@@ -14,6 +14,7 @@ import {
   MAX_CLIPPING_PLANES,
 } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ClippingPlanes';
 import { computeFnToString } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ImageSampling';
+import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 
 const { BufferUsage } = vtkWebGPUBufferManager;
@@ -108,6 +109,10 @@ fn sampleOpacityRow(value: f32, row: f32) -> f32
   return textureSampleLevel(pwfTexture, cprSampler, vec2<f32>(value, row), 0.0).r;
 }
 
+// Combines the samples that are inside the image, starting from the first
+// one: a constant start value would clip raw (float) values, and samples
+// outside the image would repeat the edge texel. With no sample inside, it
+// returns the value at the center of the slab.
 fn getProjectedValue(volumePosTC: vec3<f32>, projectionDirection: vec3<f32>) -> vec4<f32>
 {
   let scaledDirection =
@@ -116,10 +121,7 @@ fn getProjectedValue(volumePosTC: vec3<f32>, projectionDirection: vec3<f32>) -> 
   let projectionStart = volumePosTC + mapperUBO.ProjectionParams.y * scaledDirection;
 
   var tvalue = vec4<f32>(0.0);
-  if (mapperUBO.ProjectionMode == ${ProjectionMode.MIN}u)
-  {
-    tvalue = vec4<f32>(1.0);
-  }
+  var insideSampleCount: u32 = 0u;
 
   for (var projectionSampleIdx: u32 = 0u;
     projectionSampleIdx < mapperUBO.ProjectionSamples;
@@ -127,10 +129,19 @@ fn getProjectedValue(volumePosTC: vec3<f32>, projectionDirection: vec3<f32>) -> 
   {
     let projectionSamplePosition =
       projectionStart + f32(projectionSampleIdx) * projectionStep;
+    if (any(projectionSamplePosition < vec3<f32>(0.0)) ||
+      any(projectionSamplePosition > vec3<f32>(1.0)))
+    {
+      continue;
+    }
     let sampledTextureValue =
       textureSampleLevel(volumeTexture, cprSampler, projectionSamplePosition, 0.0);
 
-    if (mapperUBO.ProjectionMode == ${ProjectionMode.MAX}u)
+    if (insideSampleCount == 0u)
+    {
+      tvalue = sampledTextureValue;
+    }
+    else if (mapperUBO.ProjectionMode == ${ProjectionMode.MAX}u)
     {
       tvalue = max(tvalue, sampledTextureValue);
     }
@@ -142,11 +153,16 @@ fn getProjectedValue(volumePosTC: vec3<f32>, projectionDirection: vec3<f32>) -> 
     {
       tvalue = tvalue + sampledTextureValue;
     }
+    insideSampleCount = insideSampleCount + 1u;
   }
 
+  if (insideSampleCount == 0u)
+  {
+    return textureSampleLevel(volumeTexture, cprSampler, volumePosTC, 0.0);
+  }
   if (mapperUBO.ProjectionMode == ${ProjectionMode.AVERAGE}u)
   {
-    tvalue = tvalue / max(f32(mapperUBO.ProjectionSamples), 1.0);
+    tvalue = tvalue / f32(insideSampleCount);
   }
   return tvalue;
 }
@@ -300,13 +316,14 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
-      model.WebGPUImageSlice = publicAPI.getFirstAncestorOfType(
+      const { parent, renderer, renderWindow, device } = getWebGPUContext(
+        publicAPI,
         'vtkWebGPUImageSlice'
       );
-      model.WebGPURenderer =
-        model.WebGPUImageSlice.getFirstAncestorOfType('vtkWebGPURenderer');
-      model.WebGPURenderWindow = model.WebGPURenderer.getParent();
-      model.device = model.WebGPURenderWindow.getDevice();
+      model.WebGPUImageSlice = parent;
+      model.WebGPURenderer = renderer;
+      model.WebGPURenderWindow = renderWindow;
+      model.device = device;
       publicAPI.setWebGPURenderer(model.WebGPURenderer);
     }
   };
@@ -340,7 +357,9 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
     model.currentImageDataInput = model.renderable.getInputData(0);
     model.currentCenterlineInput = model.renderable.getOrientedCenterline();
 
-    publicAPI.prepareToDraw(model.WebGPURenderer.getRenderEncoder());
+    const renderEncoder = model.WebGPURenderer.getRenderEncoder();
+    model.selectionPass = renderEncoder?.getPipelineHash?.() === 'sel';
+    publicAPI.prepareToDraw(renderEncoder);
     model.renderEncoder.registerDrawCallback(model.pipeline, publicAPI.draw);
   };
 
@@ -464,9 +483,24 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
   };
 
   publicAPI.updateVolumeTexture = () => {
+    // Updated extents are valid for one upload. Reuse the current texture and
+    // then clear the extents to prevent repeated writes.
+    const property = model.WebGPUImageSlice.getRenderable().getProperty();
+    const updatedExtents = property?.getUpdatedExtents?.() ?? [];
+    const existingTexture = model.textureViews[0]?.getTexture();
+    const preferSizeOverAccuracy =
+      !!model.renderable.getPreferSizeOverAccuracy?.();
     const newTex = model.device
       .getTextureManager()
-      .getTextureForImageData(model.currentImageDataInput);
+      .getTextureForImageData(model.currentImageDataInput, {
+        updatedExtents,
+        existingTexture,
+        preferSizeOverAccuracy,
+        owner: model.volumeTextureOwner,
+      });
+    if (updatedExtents.length) {
+      property.setUpdatedExtents([]);
+    }
     if (
       !model.textureViews[0] ||
       model.textureViews[0].getTexture() !== newTex
@@ -489,7 +523,8 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
     const colorTextureString = computeFnToString(
       property,
       property.getRGBTransferFunction,
-      numRows
+      numRows,
+      { label: 'cprColorLUT', rowLength: model.rowLength }
     );
 
     if (model.colorTextureString === colorTextureString) {
@@ -525,6 +560,7 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
     }
 
     const newTex = model.device.getTextureManager().getTexture({
+      hash: colorTextureString,
       nativeArray: colorArray,
       width: model.rowLength,
       height: numRows,
@@ -549,7 +585,8 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
     const pwfTextureString = computeFnToString(
       property,
       property.getPiecewiseFunction,
-      numRows
+      numRows,
+      { label: 'cprOpacityLUT', rowLength: model.rowLength }
     );
 
     if (model.pwfTextureString === pwfTextureString) {
@@ -585,6 +622,7 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
     }
 
     const newTex = model.device.getTextureManager().getTexture({
+      hash: pwfTextureString,
       nativeArray: opacityArray,
       width: model.rowLength,
       height: numRows,
@@ -600,6 +638,13 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
     const actor = model.WebGPUImageSlice.getRenderable();
     const property = actor.getProperty();
     const image = model.currentImageDataInput;
+    const runtimePropID = model.WebGPUImageSlice.getPropID();
+    const selector = model.WebGPURenderer.getSelector();
+    let propID = runtimePropID;
+    if (selector?.getPropIDForSelection) {
+      propID = selector.getPropIDForSelection(runtimePropID, actor) + 1;
+    }
+    model.UBO.setValue('PropID', propID);
     if (
       publicAPI.getMTime() <= utime &&
       model.renderable.getMTime() <= utime &&
@@ -608,6 +653,7 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
       image.getMTime() <= utime &&
       model.WebGPURenderer.getStabilizedTime() <= utime
     ) {
+      model.UBO.sendIfNeeded(model.device);
       return;
     }
 
@@ -656,7 +702,6 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
     );
     model.UBO.setValue('Width', model.renderable.getWidth());
     model.UBO.setValue('Opacity', property.getOpacity());
-    model.UBO.setValue('PropID', model.WebGPUImageSlice.getPropID());
     const numClipPlanes = Math.min(
       model.renderable.getNumberOfClippingPlanes(),
       MAX_CLIPPING_PLANES
@@ -890,7 +935,7 @@ function vtkWebGPUImageCPRMapper(publicAPI, model) {
   );
 
   publicAPI.replaceShaderRenderEncoder = (hash, pipeline) => {
-    if (hash.includes('sel')) {
+    if (model.selectionPass) {
       const fDesc = pipeline.getShaderDescription('fragment');
       fDesc.addOutput('vec4<u32>', 'outColor');
       let code = fDesc.getCode();
@@ -956,6 +1001,17 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('UseCenterPoint', 'u32');
 
   vtkWebGPUImageCPRMapper(publicAPI, model);
+
+  // The texture manager counts the users of the volume texture by this key.
+  model.volumeTextureOwner = {};
+  const superReleaseGraphicsResources = publicAPI.releaseGraphicsResources;
+  publicAPI.releaseGraphicsResources = () => {
+    model.device?.getTextureManager().releaseTexture(model.volumeTextureOwner);
+    superReleaseGraphicsResources();
+  };
+  publicAPI.delete = macro.chain(() => {
+    model.device?.getTextureManager().releaseTexture(model.volumeTextureOwner);
+  }, publicAPI.delete);
 }
 
 export const newInstance = macro.newInstance(extend, 'vtkWebGPUImageCPRMapper');

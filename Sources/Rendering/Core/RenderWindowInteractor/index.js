@@ -11,10 +11,21 @@ const { vtkWarningMacro, vtkErrorMacro, normalizeWheel, vtkOnceErrorMacro } =
 // Global methods
 // ----------------------------------------------------------------------------
 
+// Spin amount (in normalized wheel units) needed to trigger a buffered wheel event.
+const SCROLL_THRESHOLD = 1;
+
 const EMPTY_MOUSE_EVENT = {
   ctrlKey: false,
   altKey: false,
   shiftKey: false,
+};
+
+// Bitmask values used in PointerEvent.buttons.
+const MOUSE_BUTTON_BITMASK = {
+  NONE: 0,
+  LEFT: 1,
+  RIGHT: 2,
+  MIDDLE: 4,
 };
 
 const deviceInputMap = {
@@ -57,6 +68,8 @@ const handledEvents = [
   'StartPan',
   'Pan',
   'EndPan',
+  'Tap',
+  'LongTap',
   'StartRotate',
   'Rotate',
   'EndRotate',
@@ -84,6 +97,10 @@ function pointerCacheToPositions(cache) {
   return positions;
 }
 
+function distance2BetweenPositions(a, b) {
+  return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y);
+}
+
 // ----------------------------------------------------------------------------
 // vtkRenderWindowInteractor methods
 // ----------------------------------------------------------------------------
@@ -104,11 +121,51 @@ function vtkRenderWindowInteractor(publicAPI, model) {
   // Factor to apply on wheel spin.
   let wheelCoefficient = 1;
 
+  // Accumulates fractional spinY deltas when mouseWheelSpinYBuffering is enabled.
+  let scrollBuffer = 0;
+
+  let wheelTimeoutID = 0;
+
   // Track mouse button bitmask for detecting chorded button interactions.
   // Per W3C Pointer Events spec §10, pointerdown/pointerup only fire for the
   // first press / last release. Chorded (additional) button changes while
   // another button is held are signaled via pointermove with updated `buttons`.
   let previousMouseButtons = 0;
+  let externalButtons = 0;
+
+  // Tap / LongTap gesture tracking for touch and pen pointers.
+  let tapInformation = { timer: null, pointerId: null };
+
+  function cancelTapGesture() {
+    if (tapInformation.timer != null) clearTimeout(tapInformation.timer);
+    tapInformation.timer = null;
+  }
+
+  function startTapTimer(pointerId) {
+    cancelTapGesture();
+    tapInformation.pointerId = pointerId;
+    tapInformation.timer = setTimeout(() => {
+      const callData = {
+        ...getModifierKeysFor(EMPTY_MOUSE_EVENT),
+        position: model.startingEventPositions[pointerId],
+        deviceType: 'touch',
+      };
+      publicAPI.longTapEvent(callData);
+      cancelTapGesture();
+    }, model.longTapDuration);
+  }
+
+  function finalizeTapGesture(event) {
+    if (tapInformation.timer != null) {
+      const callData = {
+        ...getModifierKeysFor(EMPTY_MOUSE_EVENT),
+        position: model.startingEventPositions[tapInformation.pointerId],
+        deviceType: getDeviceTypeFor(event),
+      };
+      publicAPI.tapEvent(callData);
+      cancelTapGesture();
+    }
+  }
 
   // Public API methods
 
@@ -280,9 +337,10 @@ function vtkRenderWindowInteractor(publicAPI, model) {
   const _unbindEvents = () => {
     // Clear any previous timeouts and state variables that control mouse / touchpad behavior.
     clearTimeout(model.moveTimeoutID);
-    clearTimeout(model.wheelTimeoutID);
+    clearTimeout(wheelTimeoutID);
     model.moveTimeoutID = 0;
-    model.wheelTimeoutID = 0;
+    wheelTimeoutID = 0;
+    scrollBuffer = 0;
     wheelCoefficient = 1.0;
 
     const { container } = model;
@@ -328,6 +386,7 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     );
     pointerCache.clear();
     previousMouseButtons = 0;
+    cancelTapGesture();
   };
 
   publicAPI.unbindEvents = () => {
@@ -410,25 +469,35 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     }
   };
 
-  function handleChordedButtons(callData, previous, current) {
+  function handleChordedButtons(callData, previous, current, ignore = 0) {
+    const { LEFT, MIDDLE, RIGHT } = MOUSE_BUTTON_BITMASK;
     /* eslint-disable no-bitwise */
-    if ((previous & ~current & 1) !== 0)
+    if ((previous & ~current & LEFT & ~ignore) !== 0)
       publicAPI.leftButtonReleaseEvent(callData);
-    if ((previous & ~current & 4) !== 0)
+    if ((previous & ~current & MIDDLE & ~ignore) !== 0)
       publicAPI.middleButtonReleaseEvent(callData);
-    if ((previous & ~current & 2) !== 0)
+    if ((previous & ~current & RIGHT & ~ignore) !== 0)
       publicAPI.rightButtonReleaseEvent(callData);
-    if ((~previous & current & 1) !== 0)
+    if ((~previous & current & LEFT & ~ignore) !== 0)
       publicAPI.leftButtonPressEvent(callData);
-    if ((~previous & current & 4) !== 0)
+    if ((~previous & current & MIDDLE & ~ignore) !== 0)
       publicAPI.middleButtonPressEvent(callData);
-    if ((~previous & current & 2) !== 0)
+    if ((~previous & current & RIGHT & ~ignore) !== 0)
       publicAPI.rightButtonPressEvent(callData);
     /* eslint-enable no-bitwise */
   }
 
   publicAPI.handlePointerUp = (event) => {
-    if (pointerCache.has(event.pointerId)) {
+    const buttonBitMap = [
+      MOUSE_BUTTON_BITMASK.LEFT,
+      MOUSE_BUTTON_BITMASK.MIDDLE,
+      MOUSE_BUTTON_BITMASK.RIGHT,
+    ];
+    const buttonBit = buttonBitMap[event.button] ?? MOUSE_BUTTON_BITMASK.NONE;
+
+    /* eslint-disable no-bitwise */
+    if (pointerCache.has(event.pointerId) || externalButtons & buttonBit) {
+      /* eslint-enable no-bitwise */
       if (model.preventDefaultOnPointerUp) {
         preventDefault(event);
       }
@@ -443,24 +512,21 @@ function vtkRenderWindowInteractor(publicAPI, model) {
           break;
         case 'mouse':
         default: {
-          // buttons bitmask: 1=left, 4=middle, 2=right
-          const buttonBitMap = [1, 4, 2];
-          const buttonBit = buttonBitMap[event.button] ?? 0;
           const callData = {
             ...getModifierKeysFor(event),
             position: getScreenEventPositionFor(event),
             deviceType: getDeviceTypeFor(event),
           };
           // Mask out the primary button — handleMouseUp handles it below.
-          /* eslint-disable no-bitwise */
           handleChordedButtons(
             callData,
-            previousMouseButtons & ~buttonBit,
-            event.buttons & ~buttonBit
+            previousMouseButtons,
+            event.buttons,
+            buttonBit
           );
-          /* eslint-enable no-bitwise */
           publicAPI.handleMouseUp(event);
           previousMouseButtons = event.buttons;
+          externalButtons &= ~buttonBit;
           break;
         }
       }
@@ -474,6 +540,7 @@ function vtkRenderWindowInteractor(publicAPI, model) {
       switch (event.pointerType) {
         case 'pen':
         case 'touch':
+          cancelTapGesture();
           publicAPI.handleTouchEnd(event);
           break;
         case 'mouse':
@@ -515,8 +582,22 @@ function vtkRenderWindowInteractor(publicAPI, model) {
             position: getScreenEventPositionFor(event),
             deviceType: getDeviceTypeFor(event),
           };
-          handleChordedButtons(callData, previousMouseButtons, currentButtons);
+          const mousePressOutsideRWI =
+            previousMouseButtons === MOUSE_BUTTON_BITMASK.NONE;
+          if (mousePressOutsideRWI) {
+            // The first button(s) press event was not caught by the RWI,
+            // hence no press/release events must be fired by the chorded button handler.
+            externalButtons = currentButtons;
+          }
+          handleChordedButtons(
+            callData,
+            previousMouseButtons,
+            currentButtons,
+            externalButtons
+          );
           previousMouseButtons = currentButtons;
+          // Stop ignoring the released button(s) if it was released
+          externalButtons &= currentButtons;
         }
         publicAPI.handleMouseMove(event);
         break;
@@ -756,9 +837,11 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     if (model.moveTimeoutID === 0) {
       publicAPI.startMouseMoveEvent(callData);
     } else {
-      publicAPI.mouseMoveEvent(callData);
       clearTimeout(model.moveTimeoutID);
     }
+    // StartMouseMove is only a burst marker; every move must also fire
+    // MouseMove or subscribers lose the first move of the burst.
+    publicAPI.mouseMoveEvent(callData);
 
     // start a timer to keep us animating while we get mouse move events
     model.moveTimeoutID = setTimeout(() => {
@@ -829,7 +912,7 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     // mouse wheel events have absolute spin values higher than 1.
     // Here the first spin value is "recorded", and used to normalize
     // all the following mouse wheel events.
-    if (model.wheelTimeoutID === 0) {
+    if (wheelTimeoutID === 0) {
       // we attempt to distinguish between trackpads and mice
       // .3 will be larger than the first trackpad event,
       // but small enough to detect some common edge case mice
@@ -843,25 +926,51 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     }
     callData.spinY /= wheelCoefficient;
 
-    if (model.wheelTimeoutID === 0) {
+    if (wheelTimeoutID === 0) {
       publicAPI.startMouseWheelEvent(callData);
-      publicAPI.mouseWheelEvent(callData);
     } else {
-      publicAPI.mouseWheelEvent(callData);
-      clearTimeout(model.wheelTimeoutID);
+      clearTimeout(wheelTimeoutID);
     }
 
-    if (model.mouseScrollDebounceByPass) {
+    let triggerMouseWheelEvent = true;
+
+    if (model.mouseWheelSpinYBuffering) {
+      triggerMouseWheelEvent = false;
+
+      // Reset the buffer when the scroll direction reverses so a direction
+      // change is never delayed by leftover buffer from the previous one.
+      if (
+        scrollBuffer !== 0 &&
+        Math.sign(callData.spinY) !== Math.sign(scrollBuffer)
+      ) {
+        scrollBuffer = 0;
+      }
+      scrollBuffer += callData.spinY;
+
+      if (Math.abs(scrollBuffer) >= SCROLL_THRESHOLD) {
+        callData.spinY = Math.trunc(scrollBuffer);
+        scrollBuffer -= callData.spinY;
+        triggerMouseWheelEvent = true;
+      }
+    }
+
+    if (triggerMouseWheelEvent) {
+      publicAPI.mouseWheelEvent(callData);
+    }
+
+    if (model.wheelEndDebounceDelay === 0) {
       publicAPI.extendAnimation(600);
       publicAPI.endMouseWheelEvent();
-      model.wheelTimeoutID = 0;
+      wheelTimeoutID = 0;
+      scrollBuffer = 0;
     } else {
       // start a timer to keep us animating while we get wheel events
-      model.wheelTimeoutID = setTimeout(() => {
+      wheelTimeoutID = setTimeout(() => {
         publicAPI.extendAnimation(600);
         publicAPI.endMouseWheelEvent();
-        model.wheelTimeoutID = 0;
-      }, 200);
+        wheelTimeoutID = 0;
+        scrollBuffer = 0;
+      }, model.wheelEndDebounceDelay);
     }
   };
 
@@ -889,21 +998,35 @@ function vtkRenderWindowInteractor(publicAPI, model) {
 
   publicAPI.handleTouchStart = (event) => {
     const pointers = [...pointerCache.values()];
-    // If multitouch
-    if (model.recognizeGestures && pointers.length > 1) {
+    if (model.recognizeGestures) {
       const positions = pointerCacheToPositions(pointerCache);
-      // did we just transition to multitouch?
-      if (pointers.length === 2) {
-        const callData = {
-          ...getModifierKeysFor(EMPTY_MOUSE_EVENT),
-          position: pointers[0].position,
-          deviceType: getDeviceTypeFor(event),
-        };
-        publicAPI.leftButtonReleaseEvent(callData);
+
+      if (!model.startingEventPositions) {
+        model.startingEventPositions = {};
       }
-      // handle the gesture
-      publicAPI.recognizeGesture('TouchStart', positions);
-    } else if (pointers.length === 1) {
+      Object.keys(positions).forEach((key) => {
+        model.startingEventPositions[key] = positions[key];
+      });
+      // If multitouch
+      if (pointers.length > 1) {
+        cancelTapGesture();
+        // did we just transition to multitouch?
+        if (pointers.length === 2) {
+          const callData = {
+            ...getModifierKeysFor(EMPTY_MOUSE_EVENT),
+            position: pointers[0].position,
+            deviceType: getDeviceTypeFor(event),
+          };
+          publicAPI.leftButtonReleaseEvent(callData);
+        }
+        // handle the gesture
+        publicAPI.recognizeGesture('TouchStart', positions);
+      } else if (pointers.length === 1) {
+        preventDefault(event);
+        startTapTimer(event.pointerId);
+      }
+    }
+    if (pointers.length === 1) {
       const callData = {
         ...getModifierKeysFor(EMPTY_MOUSE_EVENT),
         position: getScreenEventPositionFor(event),
@@ -919,6 +1042,16 @@ function vtkRenderWindowInteractor(publicAPI, model) {
       const positions = pointerCacheToPositions(pointerCache);
       publicAPI.recognizeGesture('TouchMove', positions);
     } else if (pointers.length === 1) {
+      if (
+        tapInformation.timer !== null &&
+        distance2BetweenPositions(
+          pointers[0].position,
+          model.startingEventPositions[pointers[0].pointerId]
+        ) >
+          model.longTapMaximumDistance * model.longTapMaximumDistance
+      ) {
+        cancelTapGesture();
+      }
       const callData = {
         ...getModifierKeysFor(EMPTY_MOUSE_EVENT),
         position: pointers[0].position,
@@ -934,6 +1067,7 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     if (model.recognizeGestures) {
       // No more fingers down
       if (pointers.length === 0) {
+        finalizeTapGesture(event);
         const callData = {
           ...getModifierKeysFor(EMPTY_MOUSE_EVENT),
           position: getScreenEventPositionFor(event),
@@ -1082,15 +1216,8 @@ function vtkRenderWindowInteractor(publicAPI, model) {
       return;
     }
 
-    if (!model.startingEventPositions) {
-      model.startingEventPositions = {};
-    }
-
     // store the initial positions
     if (event === 'TouchStart') {
-      Object.keys(positions).forEach((key) => {
-        model.startingEventPositions[key] = positions[key];
-      });
       // we do not know what the gesture is yet
       model.currentGesture = 'Start';
       return;
@@ -1130,12 +1257,10 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     // of movement it is and then deal with it.
     // calculate the distances
     const originalDistance = Math.sqrt(
-      (startVals[0].x - startVals[1].x) * (startVals[0].x - startVals[1].x) +
-        (startVals[0].y - startVals[1].y) * (startVals[0].y - startVals[1].y)
+      distance2BetweenPositions(startVals[0], startVals[1])
     );
     const newDistance = Math.sqrt(
-      (posVals[0].x - posVals[1].x) * (posVals[0].x - posVals[1].x) +
-        (posVals[0].y - posVals[1].y) * (posVals[0].y - posVals[1].y)
+      distance2BetweenPositions(posVals[0], posVals[1])
     );
 
     // calculate rotations
@@ -1181,25 +1306,23 @@ function vtkRenderWindowInteractor(publicAPI, model) {
         // pan is a move of the center point
         // compute the distance along each of these axes in pixels
         // the first to break thresh wins
-        let thresh =
-          0.01 *
-          Math.sqrt(
-            model.container.clientWidth * model.container.clientWidth +
-              model.container.clientHeight * model.container.clientHeight
-          );
-        if (thresh < 15.0) {
-          thresh = 15.0;
+        let thresh2 =
+          0.0001 *
+          (model.container.clientWidth * model.container.clientWidth +
+            model.container.clientHeight * model.container.clientHeight);
+        if (thresh2 < 15 * 15) {
+          thresh2 = 15 * 15;
         }
         const pinchDistance = Math.abs(newDistance - originalDistance);
+        const pinchDistance2 = pinchDistance * pinchDistance;
         const rotateDistance =
           (newDistance * 3.1415926 * Math.abs(angleDeviation)) / 360.0;
-        const panDistance = Math.sqrt(
-          trans[0] * trans[0] + trans[1] * trans[1]
-        );
+        const rotateDistance2 = rotateDistance * rotateDistance;
+        const panDistance2 = trans[0] * trans[0] + trans[1] * trans[1];
         if (
-          pinchDistance > thresh &&
+          pinchDistance2 > thresh2 &&
           pinchDistance > rotateDistance &&
-          pinchDistance > panDistance
+          pinchDistance2 > panDistance2
         ) {
           model.currentGesture = 'Pinch';
           const callData = {
@@ -1207,14 +1330,17 @@ function vtkRenderWindowInteractor(publicAPI, model) {
             touches: positions,
           };
           publicAPI.startPinchEvent(callData);
-        } else if (rotateDistance > thresh && rotateDistance > panDistance) {
+        } else if (
+          rotateDistance2 > thresh2 &&
+          rotateDistance2 > panDistance2
+        ) {
           model.currentGesture = 'Rotate';
           const callData = {
             rotation: 0.0,
             touches: positions,
           };
           publicAPI.startRotateEvent(callData);
-        } else if (panDistance > thresh) {
+        } else if (panDistance2 > thresh2) {
           model.currentGesture = 'Pan';
           const callData = {
             translation: [0, 0],
@@ -1288,6 +1414,18 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     superClass.delete();
   };
 
+  // mouseScrollDebounceByPass is deprecated; delegate to wheelEndDebounceDelay.
+  publicAPI.getMouseScrollDebounceByPass = () =>
+    model.wheelEndDebounceDelay === 0;
+  publicAPI.setMouseScrollDebounceByPass = (byPass) => {
+    vtkWarningMacro(
+      'mouseScrollDebounceByPass is deprecated. Use wheelEndDebounceDelay instead.'
+    );
+    return publicAPI.setWheelEndDebounceDelay(
+      byPass ? 0 : DEFAULT_VALUES.wheelEndDebounceDelay
+    );
+  };
+
   // Use the Page Visibility API to detect when we switch away from or back to
   // this tab, and reset the animationFrameStart. When tabs are not active, browsers
   // will stop calling requestAnimationFrame callbacks.
@@ -1323,12 +1461,14 @@ const DEFAULT_VALUES = {
   animationRequest: null,
   lastFrameTime: 0.1,
   recentAnimationFrameRate: 10.0,
-  wheelTimeoutID: 0,
   moveTimeoutID: 0,
   lastGamepadValues: {},
   preventDefaultOnPointerDown: false,
   preventDefaultOnPointerUp: false,
-  mouseScrollDebounceByPass: false,
+  wheelEndDebounceDelay: 200,
+  mouseWheelSpinYBuffering: false,
+  longTapDuration: 500,
+  longTapMaximumDistance: 30,
 };
 
 // ----------------------------------------------------------------------------
@@ -1368,7 +1508,10 @@ export function extend(publicAPI, model, initialValues = {}) {
     'picker',
     'preventDefaultOnPointerDown',
     'preventDefaultOnPointerUp',
-    'mouseScrollDebounceByPass',
+    'wheelEndDebounceDelay',
+    'mouseWheelSpinYBuffering',
+    'longTapDuration',
+    'longTapMaximumDistance',
   ]);
   macro.moveToProtected(publicAPI, model, ['view']);
 

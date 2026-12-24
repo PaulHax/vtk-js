@@ -76,9 +76,17 @@ fn main(
 
   //VTK::VolumePass::Impl
 
+  // The bounds are rasterized over the full texture, while opaque geometry is
+  // rasterized in the renderer viewport. Map this fragment to that viewport
+  // before reading the opaque depth.
+  let depthTextureSize = vec2<f32>(textureDimensions(opaquePassDepthTexture));
+  let opaqueDepthCoord = vec2<i32>(rendererUBO.viewportOrigin +
+    input.fragPos.xy * rendererUBO.viewportSize / depthTextureSize);
+
   // use the maximum (closest) of the current value and the zbuffer
   // the blend func will then take the min to find the farthest stop value
-  var stopval: f32 = max(input.fragPos.z, textureLoad(opaquePassDepthTexture, vec2<i32>(i32(input.fragPos.x), i32(input.fragPos.y)), 0));
+  var stopval: f32 = max(input.fragPos.z,
+    textureLoad(opaquePassDepthTexture, opaqueDepthCoord, 0));
 
   //VTK::RenderEncoder::Impl
   return output;
@@ -184,10 +192,11 @@ function vtkWebGPUVolumePass(publicAPI, model) {
 
     const device = viewNode.getDevice();
 
-    // determine how many volumes we can render at a time. We subtract
-    // 4 because we use know we use textures for min, max, ofun and tfun
+    // Determine how many volumes we can render at a time. Reserve bindings
+    // for min/max depth, color/opacity transfer functions, and labeloutline
+    // thickness.
     const maxVolumes =
-      device.getHandle().limits.maxSampledTexturesPerShaderStage - 4;
+      device.getHandle().limits.maxSampledTexturesPerShaderStage - 5;
 
     // if we have to make multiple passes then break the volumes up into groups
     // rendered from farthest to closest
@@ -214,6 +223,9 @@ function vtkWebGPUVolumePass(publicAPI, model) {
       // start with smallest chunk so that the last (closest) chunk
       // has a full maxVolumes;
       let chunkSize = volumeOrder.length % maxVolumes;
+      if (chunkSize === 0) {
+        chunkSize = maxVolumes;
+      }
       for (let v = 0; v < volumeOrder.length; v++) {
         volumesToRender.push(model.volumes[volumeOrder[v]]);
         if (volumesToRender.length >= chunkSize) {
@@ -373,10 +385,19 @@ function vtkWebGPUVolumePass(publicAPI, model) {
 
   publicAPI.updateDepthPolyData = (renNode) => {
     // check mtimes first
-    let update = false;
+    let update = model._lastMTimes.length !== model.volumes.length + 1;
     for (let i = 0; i < model.volumes.length; i++) {
-      const mtime = model.volumes[i].getMTime();
-      if (!model._lastMTimes[i] || mtime !== model._lastMTimes[i]) {
+      const volumeNode = model.volumes[i];
+      const volume = volumeNode.getRenderable();
+      const mapper = volume.getMapper();
+      const input = mapper.getInputData();
+      const mtime = Math.max(
+        volumeNode.getMTime(),
+        volume.getMTime(),
+        mapper.getMTime(),
+        input?.getMTime() ?? 0
+      );
+      if (mtime !== model._lastMTimes[i]) {
         update = true;
         model._lastMTimes[i] = mtime;
       }
@@ -391,6 +412,7 @@ function vtkWebGPUVolumePass(publicAPI, model) {
       update = true;
       model._lastMTimes[model.volumes.length] = stime;
     }
+    model._lastMTimes.length = model.volumes.length + 1;
 
     // if no need to update then return
     if (!update) {
@@ -465,23 +487,32 @@ function vtkWebGPUVolumePass(publicAPI, model) {
         code,
         '//VTK::RenderEncoder::Impl',
         [
-          'output.outColor1 = vec4<f32>(input.fragPos.z, 0.0, 0.0, 0.0);',
-          'output.outColor2 = vec4<f32>(stopval, 0.0, 0.0, 0.0);',
+          // Store the complement (1 - depth) so the r16float attachments
+          // keep their precision near the camera: reversed-z depths cluster
+          // near 1.0 where half floats are coarse (~5e-4 steps), while near
+          // 0.0 they resolve ~1e-7. The raycast quad decodes with 1 - value.
+          // max(depth) becomes min(1 - depth) and vice versa, hence the
+          // swapped blend operations and clear values on the attachments.
+          'output.outColor1 = vec4<f32>(1.0 - input.fragPos.z, 0.0, 0.0, 0.0);',
+          'output.outColor2 = vec4<f32>(1.0 - stopval, 0.0, 0.0, 0.0);',
         ]
       ).result;
       fDesc.setCode(code);
     });
+    // the attachments store 1 - depth (see the shader replacement above),
+    // so the entry (max depth) attachment blends with min and clears to 1,
+    // and the exit (min depth) attachment blends with max and clears to 0
     model._depthRangeEncoder.setDescription({
       colorAttachments: [
         {
           view: null,
-          clearValue: [0.0, 0.0, 0.0, 0.0],
+          clearValue: [1.0, 1.0, 1.0, 1.0],
           loadOp: 'clear',
           storeOp: 'store',
         },
         {
           view: null,
-          clearValue: [1.0, 1.0, 1.0, 1.0],
+          clearValue: [0.0, 0.0, 0.0, 0.0],
           loadOp: 'clear',
           storeOp: 'store',
         },
@@ -497,9 +528,9 @@ function vtkWebGPUVolumePass(publicAPI, model) {
               color: {
                 srcFactor: 'one',
                 dstFactor: 'one',
-                operation: 'max',
+                operation: 'min',
               },
-              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
+              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'min' },
             },
           },
           {
@@ -508,9 +539,9 @@ function vtkWebGPUVolumePass(publicAPI, model) {
               color: {
                 srcFactor: 'one',
                 dstFactor: 'one',
-                operation: 'min',
+                operation: 'max',
               },
-              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'min' },
+              alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'max' },
             },
           },
         ],
@@ -684,12 +715,16 @@ function vtkWebGPUVolumePass(publicAPI, model) {
   // marks modified when needed
   publicAPI.setVolumes = (val) => {
     if (!model.volumes || model.volumes.length !== val.length) {
+      model._lastScale = null;
+      model._lastMTimes.length = 0;
       model.volumes = [...val];
       publicAPI.modified();
       return;
     }
     for (let i = 0; i < val.length; i++) {
       if (val[i] !== model.volumes[i]) {
+        model._lastScale = null;
+        model._lastMTimes.length = 0;
         model.volumes = [...val];
         publicAPI.modified();
         return;
@@ -702,6 +737,10 @@ function vtkWebGPUVolumePass(publicAPI, model) {
       model._animationRateSubscription.unsubscribe();
       model._animationRateSubscription = null;
     }
+
+    model._mapper.releaseGraphicsResources?.();
+    model._volumeCopyQuad?.releaseGraphicsResources?.();
+    model.fullScreenQuad?.releaseGraphicsResources?.();
 
     model._clearEncoder = null;
     model._mergeEncoder = null;

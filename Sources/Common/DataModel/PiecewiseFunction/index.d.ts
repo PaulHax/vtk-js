@@ -1,5 +1,5 @@
 import { vtkObject } from '../../../interfaces';
-import { Range } from '../../../types';
+import { Nullable, Range } from '../../../types';
 
 export interface IPiecewiseFunctionInitialValues {
   range?: Range;
@@ -13,7 +13,7 @@ export interface vtkPiecewiseFunction extends vtkObject {
    * @param {Number} x The x coordinate.
    * @param {Number} y The y coordinate.
    */
-  addPoint(x: number, y: number): void;
+  addPoint(x: number, y: number): number;
 
   /**
    * Add points to the function.
@@ -49,7 +49,7 @@ export interface vtkPiecewiseFunction extends vtkObject {
    * Estimates the minimum size of a table such that it would correctly sample
    * this function.
    */
-  estimateMinNumberOfSamples(): number;
+  estimateMinNumberOfSamples(x1: number, x2: number): number;
 
   /**
    * Traverses the nodes to find the minimum distance.
@@ -76,7 +76,7 @@ export interface vtkPiecewiseFunction extends vtkObject {
   /**
    * Returns a pointer to the data stored in the table.
    */
-  getDataPointer(): any[];
+  getDataPointer(): Nullable<number[]>;
 
   /**
    * Returns the first point location which precedes a non-zero segment of the
@@ -85,12 +85,28 @@ export interface vtkPiecewiseFunction extends vtkObject {
   getFirstNonZeroValue(): number;
 
   /**
-   * For the node specified by index, set/get the location (X), value (Y),
+   * Inverse of getValue(): given a value y, returns an x such that
+   * getValue(x) === y, bisecting the first segment whose endpoint values
+   * bracket y using forward evaluation, so midpoint and sharpness are
+   * honored. When several x within that segment attain y — a plateau, or
+   * the constant run after the jump of a discontinuous segment
+   * (sharpness ~1) — the leftmost one is returned, so a step yields its
+   * jump location. When y is outside the function's output range: with
+   * clamping on, returns the endpoint x whose node holds the nearest
+   * extremum; returns null if that extremum is only attained at an
+   * interior node (no x clamps to y) or if clamping is off.
+   * @param {Number} y
+   */
+  findX(y: number): number | null;
+
+  /**
+   * For the node specified by index, get the location (X), value (Y),
    * midpoint, and sharpness values at the node.
    * @param {Number} index
    * @param val
+   * @returns -1 if index is out of range, returns 1 otherwise.
    */
-  getNodeValue(index: number, val: any[]): void;
+  getNodeValue(index: number, val: number[]): -1 | 1;
 
   /**
    * Returns the min and max node locations of the function.
@@ -135,8 +151,9 @@ export interface vtkPiecewiseFunction extends vtkObject {
   /**
    * Returns the value of the function at the specified location using the
    * specified interpolation.
+   * @param x The position to evaluate.
    */
-  getValue(): any;
+  getValue(x: number): number;
 
   /**
    * Removes all points from the function.
@@ -169,11 +186,13 @@ export interface vtkPiecewiseFunction extends vtkObject {
   setClamping(clamping: boolean): boolean;
 
   /**
-   *
+   * For the node specified by index, set the location (X), value (Y),
+   * midpoint, and sharpness values at the node.
    * @param {Number} index
    * @param val
+   * @returns -1 if index is out of range, returns 1 otherwise.
    */
-  setNodeValue(index: number, val: any[]): number;
+  setNodeValue(index: number, val: number[]): -1 | 1;
 
   /**
    *
@@ -198,7 +217,7 @@ export interface vtkPiecewiseFunction extends vtkObject {
    *
    * @param {Range} range
    */
-  setRangeFrom(range: Range): boolean;
+  setRangeFrom(range: Range): void;
 
   /**
 	 * Internal method to sort the vector and update the Range whenever a node

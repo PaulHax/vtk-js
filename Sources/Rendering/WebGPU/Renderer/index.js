@@ -48,10 +48,15 @@ function vtkWebGPURenderer(publicAPI, model) {
 
       model.camera = model.renderable.getActiveCamera();
 
+      model.renderable.updateLightGeometry();
       publicAPI.updateLights();
       publicAPI.prepareNodes();
       publicAPI.addMissingNode(model.camera);
-      publicAPI.addMissingNodes(model.renderable.getViewPropsWithNestedProps());
+      // Passes draw props in child order, which must match the renderer prop order.
+      publicAPI.addMissingNodes(
+        model.renderable.getViewPropsWithNestedProps(),
+        true
+      );
       publicAPI.removeUnusedNodes();
 
       model.webgpuCamera = publicAPI.getViewNodeFor(
@@ -139,7 +144,11 @@ function vtkWebGPURenderer(publicAPI, model) {
       model.UBO.setArray('SCVCMatrix', keyMats.scvc);
       model.UBO.setArray('VCPCMatrix', keyMats.vcpc);
       model.UBO.setArray('WCVCNormals', keyMats.normalMatrix);
-      model.UBO.setValue('LightCount', model.renderable.getLights().length);
+      model.UBO.setValue(
+        'LightCount',
+        model.renderable.getLights().filter((light) => light.getSwitch() > 0)
+          .length
+      );
       model.UBO.setValue(
         'MaxEnvironmentMipLevel',
         model.renderable.getEnvironmentTexture()?.getMipLevel()
@@ -155,6 +164,10 @@ function vtkWebGPURenderer(publicAPI, model) {
 
       const tsize = publicAPI.getYInvertedTiledSizeAndOrigin();
       model.UBO.setArray('viewportSize', [tsize.usize, tsize.vsize]);
+      model.UBO.setArray('viewportOrigin', [
+        tsize.lowerLeftU,
+        tsize.lowerLeftV,
+      ]);
       model.UBO.setValue(
         'cameraParallel',
         model.camera.getParallelProjection()
@@ -166,7 +179,9 @@ function vtkWebGPURenderer(publicAPI, model) {
   };
 
   publicAPI.updateSSBO = () => {
-    const lights = model.renderable.getLights();
+    const lights = model.renderable
+      .getLights()
+      .filter((light) => light.getSwitch() > 0);
     const keyMats = model.webgpuCamera.getKeyMatrices(publicAPI);
 
     let lightTimeString = `${model.renderable.getMTime()}`;
@@ -179,6 +194,7 @@ function vtkWebGPURenderer(publicAPI, model) {
       const lightDirArray = new Float32Array(lights.length * 4);
       const lightColorArray = new Float32Array(lights.length * 4);
       const lightTypeArray = new Float32Array(lights.length * 4);
+      const lightAttenuationArray = new Float32Array(lights.length * 4);
 
       for (let i = 0; i < lights.length; i++) {
         const offset = i * 4;
@@ -219,6 +235,12 @@ function vtkWebGPURenderer(publicAPI, model) {
           )
         ); // Outer Phi
         lightTypeArray[offset + 3] = 0;
+
+        const attenuation = lights[i].getAttenuationValues();
+        lightAttenuationArray[offset] = attenuation[0];
+        lightAttenuationArray[offset + 1] = attenuation[1];
+        lightAttenuationArray[offset + 2] = attenuation[2];
+        lightAttenuationArray[offset + 3] = lights[i].getExponent();
       }
 
       // Im not sure how correct this is, but this is what the example does
@@ -230,11 +252,16 @@ function vtkWebGPURenderer(publicAPI, model) {
       model.SSBO.addEntry('LightDir', 'vec4<f32>'); // Direction
       model.SSBO.addEntry('LightColor', 'vec4<f32>'); // Color (r, g, b, intensity)
       model.SSBO.addEntry('LightData', 'vec4<f32>'); // Other data (type, etc, etc, etc)
+      model.SSBO.addEntry('LightAttenuation', 'vec4<f32>');
 
       model.SSBO.setAllInstancesFromArray('LightPos', lightPosArray);
       model.SSBO.setAllInstancesFromArray('LightDir', lightDirArray);
       model.SSBO.setAllInstancesFromArray('LightColor', lightColorArray);
       model.SSBO.setAllInstancesFromArray('LightData', lightTypeArray);
+      model.SSBO.setAllInstancesFromArray(
+        'LightAttenuation',
+        lightAttenuationArray
+      );
 
       const device = model._parent.getDevice();
       model.SSBO.send(device);
@@ -316,7 +343,14 @@ function vtkWebGPURenderer(publicAPI, model) {
     if (prepass) {
       model.renderEncoder.begin(model._parent.getCommandEncoder());
     } else {
-      publicAPI.scissorAndViewport(model.renderEncoder);
+      // The ray cast uses a normalized full canvas target before compositing into
+      // the renderer viewport, so its depth bounds must use the same coordinates.
+      // The bounds shader maps opaque depth reads back into the renderer viewport.
+      const size = model._parent.getSizeByReference();
+      model.renderEncoder
+        .getHandle()
+        .setViewport(0, 0, size[0], size[1], 0.0, 1.0);
+      model.renderEncoder.getHandle().setScissorRect(0, 0, size[0], size[1]);
       model.renderEncoder.end();
     }
   };
@@ -413,6 +447,17 @@ const DEFAULT_VALUES = {
   bindGroup: null,
   selector: null,
   renderEncoder: null,
+  // The view on the color texture that the opaque pass writes.
+  // The translucent pass sets this view before it processes this renderer.
+  // The view then stays available for the remainder of the frame.
+  // Transmissive actors read this view to get the color behind them.
+  // Refraction needs the color that is already on the screen.
+  // A fragment cannot read the attachment that it writes to.
+  // The value is null while the opaque pass runs.
+  // Thus a value that is not null also tells a mapper two things.
+  // The background is available, and the mapper can build the transmission
+  // code path.
+  opaqueColorTextureView: null,
   recenterThreshold: 20.0,
   suppressClear: false,
   stabilizedCenter: [0.0, 0.0, 0.0],
@@ -435,6 +480,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('VCPCMatrix', 'mat4x4<f32>');
   model.UBO.addEntry('WCVCNormals', 'mat4x4<f32>');
   model.UBO.addEntry('viewportSize', 'vec2<f32>');
+  model.UBO.addEntry('viewportOrigin', 'vec2<f32>');
   model.UBO.addEntry('LightCount', 'i32');
   model.UBO.addEntry('MaxEnvironmentMipLevel', 'f32');
   model.UBO.addEntry('BackgroundDiffuseStrength', 'f32');
@@ -461,6 +507,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   macro.getArray(publicAPI, model, ['stabilizedCenter']);
   macro.setGet(publicAPI, model, [
     'renderEncoder',
+    'opaqueColorTextureView',
     'selector',
     'suppressClear',
     'UBO',

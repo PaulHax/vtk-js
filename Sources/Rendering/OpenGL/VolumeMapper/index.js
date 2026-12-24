@@ -1,12 +1,14 @@
 import * as macro from 'vtk.js/Sources/macros';
 import DeepEqual from 'fast-deep-equal';
 import { vec3, mat3, mat4 } from 'gl-matrix';
+import vtkCellArray from 'vtk.js/Sources/Common/Core/CellArray';
 import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import { VtkDataTypes } from 'vtk.js/Sources/Common/Core/DataArray/Constants';
 import vtkHelper from 'vtk.js/Sources/Rendering/OpenGL/Helper';
 import vtkOpenGLFramebuffer from 'vtk.js/Sources/Rendering/OpenGL/Framebuffer';
 import vtkOpenGLTexture from 'vtk.js/Sources/Rendering/OpenGL/Texture';
+import supportsNorm16Linear from 'vtk.js/Sources/Rendering/OpenGL/Texture/supportsNorm16Linear';
 import vtkReplacementShaderMapper from 'vtk.js/Sources/Rendering/OpenGL/ReplacementShaderMapper';
 import vtkShaderProgram from 'vtk.js/Sources/Rendering/OpenGL/ShaderProgram';
 import vtkVertexArrayObject from 'vtk.js/Sources/Rendering/OpenGL/VertexArrayObject';
@@ -43,6 +45,8 @@ const { vtkWarningMacro, vtkErrorMacro } = macro;
 const preAllocatedMatrices = {
   idxToView: mat4.identity(new Float64Array(16)),
   vecISToVCMatrix: mat3.identity(new Float64Array(9)),
+  normalISToVCMatrix: mat3.identity(new Float64Array(9)),
+  linearModelToViewMatrix: mat3.identity(new Float64Array(9)),
   modelToView: mat4.identity(new Float64Array(16)),
   projectionToView: mat4.identity(new Float64Array(16)),
   projectionToWorld: mat4.identity(new Float64Array(16)),
@@ -55,12 +59,6 @@ const preAllocatedMatrices = {
 function vtkOpenGLVolumeMapper(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLVolumeMapper');
-
-  function getUseIndependentComponents(actorProperty, numComp) {
-    const iComps = actorProperty.getIndependentComponents();
-    const colorMixPreset = actorProperty.getColorMixPreset();
-    return (iComps && numComp >= 2) || !!colorMixPreset;
-  }
 
   function isLabelmapOutlineRequired(actorProperty) {
     return (
@@ -354,8 +352,11 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     const multiTexturePerVolumeEnabled = numberOfValidInputs > 1;
 
     // Get maximum number of samples
-    const boundsMC = firstValidInput.imageData.getBounds();
-    const maximumRayLength = vtkBoundingBox.getDiagonalLength(boundsMC);
+    // The actor bounds include the actor matrix, so a scaled volume gets the
+    // number of samples that its rendered size needs
+    const maximumRayLength = vtkBoundingBox.getDiagonalLength(
+      actor.getBounds()
+    );
     const maximumNumberOfSamples = Math.ceil(
       maximumRayLength / publicAPI.getCurrentSampleDistance(ren)
     );
@@ -667,6 +668,8 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     const {
       idxToView,
       vecISToVCMatrix,
+      normalISToVCMatrix,
+      linearModelToViewMatrix,
       modelToView,
       projectionToView,
       projectionToWorld,
@@ -835,10 +838,13 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     vecISToVCMatrix[8] = sizeVC[2];
     // Then apply the image direction matrix
     mat3.multiply(vecISToVCMatrix, imageDirection, vecISToVCMatrix);
-    // Then apply the actor matrix
-    mat3.multiply(vecISToVCMatrix, actMats.normalMatrix, vecISToVCMatrix);
-    // Then apply the camera matrix
-    mat3.multiply(vecISToVCMatrix, keyMats.normalMatrix, vecISToVCMatrix);
+    // Then apply the actor and the camera matrices
+    // Position vectors use the linear part of the model to view transform. A
+    // normal matrix is an inverse transpose, so it gives the same result only
+    // for rigid transforms, and it inversely scales or shears the texture
+    // coordinates of non rigid actors.
+    mat3.fromMat4(linearModelToViewMatrix, modelToView);
+    mat3.multiply(vecISToVCMatrix, linearModelToViewMatrix, vecISToVCMatrix);
     program.setUniformMatrix3x3(
       `${uniformPrefix}.vecISToVCMatrix`,
       vecISToVCMatrix
@@ -846,6 +852,21 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     program.setUniformMatrix3x3(
       `${uniformPrefix}.vecVCToISMatrix`,
       mat3.invert(new Float32Array(9), vecISToVCMatrix)
+    );
+
+    // Create the normalISToVCMatrix, that transforms a normal from texture
+    // coordinates (IS in the shader) to VC coordinates. Normals need the
+    // inverse transpose transform, so they cannot use vecISToVCMatrix.
+    normalISToVCMatrix.fill(0);
+    normalISToVCMatrix[0] = sizeVC[0];
+    normalISToVCMatrix[4] = sizeVC[1];
+    normalISToVCMatrix[8] = sizeVC[2];
+    mat3.multiply(normalISToVCMatrix, imageDirection, normalISToVCMatrix);
+    mat3.multiply(normalISToVCMatrix, actMats.normalMatrix, normalISToVCMatrix);
+    mat3.multiply(normalISToVCMatrix, keyMats.normalMatrix, normalISToVCMatrix);
+    program.setUniformMatrix3x3(
+      `${uniformPrefix}.normalISToVCMatrix`,
+      normalISToVCMatrix
     );
 
     // Set originVC uniform that will be used to convert points from IS to VC
@@ -863,7 +884,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     );
     program.setUniform3fv(`${uniformPrefix}.originVC`, originVC);
 
-    const diagonalLength = vec3.length(sizeVC);
+    const diagonalLength = vtkBoundingBox.getDiagonalLength(actor.getBounds());
     program.setUniformf(`${uniformPrefix}.diagonalLength`, diagonalLength);
 
     if (isLabelmapOutlineRequired(firstVolumeProperty)) {
@@ -938,6 +959,10 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
       `labelOutlineThicknessTexture`,
       model.labelOutlineThicknessTexture.getTextureUnit()
     );
+    program.setUniformf(
+      'labelOutlineTextureWidth',
+      model.labelOutlineThicknessTexture.getWidth()
+    );
     program.setUniformi(
       'opacityTexture',
       model.opacityTexture.getTextureUnit()
@@ -991,6 +1016,8 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     const colorTextureShift = new Float32Array(4);
     const opacityTextureScale = new Float32Array(4);
     const opacityTextureShift = new Float32Array(4);
+    const textureScale = new Float32Array(4);
+    const textureOffset = new Float32Array(4);
     for (let component = 0; component < numberOfComponents; component++) {
       const useMultiTexture = model.previousState.multiTexturePerVolumeEnabled;
       const textureIndex = useMultiTexture ? component : 0;
@@ -999,6 +1026,8 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
       const volInfo = scalarTexture.getVolumeInfo();
       const target = useIndependentComponents ? component : 0;
       const sscale = volInfo.scale[volInfoIndex];
+      textureScale[component] = sscale;
+      textureOffset[component] = volInfo.offset[volInfoIndex];
 
       // Color
       const colorFunction = firstVolumeProperty.getRGBTransferFunction(target);
@@ -1033,6 +1062,8 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
       `${uniformPrefix}.opacityTextureShift`,
       opacityTextureShift
     );
+    program.setUniform4fv(`${uniformPrefix}.textureScale`, textureScale);
+    program.setUniform4fv(`${uniformPrefix}.textureOffset`, textureOffset);
 
     if (model.previousState.gradientOpacityEnabled) {
       const gradientOpacityScale = new Array(4);
@@ -1183,8 +1214,23 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     }
   };
 
-  // unsubscribe from our listeners
+  publicAPI.releaseGraphicsResources = (renderWindow) => {
+    const openGLRenderWindow = renderWindow ?? model._openGLRenderWindow;
+    model.framebuffer.releaseGraphicsResources();
+    model.jitterTexture.releaseGraphicsResources(openGLRenderWindow);
+    model.tris.releaseGraphicsResources(openGLRenderWindow);
+    if (model.copyVAO) {
+      model.copyVAO.releaseGraphicsResources();
+      model.copyVAO = null;
+    }
+    // The shader cache owns the programs it hands out, so only drop the
+    // reference. A null shader is also what makes the next render rebuild the
+    // vertex array that reads from it.
+    model.copyShader = null;
+  };
+
   publicAPI.delete = macro.chain(
+    () => publicAPI.releaseGraphicsResources(),
     () => {
       if (model._animationRateSubscription) {
         model._animationRateSubscription.unsubscribe();
@@ -1414,7 +1460,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
       model.context.viewport(0, 0, size[0], size[1]);
 
       // activate texture
-      const tex = model.framebuffer.getColorTexture();
+      const tex = model.framebuffer.getColorBuffersByReference()[0];
       tex.activate();
       model.copyShader.setUniformi('texture', tex.getTextureUnit());
       model.copyShader.setUniform2f('tfactor', model.fvp[0], model.fvp[1]);
@@ -1483,10 +1529,10 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
       model.numberOfComponents = multiTexturePerVolumeEnabled
         ? numberOfValidInputs
         : firstScalars.getNumberOfComponents();
-      model.useIndependentComponents = getUseIndependentComponents(
-        firstVolumeProperty,
-        model.numberOfComponents
-      );
+      model.useIndependentComponents =
+        firstVolumeProperty.getUseIndependentComponents(
+          model.numberOfComponents
+        );
     }
     if (newNumberOfLights !== model.numberOfLights) {
       model.numberOfLights = newNumberOfLights;
@@ -1602,11 +1648,9 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
       // for this table. Errors in low values of opacity accumulate to
       // visible artifacts. High values of opacity quickly terminate without
       // artifacts.
-      if (
-        model._openGLRenderWindow.getWebgl2() ||
-        (model.context.getExtension('OES_texture_float') &&
-          model.context.getExtension('OES_texture_float_linear'))
-      ) {
+      // Float textures are core in WebGL2; only linear filtering of 32F
+      // formats still requires an extension.
+      if (model.context.getExtension('OES_texture_float_linear')) {
         newOpacityTexture.create2DFromRaw({
           width: oWidth,
           height: 2 * numIComps,
@@ -1731,8 +1775,11 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
         // Build the textures
         const dims = imageData.getDimensions();
         // Use norm16 for scalar texture if the extension is available
+        // and linear filtering works (filter is set at render time)
         newScalarTexture.setOglNorm16Ext(
-          model.context.getExtension('EXT_texture_norm16')
+          supportsNorm16Linear()
+            ? model.context.getExtension('EXT_texture_norm16')
+            : null
         );
         newScalarTexture.resetFormatAndType();
         newScalarTexture.create3DFilterableFromDataArray({
@@ -1763,6 +1810,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
           height: dims[1],
           depth: dims[2],
           dataArray: scalars,
+          preferSizeOverAccuracy: volumeProperty.getPreferSizeOverAccuracy(),
           updatedExtents,
         });
       }
@@ -1777,11 +1825,12 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
 
     // rebuild label outline thickness texture?
     const labelOutlineThicknessArray =
-      firstVolumeProperty.getLabelOutlineThickness();
+      firstVolumeProperty.getLabelOutlineThicknessByReference();
     const lTex = model._openGLRenderWindow.getGraphicsResourceForObject(
       labelOutlineThicknessArray
     );
-    const labelOutlineThicknessHash = labelOutlineThicknessArray.join('-');
+    // the width too, so that a new width rebuilds the texture
+    const labelOutlineThicknessHash = `${labelOutlineThicknessArray.join('-')}:${model.renderable.getLabelOutlineTextureWidth()}`;
     const reBuildL =
       !lTex?.oglObject?.getHandle() || lTex?.hash !== labelOutlineThicknessHash;
     if (reBuildL) {
@@ -1864,13 +1913,15 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
         values: ptsArray,
       });
       points.setName('points');
-      const cells = vtkDataArray.newInstance({
-        numberOfComponents: 1,
+      const cells = vtkCellArray.newInstance({
         values: cellArray,
       });
       model.tris.getCABO().createVBO(cells, 'polys', Representation.SURFACE, {
         points,
         cellOffset: 0,
+        // This mapper draws with gl.drawArrays, so it needs the flattened
+        // (non indexed) vertex layout where elementCount matches the vertices.
+        forceFlatten: true,
       });
     }
 

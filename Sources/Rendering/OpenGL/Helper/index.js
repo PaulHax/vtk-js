@@ -26,6 +26,12 @@ function vtkOpenGLHelper(publicAPI, model) {
 
   publicAPI.setOpenGLRenderWindow = (win) => {
     model.context = win.getContext();
+    if (!model.program) {
+      // A mapper clears the program on shader compile/bind failure; restore an
+      // empty one (handle 0) so getNeedToRebuildShaders re-arms instead of
+      // dereferencing null on the next pass.
+      model.program = vtkShaderProgram.newInstance();
+    }
     model.program.setContext(model.context);
     model.VAO.setOpenGLRenderWindow(win);
     model.CABO.setOpenGLRenderWindow(win);
@@ -44,28 +50,57 @@ function vtkOpenGLHelper(publicAPI, model) {
       const mode = publicAPI.getOpenGLMode(rep);
       const wideLines = publicAPI.haveWideLines(ren, actor);
       const gl = model.context;
-      const depthMask = gl.getParameter(gl.DEPTH_WRITEMASK);
+      // Point picking temporarily disables depth writes. Save and restore the
+      // depth mask only for that case because gl.getParameter synchronizes the
+      // CPU and GPU, and that synchronization is slow.
+      let depthMask;
       if (model.pointPicking) {
+        depthMask = gl.getParameter(gl.DEPTH_WRITEMASK);
         gl.depthMask(false);
       }
       const drawingLines = mode === gl.LINES;
       if (drawingLines && wideLines) {
         publicAPI.updateShaders(ren, actor, oglMapper);
-        gl.drawArraysInstanced(
-          mode,
-          0,
-          model.CABO.getElementCount(),
-          2 * Math.ceil(actor.getProperty().getLineWidth())
-        );
+        if (model.CABO.getIndexed()) {
+          model.CABO.getIndexBO().bind();
+          gl.drawElementsInstanced(
+            mode,
+            model.CABO.getElementCount(),
+            model.CABO.getIndexElementType(),
+            0,
+            2 * Math.ceil(actor.getProperty().getLineWidth())
+          );
+        } else {
+          gl.drawArraysInstanced(
+            mode,
+            0,
+            model.CABO.getElementCount(),
+            2 * Math.ceil(actor.getProperty().getLineWidth())
+          );
+        }
       } else {
         gl.lineWidth(actor.getProperty().getLineWidth());
         publicAPI.updateShaders(ren, actor, oglMapper);
-        gl.drawArrays(mode, 0, model.CABO.getElementCount());
+        if (model.CABO.getIndexed()) {
+          model.CABO.getIndexBO().bind();
+          gl.drawElements(
+            mode,
+            model.CABO.getElementCount(),
+            model.CABO.getIndexElementType(),
+            0
+          );
+        } else {
+          gl.drawArrays(mode, 0, model.CABO.getElementCount());
+        }
         // reset the line width
         gl.lineWidth(1);
       }
-      const stride =
-        (mode === gl.POINTS ? 1 : 0) || (mode === gl.LINES ? 2 : 3);
+      let stride = 3;
+      if (mode === gl.POINTS) {
+        stride = 1;
+      } else if (mode === gl.LINES) {
+        stride = 2;
+      }
       if (model.pointPicking) {
         gl.depthMask(depthMask);
       }
@@ -308,6 +343,19 @@ export function extend(publicAPI, model, initialValues = {}) {
 // ----------------------------------------------------------------------------
 
 export const newInstance = macro.newInstance(extend);
+
+// ----------------------------------------------------------------------------
+
+// Shared by the poly data mappers, whose primitives are vtkHelper instances.
+export function releasePolyDataMapperResources(publicAPI, model, renderWindow) {
+  model.primitives.forEach((prim) => prim.releaseGraphicsResources());
+  model.internalColorTexture?.releaseGraphicsResources(
+    renderWindow ?? model._openGLRenderWindow
+  );
+  // Force the buffers to be rebuilt on the next render
+  model.VBOBuildString = null;
+  publicAPI.modified();
+}
 
 // ----------------------------------------------------------------------------
 

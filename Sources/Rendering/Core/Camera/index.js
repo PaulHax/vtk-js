@@ -3,9 +3,13 @@ import { quat, vec3, vec4, mat4 } from 'gl-matrix';
 import macro from 'vtk.js/Sources/macros';
 import * as vtkMath from 'vtk.js/Sources/Common/Core/Math';
 
-const { vtkDebugMacro } = macro;
+const { vtkDebugMacro, vtkWarningMacro } = macro;
 
 /* eslint-disable new-cap */
+
+// vtkWarningMacro doesn't dedupe; without this, callers such as the WebXR
+// frame loop would spam the console.
+let warned = false;
 
 /*
  * Convenience function to access elements of a gl-matrix.  If it turns
@@ -31,6 +35,7 @@ function vtkCamera(publicAPI, model) {
   const upbasis = new Float64Array([0.0, 1.0, 0.0]);
   const tmpMatrix = mat4.identity(new Float64Array(16));
   const tmpMatrix2 = mat4.identity(new Float64Array(16));
+  const tmpModelTransform = mat4.identity(new Float64Array(16));
   const tmpvec1 = new Float64Array(3);
   const tmpvec2 = new Float64Array(3);
   const tmpvec3 = new Float64Array(3);
@@ -57,40 +62,65 @@ function vtkCamera(publicAPI, model) {
     publicAPI.modified();
   };
 
-  publicAPI.setPosition = (x, y, z) => {
+  const setPosition = (x, y, z) => {
     if (
       x === model.position[0] &&
       y === model.position[1] &&
       z === model.position[2]
     ) {
-      return;
+      return false;
     }
 
     model.position[0] = x;
     model.position[1] = y;
     model.position[2] = z;
-
-    // recompute the focal distance
-    publicAPI.computeDistance();
-    publicAPI.modified();
+    return true;
   };
 
-  publicAPI.setFocalPoint = (x, y, z) => {
+  publicAPI.setPosition = (x, y, z) => {
+    if (setPosition(x, y, z)) {
+      // recompute the focal distance
+      publicAPI.computeDistance();
+      publicAPI.modified();
+      return true;
+    }
+    return false;
+  };
+
+  const setFocalPoint = (x, y, z) => {
     if (
       x === model.focalPoint[0] &&
       y === model.focalPoint[1] &&
       z === model.focalPoint[2]
     ) {
-      return;
+      return false;
     }
 
     model.focalPoint[0] = x;
     model.focalPoint[1] = y;
     model.focalPoint[2] = z;
+    return true;
+  };
 
-    // recompute the focal distance
-    publicAPI.computeDistance();
-    publicAPI.modified();
+  publicAPI.setFocalPoint = (x, y, z) => {
+    if (setFocalPoint(x, y, z)) {
+      // recompute the focal distance
+      publicAPI.computeDistance();
+      publicAPI.modified();
+      return true;
+    }
+    return false;
+  };
+
+  publicAPI.setPositionAndFocalPoint = (position, focalPoint) => {
+    const modifiedPosition = setPosition(...position);
+    const modifiedFocalPoint = setFocalPoint(...focalPoint);
+    if (modifiedPosition || modifiedFocalPoint) {
+      publicAPI.computeDistance();
+      publicAPI.modified();
+      return true;
+    }
+    return false;
   };
 
   publicAPI.setDistance = (d) => {
@@ -506,14 +536,24 @@ function vtkCamera(publicAPI, model) {
     }
   };
 
+  // Compose the model transform into a row-major view matrix so that the
+  // resulting transform is view * modelTransform, i.e. the model transform is
+  // applied to world coordinates before the camera transform.
+  // modelTransformMatrix is supplied by the caller in gl-matrix column-major
+  // order (like userMatrix on vtkProp3D), while `out` is in vtk's row-major
+  // order, so the model transform has to be transposed before multiplying.
+  const applyModelTransform = (out) => {
+    if (model.modelTransformMatrix) {
+      mat4.transpose(tmpModelTransform, model.modelTransformMatrix);
+      mat4.multiply(out, tmpModelTransform, out);
+    }
+    return out;
+  };
+
   publicAPI.getViewMatrix = (out = new Float64Array(16)) => {
     if (model.viewMatrix) {
-      if (model.modelTransformMatrix) {
-        mat4.multiply(out, model.modelTransformMatrix, model.viewMatrix);
-      } else {
-        mat4.copy(out, model.viewMatrix);
-      }
-      return out;
+      mat4.copy(out, model.viewMatrix);
+      return applyModelTransform(out);
     }
 
     mat4.lookAt(
@@ -525,30 +565,38 @@ function vtkCamera(publicAPI, model) {
 
     mat4.transpose(out, out);
 
-    if (model.modelTransformMatrix) {
-      mat4.multiply(out, model.modelTransformMatrix, out);
-    }
-    return out;
+    return applyModelTransform(out);
   };
 
   publicAPI.setProjectionMatrix = (mat) => {
-    model.projectionMatrix = mat;
+    if (!warned) {
+      warned = true;
+      vtkWarningMacro(
+        'setProjectionMatrix() is deprecated. Use setExplicitProjectionMatrix() instead.'
+      );
+    }
+    return publicAPI.setExplicitProjectionMatrix(mat);
   };
 
-  publicAPI.getProjectionMatrix = (aspect, nearz, farz) => {
-    const result = new Float64Array(16);
-    mat4.identity(result);
+  publicAPI.getProjectionMatrix = (
+    aspect,
+    nearz,
+    farz,
+    out = new Float64Array(16)
+  ) => {
+    const result = out;
 
-    if (model.projectionMatrix) {
+    if (model.explicitProjectionMatrix) {
       const scale = 1 / model.physicalScale;
       vec3.set(tmpvec1, scale, scale, scale);
 
-      mat4.copy(result, model.projectionMatrix);
+      mat4.copy(result, model.explicitProjectionMatrix);
       mat4.scale(result, result, tmpvec1);
       mat4.transpose(result, result);
       return result;
     }
 
+    mat4.identity(result);
     mat4.identity(tmpMatrix);
 
     // FIXME: Not sure what to do about adjust z buffer here
@@ -623,7 +671,7 @@ function vtkCamera(publicAPI, model) {
       model.directionOfProjection[1] === y &&
       model.directionOfProjection[2] === z
     ) {
-      return;
+      return false;
     }
 
     model.directionOfProjection[0] = x;
@@ -637,6 +685,8 @@ function vtkCamera(publicAPI, model) {
     model.focalPoint[1] = model.position[1] + vec[1] * model.distance;
     model.focalPoint[2] = model.position[2] + vec[2] * model.distance;
     computeViewPlaneNormal();
+    publicAPI.modified();
+    return true;
   };
 
   // used to handle convert js device orientation angles
@@ -747,6 +797,15 @@ function vtkCamera(publicAPI, model) {
 
     return range;
   };
+
+  if (
+    model.distance === undefined &&
+    [model.position, model.focalPoint].every((p) => p && !p.some(vtkMath.isInf))
+  ) {
+    model.distance = Math.sqrt(
+      vtkMath.distance2BetweenPoints(model.position, model.focalPoint)
+    );
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -770,7 +829,7 @@ export const DEFAULT_VALUES = {
   screenBottomRight: [0.5, -0.5, -0.5],
   screenTopRight: [0.5, 0.5, -0.5],
   freezeFocalPoint: false,
-  projectionMatrix: null,
+  explicitProjectionMatrix: null,
   viewMatrix: null,
   modelTransformMatrix: null,
   cameraLightTransform: mat4.create(),
@@ -801,6 +860,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     'freezeFocalPoint',
     'physicalScale',
     'modelTransformMatrix',
+    'explicitProjectionMatrix',
   ]);
 
   macro.getArray(publicAPI, model, [

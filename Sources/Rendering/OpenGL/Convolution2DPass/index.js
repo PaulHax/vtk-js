@@ -1,4 +1,5 @@
 import macro from 'vtk.js/Sources/macros';
+import vtkCellArray from 'vtk.js/Sources/Common/Core/CellArray';
 import vtkOpenGLFramebuffer from 'vtk.js/Sources/Rendering/OpenGL/Framebuffer';
 import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
@@ -119,8 +120,13 @@ function vtkConvolution2DPass(publicAPI, model) {
       const program = model.convolutionShader;
 
       // prepare the vertex and triangle data for the image plane to render to
-      model.copyVAO = vtkVertexArrayObject.newInstance();
+      if (!model.copyVAO) {
+        model.copyVAO = vtkVertexArrayObject.newInstance();
+      }
       model.copyVAO.setOpenGLRenderWindow(viewNode);
+      // The vertex array refuses attributes from a program other than the one
+      // it was built against, so it is reset rather than replaced.
+      model.copyVAO.shaderProgramChanged();
 
       model.tris.getCABO().bind();
       if (
@@ -159,7 +165,7 @@ function vtkConvolution2DPass(publicAPI, model) {
     gl.scissor(0, 0, size[0], size[1]);
 
     // activate texture
-    const tex = model.framebuffer.getColorTexture();
+    const tex = model.framebuffer.getColorBuffersByReference()[0];
     tex.activate();
     model.convolutionShader.setUniformi('u_image', tex.getTextureUnit());
     model.convolutionShader.setUniform2f(
@@ -177,6 +183,23 @@ function vtkConvolution2DPass(publicAPI, model) {
     gl.drawArrays(gl.TRIANGLES, 0, model.tris.getCABO().getElementCount());
     tex.deactivate();
   };
+
+  publicAPI.releaseGraphicsResources = macro.chain((viewNode) => {
+    if (model.framebuffer) {
+      model.framebuffer.releaseGraphicsResources();
+      model.framebuffer = null;
+    }
+    if (model.copyVAO) {
+      model.copyVAO.releaseGraphicsResources();
+      model.copyVAO = null;
+    }
+    // The shader cache owns the programs it hands out, so only drop the
+    // reference. A null shader is also what makes the next traverse rebuild
+    // the vertex array that reads from it.
+    model.convolutionShader = null;
+    model.tris.releaseGraphicsResources(viewNode);
+    publicAPI.modified();
+  }, publicAPI.releaseGraphicsResources);
 
   publicAPI.getFragmentShaderCode = (kernelDimension) => {
     // generate new shader code
@@ -245,14 +268,16 @@ function vtkConvolution2DPass(publicAPI, model) {
       values: tcoordArray,
     });
     tcoords.setName('tcoords');
-    const cells = vtkDataArray.newInstance({
-      numberOfComponents: 1,
+    const cells = vtkCellArray.newInstance({
       values: cellArray,
     });
     model.tris.getCABO().createVBO(cells, 'polys', Representation.SURFACE, {
       points,
       tcoords,
       cellOffset: 0,
+      // This pass draws with gl.drawArrays, so it needs the flattened
+      // (non indexed) vertex layout where elementCount matches the vertices.
+      forceFlatten: true,
     });
 
     model.VBOBuildTime.modified();

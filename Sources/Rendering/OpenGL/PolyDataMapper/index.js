@@ -1,7 +1,9 @@
 import { mat3, mat4, vec3 } from 'gl-matrix';
 
 import * as macro from 'vtk.js/Sources/macros';
-import vtkHelper from 'vtk.js/Sources/Rendering/OpenGL/Helper';
+import vtkHelper, {
+  releasePolyDataMapperResources,
+} from 'vtk.js/Sources/Rendering/OpenGL/Helper';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import * as vtkMath from 'vtk.js/Sources/Common/Core/Math';
 import vtkOpenGLTexture from 'vtk.js/Sources/Rendering/OpenGL/Texture';
@@ -1612,6 +1614,12 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     if (model.selectionWebGLIdsToVTKIds?.points?.length) {
       const length = model.selectionWebGLIdsToVTKIds.points.length;
       selector.setMaximumPointId(length - 1);
+    } else if (model.currentInput && model.currentInput.getPoints()) {
+      // Indexed layout: gl_VertexID is the vtk point id directly, so the max
+      // id is simply the number of points.
+      selector.setMaximumPointId(
+        model.currentInput.getPoints().getNumberOfPoints() - 1
+      );
     }
 
     if (model.selectionWebGLIdsToVTKIds?.cells?.length) {
@@ -1671,8 +1679,9 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
       (model.lastSelectionState === PassTypes.ID_LOW24 ||
         model.lastSelectionState === PassTypes.ID_HIGH24);
 
-    // for every primitive type
-    for (let i = primTypes.Start; i < primTypes.End; i++) {
+    const active = model.activePrimitiveIndices;
+    for (let a = 0; a < active.length; a++) {
+      const i = active[a];
       model.primitives[i].setPointPicking(pointPicking);
       const cabo = model.primitives[i].getCABO();
       if (cabo.getElementCount()) {
@@ -1692,9 +1701,12 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
             representation,
             publicAPI
           );
-          model.vertexIDOffset += model.primitives[i]
-            .getCABO()
-            .getElementCount();
+          // For indexed VBOs gl_VertexID is already the point id (shared across
+          // primitives), so the offset stays 0. The flattened layout assigns
+          // each primitive a contiguous range of expanded vertex ids.
+          if (!cabo.getIndexed()) {
+            model.vertexIDOffset += cabo.getElementCount();
+          }
         }
       }
     }
@@ -1758,10 +1770,35 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     // Rebuild buffers if needed
     if (publicAPI.getNeedToRebuildBufferObjects(ren, actor)) {
       publicAPI.buildBufferObjects(ren, actor);
+      model.activePrimitiveIndices.length = 0;
+      for (let i = primTypes.Start; i < primTypes.End; i++) {
+        if (model.primitives[i].getCABO().getElementCount()) {
+          model.activePrimitiveIndices.push(i);
+        }
+      }
     }
     // Always call this function as the selector can change
     publicAPI.updateMaximumPointCellIds();
   };
+
+  // The VBO layout depends on whether a cell id selection pass is active: cell
+  // accurate hardware selection needs the flattened per vertex layout (see
+  // buildBufferObjects), while everything else renders with the indexed layout.
+  // The selector's field association can change between renders without bumping
+  // any mtime, so the coarse mtime check in getNeedToRebuildBufferObjects would
+  // miss the transition and leave a stale (indexed) VBO in place, making cell
+  // picking return point ids. Detect that transition explicitly.
+  function computeForceFlatten() {
+    const selector = model._openGLRenderer
+      ? model._openGLRenderer.getSelector()
+      : null;
+    return (
+      !!selector &&
+      model.renderable.getPopulateSelectionSettings() &&
+      selector.getFieldAssociation() ===
+        FieldAssociations.FIELD_ASSOCIATION_CELLS
+    );
+  }
 
   publicAPI.getNeedToRebuildBufferObjects = (ren, actor) => {
     // first do a coarse check
@@ -1771,7 +1808,8 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
       vmtime < publicAPI.getMTime() ||
       vmtime < model.renderable.getMTime() ||
       vmtime < actor.getMTime() ||
-      vmtime < model.currentInput.getMTime()
+      vmtime < model.currentInput.getMTime() ||
+      computeForceFlatten() !== model.lastForceFlatten
     ) {
       return true;
     }
@@ -1865,6 +1903,17 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     const customAttributesArrays = customAttributes.map((arrayName) =>
       poly.getPointData().getArrayByName(arrayName)
     );
+
+    // Rendering uses indexed (shared point) VBOs by default. Cell accurate
+    // hardware selection still needs the flattened per vertex layout because
+    // WebGL2 has no gl_PrimitiveID to recover the cell from a shared vertex.
+    // Point selection works with the indexed layout (gl_VertexID is the point
+    // id), so we only flatten while a cell id selection pass is active.
+    const forceFlatten = computeForceFlatten();
+    // Remember the layout we built so getNeedToRebuildBufferObjects can detect
+    // a field association change (which carries no mtime) and rebuild.
+    model.lastForceFlatten = forceFlatten;
+
     const toString =
       `${poly.getMTime()}` +
       `A${representation}` +
@@ -1875,7 +1924,8 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
       `F${tcoords ? tcoords.getMTime() : 1}` +
       `G${customAttributesArrays
         .map((attributeArray) => attributeArray.getMTime())
-        .join(',')}`;
+        .join(',')}` +
+      `H${forceFlatten}`;
     if (model.VBOBuildString !== toString) {
       // Build the VBOs
       const points = poly.getPoints();
@@ -1890,13 +1940,19 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
         haveCellScalars: model.haveCellScalars,
         haveCellNormals: model.haveCellNormals,
         customAttributes: customAttributesArrays,
+        forceFlatten,
       };
 
-      if (model.renderable.getPopulateSelectionSettings()) {
+      // Per vertex id maps are only meaningful for the flattened layout. When
+      // rendering indexed, point picking reads gl_VertexID directly, so no map
+      // is built and selectionWebGLIdsToVTKIds is left null.
+      if (forceFlatten) {
         model.selectionWebGLIdsToVTKIds = {
           points: null,
           cells: null,
         };
+      } else {
+        model.selectionWebGLIdsToVTKIds = null;
       }
 
       const primitives = [
@@ -1971,6 +2027,14 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     // Return in MB
     return memUsed;
   };
+
+  publicAPI.releaseGraphicsResources = (renderWindow) =>
+    releasePolyDataMapperResources(publicAPI, model, renderWindow);
+
+  publicAPI.delete = macro.chain(
+    () => publicAPI.releaseGraphicsResources(),
+    publicAPI.delete
+  );
 }
 
 // ----------------------------------------------------------------------------
@@ -1996,6 +2060,7 @@ const DEFAULT_VALUES = {
   selectionStateChanged: null,
   selectionWebGLIdsToVTKIds: null,
   pointPicking: false,
+  lastForceFlatten: false,
 };
 
 // ----------------------------------------------------------------------------
@@ -2017,6 +2082,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   );
 
   model.primitives = [];
+  model.activePrimitiveIndices = [];
   model.primTypes = primTypes;
 
   model.tmpMat3 = mat3.identity(new Float64Array(9));

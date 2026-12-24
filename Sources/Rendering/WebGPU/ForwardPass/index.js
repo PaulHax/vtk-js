@@ -56,6 +56,8 @@ function vtkForwardPass(publicAPI, model) {
     // we just render our delegates in order
     model._currentParent = parent;
 
+    const parentCaptures = !!parent?.getCaptureDelegateOutput?.();
+
     // build
     publicAPI.setCurrentOperation('buildPass');
     viewNode.traverse(publicAPI);
@@ -64,16 +66,17 @@ function vtkForwardPass(publicAPI, model) {
       model.opaquePass = vtkWebGPUOpaquePass.newInstance();
     }
 
-    const numlayers = viewNode.getRenderable().getNumberOfLayers();
+    const renderWindow = viewNode.getRenderable();
+    const numlayers = renderWindow.getNumberOfLayers();
+    const renderables = renderWindow.getRenderersByReference();
 
     // iterate over renderers
     const renderers = viewNode.getChildren();
     for (let i = 0; i < numlayers; i++) {
       for (let index = 0; index < renderers.length; index++) {
-        const renNode = renderers[index];
-        const ren = viewNode.getRenderable().getRenderers()[index];
-
+        const ren = renderables[index];
         if (ren.getDraw() && ren.getLayer() === i) {
+          const renNode = renderers[index];
           // check for both opaque and volume actors
           model.opaqueActorCount = 0;
           model.translucentActorCount = 0;
@@ -118,8 +121,11 @@ function vtkForwardPass(publicAPI, model) {
             model.volumePass.traverse(renNode, viewNode);
           }
 
-          // blit the result into the swap chain
-          publicAPI.finalPass(viewNode, renNode);
+          // blit the result into the swap chain, unless a parent pass reads
+          // our color texture and writes the final image itself
+          if (!parentCaptures) {
+            publicAPI.finalPass(viewNode, renNode);
+          }
         }
       }
     }
