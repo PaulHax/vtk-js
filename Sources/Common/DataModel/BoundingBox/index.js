@@ -966,7 +966,7 @@ class BoundingBox {
   }
 
   contains(otherBounds) {
-    return intersects(this.bounds, otherBounds);
+    return contains(this.bounds, otherBounds);
   }
 
   computeDivisions(totalBins, divs, adjustedBounds = []) {
