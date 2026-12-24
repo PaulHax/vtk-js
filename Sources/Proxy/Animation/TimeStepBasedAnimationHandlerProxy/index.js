@@ -10,7 +10,7 @@ function vtkTimeStepBasedAnimationHandlerProxy(publicAPI, model) {
 
   // Initialization ------------------------------------------------------------
   publicAPI.setTime = (time) => {
-    model.handler.setCurrentTimeStep(time);
+    model.handler?.setCurrentTimeStep(time);
   };
 
   publicAPI.getFrames = () => {
