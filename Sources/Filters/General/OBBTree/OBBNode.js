@@ -20,15 +20,15 @@ function vtkOBBNode(publicAPI, model) {
     publicAPI.setCells([...nodeSource.getCells()]);
 
     if (nodeSource.getKids()) {
-      const kids0 = vtkOBBNode.newInstance();
+      const kids0 = newInstance();
       kids0.setParent(publicAPI);
-      const kids1 = vtkOBBNode.newInstance();
+      const kids1 = newInstance();
       kids1.setParent(publicAPI);
 
       kids0.deepCopy(nodeSource.getKids()[0]);
       kids1.deepCopy(nodeSource.getKids()[1], kids1);
 
-      publicAPI.setKids(kids0, kids1);
+      publicAPI.setKids([kids0, kids1]);
     }
   };
 
