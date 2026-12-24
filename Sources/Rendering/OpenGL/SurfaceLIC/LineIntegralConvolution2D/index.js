@@ -203,7 +203,7 @@ function vtkLineIntegralConvolution2D(publicAPI, model) {
 
     let fb = model.framebuffer;
     const fbSize = fb?.getSize();
-    if (!fb || !fbSize || size[0] !== fbSize || size[1] !== fbSize) {
+    if (!fb || !fbSize || size[0] !== fbSize[0] || size[1] !== fbSize[1]) {
       fb = vtkFrameBuffer.newInstance();
       fb.setOpenGLRenderWindow(model._openGLRenderWindow);
       fb.saveCurrentBindingsAndBuffers();
