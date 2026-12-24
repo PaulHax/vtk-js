@@ -7,6 +7,7 @@ import vtkDataArray from '../../../Common/Core/DataArray';
 import vtkOpenGLTexture from '../../OpenGL/Texture';
 import vtkPoints from '../../../Common/Core/Points';
 import vtkRenderer from '../../Core/Renderer';
+import { vtkRenderTimerLog } from '../../Core/RenderTimerLog';
 import vtkRenderPass from '../../SceneGraph/RenderPass';
 import vtkTexture from '../../Core/Texture';
 import vtkViewNode from '../../SceneGraph/ViewNode';
@@ -310,6 +311,12 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
    * If there is no parent vtkOpenGLRenderWindow, returns null or undefined
    */
   getRootOpenGLRenderWindow(): vtkOpenGLRenderWindow | null | undefined;
+
+  /**
+   * Get the render timer log. WebGL rendering is not timed, so its
+   * isSupported() is false.
+   */
+  getRenderTimer(): vtkRenderTimerLog;
 
   /**
    * The context 2D is created during initialization instead of the WebGL context

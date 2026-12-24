@@ -17,7 +17,7 @@ export interface IWebGPUConfigurationInitialValues {
 
   /**
    * Features to request when the adapter supports them.
-   * @defaultValue ['float32-filterable', 'primitive-index', 'texture-formats-tier1']
+   * @defaultValue ['float32-filterable', 'primitive-index', 'texture-component-swizzle', 'texture-formats-tier1', 'timestamp-query']
    */
   optionalFeatures?: GPUFeatureName[];
 }

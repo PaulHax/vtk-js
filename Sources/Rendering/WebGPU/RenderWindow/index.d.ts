@@ -12,6 +12,7 @@ import vtkRenderer from '../../Core/Renderer';
 import vtkViewStream from '../../../IO/Core/ImageStream/ViewStream';
 import vtkWebGPUDevice from '../Device';
 import { vtkWebGPUConfiguration } from '../Configuration';
+import { vtkWebGPURenderTimerLog } from '../RenderTimerLog';
 import vtkWebGPUViewNodeFactory from '../ViewNodeFactory';
 
 export interface IWebGPURenderWindowInitialValues extends IRenderWindowViewNodeInitialValues {
@@ -254,6 +255,12 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * Get the device this render window renders with.
    */
   getDevice(): Nullable<vtkWebGPUDevice>;
+
+  /**
+   * Get the log that measures the GPU time of the render passes of each
+   * frame. Logging is disabled by default.
+   */
+  getRenderTimer(): vtkWebGPURenderTimerLog;
 
   /**
    * Get the configuration that supplies the adapter and device.
