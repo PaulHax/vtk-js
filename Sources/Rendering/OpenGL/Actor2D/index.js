@@ -98,7 +98,7 @@ function vtkOpenGLActor2D(publicAPI, model) {
       !model.renderable ||
       !model.renderable.getNestedVisibility() ||
       (model._openGLRenderer.getSelector() &&
-        !model.renderable.getNestedPickable)
+        !model.renderable.getNestedPickable())
     ) {
       return;
     }
