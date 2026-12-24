@@ -48,6 +48,13 @@ export interface vtkExternalContextRenderWindow extends vtkOpenGLRenderWindow {
    *   Renderer clears narrow the box to the renderer's viewport rect, and a
    *   leaked scissor clips the host rather than the host's tracker (MapLibre
    *   tracks no scissor value, so invalidating cannot restore one).
+   *
+   * A selection (a hardware selector, or a widget manager on a mouse move)
+   * draws at once, also between two host frames. It keeps the framebuffer of
+   * the host and its contents, but for the other GL state the same contract
+   * holds, as it does for releaseGraphicsResources() and delete(). MapLibre and
+   * Mapbox also invalidate their tracker at the start of every frame; a host
+   * that does not must do so after these calls.
    */
   renderExternal(hostState?: IHostGLState): void;
 
@@ -66,7 +73,7 @@ export interface vtkExternalContextRenderWindow extends vtkOpenGLRenderWindow {
    * Redirect vtk-side render requests (interactor renders, widget updates,
    * renderWindow.render()) to the host render loop instead of drawing
    * immediately. The callback should schedule a host repaint that ends up
-   * calling renderExternal().
+   * calling renderExternal(). Selections are not redirected.
    */
   setRenderCallback(callback?: ExternalRenderCallback | null): void;
 

@@ -4,7 +4,14 @@ import { extend as extendOpenGLRenderer } from 'vtk.js/Sources/Rendering/OpenGL/
 function vtkExternalContextRenderer(publicAPI, model) {
   model.classHierarchy.push('vtkExternalContextRenderer');
 
+  const superSetSelector = publicAPI.setSelector;
   const superClear = publicAPI.clear;
+
+  // Called before a selector draws and after it has read the result
+  publicAPI.setSelector = (selector) => {
+    model.selectorChanged?.(selector);
+    return superSetSelector(selector);
+  };
 
   publicAPI.clear = () => {
     if (model._openGLRenderWindow.getAutoClear()) {

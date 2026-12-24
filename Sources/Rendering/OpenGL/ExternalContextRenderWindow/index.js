@@ -74,6 +74,16 @@ function resetScissorToGLDefault(gl) {
   gl.scissor(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
 }
 
+// Empties a framebuffer of vtk.js
+function clearFramebuffer(gl) {
+  gl.disable(gl.SCISSOR_TEST);
+  gl.colorMask(true, true, true, true);
+  gl.depthMask(true);
+  gl.clearColor(0, 0, 0, 0);
+  gl.clearDepth(1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+}
+
 // The blend enable, blend function and depth function vtk.js draws with. They
 // are the only pieces of GL state resetGLState leaves at a non-GL default, so
 // this is where all three are set.
@@ -88,17 +98,31 @@ function applyVTKRenderDefaults(gl) {
   gl.enable(gl.BLEND);
 }
 
-function resetGLState(gl, shaderCache, hostState) {
-  const { pixelStoreState, maxDrawBuffers, textureUnits } =
-    getContextConstants(gl);
-  // The page itself knows the bound framebuffer. Reading most of the other
-  // state back waits for the GPU process, so it is only written.
+// Binds the framebuffer that the host wants the picture in, with draw and read
+// buffers that vtk.js can use.
+function bindHostFramebuffer(gl, hostState) {
   const framebuffer =
     hostState && 'framebuffer' in hostState
       ? hostState.framebuffer
       : gl.getParameter(gl.FRAMEBUFFER_BINDING);
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+  gl.readBuffer(framebuffer ? gl.COLOR_ATTACHMENT0 : gl.BACK);
+  if (gl.drawBuffers) {
+    gl.drawBuffers(
+      hostState?.drawBuffers ??
+        getDefaultDrawBuffers(
+          gl,
+          framebuffer,
+          getContextConstants(gl).maxDrawBuffers
+        )
+    );
+  }
+}
+
+// Only writes: reading most of this state back waits for the GPU process.
+function resetGLState(gl, shaderCache) {
+  const { pixelStoreState, textureUnits } = getContextConstants(gl);
 
   gl.disable(gl.CULL_FACE);
   gl.disable(gl.DEPTH_TEST);
@@ -157,9 +181,6 @@ function resetGLState(gl, shaderCache, hostState) {
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
   gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, null);
 
-  // Reset readBuffer to the default for the bound framebuffer.
-  gl.readBuffer(framebuffer ? gl.COLOR_ATTACHMENT0 : gl.BACK);
-
   gl.useProgram(null);
 
   gl.lineWidth(1);
@@ -169,13 +190,6 @@ function resetGLState(gl, shaderCache, hostState) {
 
   if (gl.bindVertexArray) {
     gl.bindVertexArray(null);
-  }
-
-  if (gl.drawBuffers) {
-    gl.drawBuffers(
-      hostState?.drawBuffers ??
-        getDefaultDrawBuffers(gl, framebuffer, maxDrawBuffers)
-    );
   }
 
   applyVTKRenderDefaults(gl);
@@ -188,22 +202,81 @@ function resetGLState(gl, shaderCache, hostState) {
 function vtkExternalContextRenderWindow(publicAPI, model) {
   model.classHierarchy.push('vtkExternalContextRenderWindow');
 
-  publicAPI
-    .getViewNodeFactory()
-    .registerOverride('vtkRenderer', vtkExternalContextRenderer.newInstance);
-
   let renderCallback = null;
-  let inExternalRender = false;
-  let renderRequestedDuringExternal = false;
+  // Set while a request to render has to wait for the running render
+  let holdsRequests = false;
+  let renderRequested = false;
+  // Set when the next traversal is that of a selector
+  let selecting = false;
+  let drawing = false;
   const superGet3DContext = publicAPI.get3DContext;
   const superTraverseAllPasses = publicAPI.traverseAllPasses;
 
-  function draw() {
-    // A pass can create its framebuffer before a delegate builds the nodes,
-    // which is when a window initializes itself
-    publicAPI.initialize();
-    superTraverseAllPasses();
+  function takeContext() {
+    resetGLState(model.context, publicAPI.getShaderCache());
+    // vtkOpenGLRenderWindow skips calls that would not change this state
+    model.cullFaceEnabled = false;
+    model.cullFaceMode = model.context.BACK;
   }
+
+  function returnContext() {
+    const gl = model.context;
+    if (!gl) return;
+    resetScissorToGLDefault(gl);
+    // A host that binds no vertex array would edit the one of vtk.js
+    gl.bindVertexArray(null);
+    gl.useProgram(null);
+    publicAPI.getShaderCache()?.setLastShaderProgramBound(null);
+  }
+
+  function draw() {
+    const nested = drawing;
+    drawing = true;
+    try {
+      // A pass can create its framebuffer before a delegate builds the nodes,
+      // which is when a window initializes itself
+      publicAPI.initialize();
+      superTraverseAllPasses();
+    } finally {
+      drawing = nested;
+    }
+  }
+
+  // A selector reads what it draws at once, so it cannot wait for the host.
+  // Its framebuffer has to be emptied here, because the renderers may leave it
+  // as it is, like that of the host.
+  function drawSelection() {
+    const held = holdsRequests;
+    selecting = false;
+    holdsRequests = true;
+    try {
+      clearFramebuffer(model.context);
+      draw();
+    } finally {
+      holdsRequests = held;
+    }
+    selecting = true;
+  }
+
+  // Between two frames a selection starts from the state that the host left, on
+  // a canvas that the host may have resized. Inside a frame both are right.
+  function selectorChanged(selector) {
+    if (!drawing) {
+      if (selector) {
+        publicAPI.syncSizeFromCanvas();
+        takeContext();
+      } else {
+        returnContext();
+      }
+    }
+    selecting = !!selector;
+  }
+
+  publicAPI
+    .getViewNodeFactory()
+    .registerOverride('vtkRenderer', () =>
+      vtkExternalContextRenderer.newInstance({ selectorChanged })
+    );
 
   // Every vtk-side render request — interactor forceRender, widget updates,
   // renderWindow.render() — reaches this view as a traverseAllPasses call.
@@ -214,10 +287,15 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   // nested render pass, and bouncing it straight to the host would schedule
   // a redundant repaint of the frame being painted right now. Defer it: at
   // most one deferred request is forwarded to the host after the in-progress
-  // render completes.
+  // render completes. A selection does not end in the picture of the host, so
+  // it is neither redirected nor deferred.
   publicAPI.traverseAllPasses = () => {
-    if (inExternalRender) {
-      renderRequestedDuringExternal = true;
+    if (selecting) {
+      drawSelection();
+      return;
+    }
+    if (holdsRequests) {
+      renderRequested = true;
       return;
     }
     if (renderCallback) {
@@ -232,30 +310,20 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   };
 
   publicAPI.renderExternal = (hostState) => {
-    inExternalRender = true;
+    holdsRequests = true;
     try {
       publicAPI.prepareExternalRender(hostState);
       if (model.renderable) {
         model.renderable.preRender?.();
         // What was requested until now, say by a resize, is in this frame
-        renderRequestedDuringExternal = false;
+        renderRequested = false;
         draw();
       }
     } finally {
-      inExternalRender = false;
-      const gl = model.context;
-      if (gl) {
-        resetScissorToGLDefault(gl);
-        // A host that binds no vertex array would edit the one of vtk.js
-        gl.bindVertexArray(null);
-        gl.useProgram(null);
-      }
-      const shaderCache = publicAPI.getShaderCache();
-      if (shaderCache) {
-        shaderCache.setLastShaderProgramBound(null);
-      }
-      if (renderRequestedDuringExternal) {
-        renderRequestedDuringExternal = false;
+      holdsRequests = false;
+      returnContext();
+      if (renderRequested) {
+        renderRequested = false;
         renderCallback?.();
       }
     }
@@ -282,12 +350,9 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
 
   publicAPI.prepareExternalRender = (hostState) => {
     publicAPI.syncSizeFromCanvas();
-    const gl = model.context;
-    if (!gl) return;
-    resetGLState(gl, publicAPI.getShaderCache(), hostState);
-    // vtkOpenGLRenderWindow skips calls that would not change this state
-    model.cullFaceEnabled = false;
-    model.cullFaceMode = gl.BACK;
+    if (!model.context) return;
+    bindHostFramebuffer(model.context, hostState);
+    takeContext();
   };
 
   publicAPI.delete = macro.chain(() => {
