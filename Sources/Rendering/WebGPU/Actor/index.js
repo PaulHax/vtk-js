@@ -1,6 +1,7 @@
-import { mat4 } from 'gl-matrix';
+import { mat4, vec3 } from 'gl-matrix';
 
 import macro from 'vtk.js/Sources/macros';
+import * as vtkMath from 'vtk.js/Sources/Common/Core/Math';
 import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
 import { getSkinningData } from 'vtk.js/Sources/Common/Core/AnimationMixer';
 import vtkProp from 'vtk.js/Sources/Rendering/Core/Prop';
@@ -11,6 +12,42 @@ import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Contex
 
 const { CoordinateSystem } = vtkProp;
 
+const tmpVec3 = new Float64Array(3);
+
+// How far from the view, in world units, the center of the buffers may be. A
+// center near the view is not better than one within the depth of the clipping
+// range. And within 2048 half heights of the near plane, rounding to float32
+// moves a vertex by at most a tenth of a pixel in a view 1000 pixels high.
+let reach = 0;
+// Modified times are unique, so this one tells which camera the reach is for.
+// The actors of a renderer ask one after the other.
+let reachTime = 0;
+function getReach(camera) {
+  const cameraTime = camera.getMTime();
+  if (reachTime !== cameraTime) {
+    reachTime = cameraTime;
+    const [near, far] = camera.getClippingRangeByReference();
+    const halfHeight = camera.getParallelProjection()
+      ? camera.getParallelScale()
+      : near * Math.tan(vtkMath.radiansFromDegrees(camera.getViewAngle()) / 2);
+    reach = Math.max(far - near, 2048 * halfHeight);
+  }
+  return reach;
+}
+
+// A scale of zero gives an axis without a length, and a matrix without an
+// inverse. No position along that axis matters, so any axis perpendicular to
+// the others can stand in for it.
+function replaceFlatAxis(matrix) {
+  const axes = [0, 4, 8].map((i) => matrix.slice(i, i + 3));
+  const flat = axes.findIndex((axis) => vec3.length(axis) === 0);
+  if (flat >= 0) {
+    const normal = vec3.cross([], axes[(flat + 1) % 3], axes[(flat + 2) % 3]);
+    matrix.splice(4 * flat, 3, ...normal);
+  }
+  return matrix;
+}
+
 // ----------------------------------------------------------------------------
 // vtkWebGPUActor methods
 // ----------------------------------------------------------------------------
@@ -20,6 +57,14 @@ function vtkWebGPUActor(publicAPI, model) {
   model.classHierarchy.push('vtkWebGPUActor');
 
   let shiftChanged = false;
+  // The longest distance between two points of the mesh, in model coordinates.
+  let diagonal = 0;
+  // The point of the bounds that is nearest to the stabilized center, once it
+  // is needed, and how far it is from the center of the buffers in world units.
+  let nearest = null;
+  let distance = 0;
+  // The modified time of the actor and the stabilized center for the distance.
+  let distanceTime = 0;
 
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
@@ -132,24 +177,7 @@ function vtkWebGPUActor(publicAPI, model) {
   // The shift changes only in the build pass, never in getKeyMatrices.
   publicAPI.getBufferShift = () => model.bufferShift;
 
-  // Buffers store model coordinates relative to the center of the points that
-  // the mapper node packs, for glyphs those of the source. The shift depends
-  // only on these points, so moving the camera, the actor or the glyphs never
-  // repacks vertices; the matrices carry those changes.
-  function updateBufferShift() {
-    // Joint matrices act on model coordinates, so a skinned mesh has no shift.
-    const points = getSkinningData(model.renderable)
-      ? null
-      : model.children[0]?.getCurrentInput?.()?.getPoints();
-    // Modified times are unique, so this one also tells the points apart.
-    const pointsTime = points?.getMTime() ?? 0;
-    if (model.shiftTime === pointsTime) {
-      return;
-    }
-    model.shiftTime = pointsTime;
-    const center = points
-      ? vtkBoundingBox.getCenter(points.getBounds())
-      : [0, 0, 0];
+  function setCenter(center) {
     for (let axis = 0; axis < 3; axis++) {
       // One point at infinity must not take the others along.
       const shift = Number.isFinite(center[axis]) ? -center[axis] : 0;
@@ -157,6 +185,69 @@ function vtkWebGPUActor(publicAPI, model) {
         model.bufferShift[axis] = shift;
         shiftChanged = true;
       }
+    }
+  }
+
+  function findNearest(bounds) {
+    const mcwc = mat4.transpose([], model.renderable.getMatrix());
+    const wcmc =
+      mat4.invert([], mcwc) ?? mat4.invert([], replaceFlatAxis(mcwc.slice()));
+    if (!wcmc) {
+      distance = 0;
+      return;
+    }
+    const center = model.WebGPURenderer.getStabilizedCenterByReference();
+    nearest = vtkMath.clampVector(
+      vec3.transformMat4([], center, wcmc),
+      vtkBoundingBox.getMinPoint(bounds),
+      vtkBoundingBox.getMaxPoint(bounds)
+    );
+    const [x, y, z] = model.bufferShift;
+    distance = vec3.distance(
+      vec3.transformMat4([], nearest, mcwc),
+      vec3.transformMat4([], [-x, -y, -z], mcwc)
+    );
+  }
+
+  // Buffers store model coordinates relative to a center, at first that of the
+  // points that the mapper node packs, for glyphs those of the source. The
+  // matrices carry the moves of the camera, the actor and the glyphs, so these
+  // do not repack vertices. Only a close view of a mesh that is much larger
+  // than the view needs a center near the view.
+  function updateBufferShift() {
+    const actor = model.renderable;
+    const renderer = model.WebGPURenderer;
+    // Joint matrices act on model coordinates, so a skinned mesh has no shift.
+    const points = getSkinningData(actor)
+      ? null
+      : model.children[0]?.getCurrentInput?.()?.getPoints();
+    // Modified times are unique, so this one also tells the points apart.
+    const pointsTime = points?.getMTime() ?? 0;
+    const time = Math.max(actor.getMTime(), renderer.getStabilizedTime());
+    if (model.shiftTime !== pointsTime || distanceTime !== time) {
+      if (model.shiftTime !== pointsTime) {
+        const bounds = points?.getBounds();
+        setCenter(bounds ? vtkBoundingBox.getCenter(bounds) : [0, 0, 0]);
+        diagonal = bounds ? vtkBoundingBox.getDiagonalLength(bounds) : 0;
+      }
+      model.shiftTime = pointsTime;
+      distanceTime = time;
+      nearest = null;
+      // An upper bound does until the nearest point is needed: no distance
+      // grows by more than the norm of the matrix. The view does not move
+      // display coordinates.
+      distance =
+        actor.getCoordinateSystem() === CoordinateSystem.WORLD
+          ? diagonal * vec3.length(mat4.getScaling(tmpVec3, actor.getMatrix()))
+          : 0;
+    }
+    const maxDistance = getReach(renderer.getRenderable().getActiveCamera());
+    if (distance > maxDistance && !nearest) {
+      findNearest(points.getBounds());
+    }
+    if (distance > maxDistance) {
+      setCenter(nearest);
+      distance = 0;
     }
   }
 
