@@ -179,7 +179,7 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
     const vertexInput = model.vertexInput;
 
     const shift = model.WebGPUActor.getBufferShift(model.WebGPURenderer);
-    let hash = `spm${points.getMTime()}${shift.join()}float32x3`;
+    let hash = `spm${points.getMTime()}S${shift.join()}float32x3`;
     if (!model.device.getBufferManager().hasBuffer(hash)) {
       const buffRequest = {
         hash,

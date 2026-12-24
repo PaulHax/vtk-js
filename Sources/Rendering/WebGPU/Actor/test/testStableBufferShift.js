@@ -434,3 +434,42 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU sphere buffers tell the time of the points from the shift',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      const addSpheres = (radius, xs) => {
+        const polyData = vtkPolyData.newInstance();
+        polyData
+          .getPoints()
+          .setData(Float32Array.from(xs.flatMap((x) => [x, 0, 0])), 3);
+        const actor = addActor(gc, scene.renderer, polyData, vtkSphereMapper);
+        actor.getMapper().setRadius(radius);
+        actor.getProperty().setColor(1, 0, 0);
+        actor.getProperty().setAmbient(1);
+        actor.getProperty().setDiffuse(0);
+        return polyData.getPoints();
+      };
+      // Shifts of 10.5 and 0.5. The time of the second points is that of the
+      // first with a 1 behind it, so both pairs have the same digits.
+      const first = addSpheres(0.5, [-10.5]);
+      const second = addSpheres(0.6, [-1.5, 0.5]);
+      while (second.getMTime() < 10 * first.getMTime() + 1) {
+        second.modified();
+      }
+
+      lookAt(scene.camera, -10.5, 0);
+      expect(rgbaAt(await capture(scene), CENTER, CENTER)).toSatisfy(isRed);
+      lookAt(scene.camera, -0.5, 0);
+      const image = await capture(scene);
+      expect(rgbaAt(image, CENTER - 16, CENTER)).toSatisfy(isRed);
+      expect(rgbaAt(image, CENTER + 16, CENTER)).toSatisfy(isRed);
+      expect(rgbaAt(image, CENTER, CENTER)).not.toSatisfy(isRed);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
