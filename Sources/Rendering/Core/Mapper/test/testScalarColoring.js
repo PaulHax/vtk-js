@@ -153,6 +153,31 @@ it('falls back to active scalars when colorByArrayName is unset', () => {
   expect(scalars.getName()).toBe('CellScalars');
 });
 
+it('maps the same scalars again when they come back', () => {
+  const polydata = vtkPolyData.newInstance();
+  const scalars = vtkDataArray.newInstance({
+    name: 'data',
+    values: new Float32Array([0.0, 0.5, 1.0]),
+  });
+  const mapper = vtkMapper.newInstance();
+  mapper.setInputData(polydata);
+  mapper.setLookupTable(vtkLookupTable.newInstance());
+
+  polydata.getPointData().setScalars(scalars);
+  mapper.mapScalars(polydata, 1.0);
+  const colors = Array.from(mapper.getColorMapColors().getData());
+
+  polydata.getPointData().setScalars(null);
+  mapper.mapScalars(polydata, 1.0);
+  expect(mapper.getColorMapColors()).toBeNull();
+
+  polydata.getPointData().setScalars(scalars);
+  mapper.mapScalars(polydata, 1.0);
+  expect(Array.from(mapper.getColorMapColors()?.getData() ?? [])).toEqual(
+    colors
+  );
+});
+
 it('vtkMapper (3D) uses vertex coloring for point data by default (interpolateScalarsBeforeMapping = false)', () => {
   const polydata = vtkPolyData.newInstance();
   polydata.getPointData().setScalars(
