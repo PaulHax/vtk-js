@@ -227,6 +227,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let checkedOrderKey = null;
   let rangesKey = null;
   let drawRanges = null;
+  let offsetsKey = null;
   let offsetValues = null;
   let nextOffsets = null;
   let pageOpacities = null;
@@ -309,6 +310,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     placement = null;
     compactSprites = false;
     compactInput = false;
+    offsetsKey = null;
     offsetValues = null;
     drawCount = 0;
     releaseResources();
@@ -580,6 +582,16 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       actor.getCoordinateSystem() === vtkProp.CoordinateSystem.WORLD
         ? model.WebGPURenderer.getStabilizedCenterByReference()
         : [0, 0, 0];
+    // The revision covers the origins.
+    const nextKey = [
+      ...objectKey(storage),
+      storage.getContentsRevision(),
+      pageOpacities,
+      ...actorMatrix,
+      ...center,
+    ];
+    if (sameKey(nextKey, offsetsKey)) return;
+    offsetsKey = nextKey;
     const origins = storage.getPageOriginsByReference();
     const allocated = storage.getAllocationByReference();
     if (nextOffsets?.length !== allocated.length * 4) {
