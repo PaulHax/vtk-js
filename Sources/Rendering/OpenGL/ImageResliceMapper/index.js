@@ -728,14 +728,6 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         cellBO.getShaderSourceTime().getMTime() >
           cellBO.getAttributeUpdateTime().getMTime())
     ) {
-      // Set the 3D texture
-      model.scalarTextures.forEach((scalarTexture, component) => {
-        program.setUniformi(
-          `volumeTexture[${component}]`,
-          scalarTexture.getTextureUnit()
-        );
-      });
-
       // Set the plane vertex attributes
       if (program.isAttributeUsed('vertexWC')) {
         if (
@@ -775,66 +767,72 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
           vtkErrorMacro('Error setting normalWC in shader VAO.');
         }
       }
-      if (program.isUniformUsed('slabThickness')) {
-        // The march stops where it leaves the image; an infinite thickness
-        // would turn the shader's step count into NaN.
-        program.setUniformf(
-          'slabThickness',
-          Math.min(model.renderable.getSlabThickness(), 1e30)
-        );
-      }
-      if (program.isUniformUsed('spacing')) {
-        program.setUniform3fv('spacing', firstImageData.getSpacing());
-      }
-      if (program.isUniformUsed('slabType')) {
-        program.setUniformi('slabType', model.renderable.getSlabType());
-      }
-      if (program.isUniformUsed('slabTrapezoid')) {
-        program.setUniformi(
-          'slabTrapezoid',
-          model.renderable.getSlabTrapezoidIntegration()
-        );
-      }
-
-      const shiftScaleEnabled = cellBO.getCABO().getCoordShiftAndScaleEnabled();
-      const inverseShiftScaleMatrix = shiftScaleEnabled
-        ? cellBO.getCABO().getInverseShiftAndScaleMatrix()
-        : null;
-
-      // Set per-input world->texture matrices
-      for (let i = 0; i < model.currentValidInputs.length; i++) {
-        const uniformName = `WCTCMatrix${i}`;
-        if (program.isUniformUsed(uniformName)) {
-          const imageData = model.currentValidInputs[i].imageData;
-          const dim = imageData.getDimensions();
-          const extent = imageData.getExtent();
-          mat4.copy(model.tmpMat4, imageData.getIndexToWorld());
-          mat4.translate(model.tmpMat4, model.tmpMat4, [
-            extent[0] - 0.5,
-            extent[2] - 0.5,
-            extent[4] - 0.5,
-          ]);
-          mat4.scale(model.tmpMat4, model.tmpMat4, dim);
-          mat4.invert(model.tmpMat4, model.tmpMat4);
-          if (inverseShiftScaleMatrix) {
-            mat4.multiply(
-              model.tmpMat4,
-              model.tmpMat4,
-              inverseShiftScaleMatrix
-            );
-          }
-          program.setUniformMatrix(uniformName, model.tmpMat4);
-        }
-      }
-
-      if (program.isUniformUsed('vboScaling')) {
-        program.setUniform3fv(
-          'vboScaling',
-          cellBO.getCABO().getCoordScale() ?? [1, 1, 1]
-        );
-      }
 
       cellBO.getAttributeUpdateTime().modified();
+    }
+
+    // Reslice mappers share their programs, so set every uniform on each draw
+
+    // Set the 3D texture
+    model.scalarTextures.forEach((scalarTexture, component) => {
+      program.setUniformi(
+        `volumeTexture[${component}]`,
+        scalarTexture.getTextureUnit()
+      );
+    });
+    if (program.isUniformUsed('slabThickness')) {
+      // The march stops where it leaves the image; an infinite thickness
+      // would turn the shader's step count into NaN.
+      program.setUniformf(
+        'slabThickness',
+        Math.min(model.renderable.getSlabThickness(), 1e30)
+      );
+    }
+    if (program.isUniformUsed('spacing')) {
+      program.setUniform3fv('spacing', firstImageData.getSpacing());
+    }
+    if (program.isUniformUsed('slabType')) {
+      program.setUniformi('slabType', model.renderable.getSlabType());
+    }
+    if (program.isUniformUsed('slabTrapezoid')) {
+      program.setUniformi(
+        'slabTrapezoid',
+        model.renderable.getSlabTrapezoidIntegration()
+      );
+    }
+
+    const shiftScaleEnabled = cellBO.getCABO().getCoordShiftAndScaleEnabled();
+    const inverseShiftScaleMatrix = shiftScaleEnabled
+      ? cellBO.getCABO().getInverseShiftAndScaleMatrix()
+      : null;
+
+    // Set per-input world->texture matrices
+    for (let i = 0; i < model.currentValidInputs.length; i++) {
+      const uniformName = `WCTCMatrix${i}`;
+      if (program.isUniformUsed(uniformName)) {
+        const imageData = model.currentValidInputs[i].imageData;
+        const dim = imageData.getDimensions();
+        const extent = imageData.getExtent();
+        mat4.copy(model.tmpMat4, imageData.getIndexToWorld());
+        mat4.translate(model.tmpMat4, model.tmpMat4, [
+          extent[0] - 0.5,
+          extent[2] - 0.5,
+          extent[4] - 0.5,
+        ]);
+        mat4.scale(model.tmpMat4, model.tmpMat4, dim);
+        mat4.invert(model.tmpMat4, model.tmpMat4);
+        if (inverseShiftScaleMatrix) {
+          mat4.multiply(model.tmpMat4, model.tmpMat4, inverseShiftScaleMatrix);
+        }
+        program.setUniformMatrix(uniformName, model.tmpMat4);
+      }
+    }
+
+    if (program.isUniformUsed('vboScaling')) {
+      program.setUniform3fv(
+        'vboScaling',
+        cellBO.getCABO().getCoordScale() ?? [1, 1, 1]
+      );
     }
 
     // Depth request
@@ -1869,10 +1867,6 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       'attribute vec4 vertexWC;',
       'varying vec4 vertexWCVSOutput;',
     ];
-    // Add a unique hash to the shader to ensure that the shader program is unique to this mapper.
-    posVCVSDec = posVCVSDec.concat([
-      `//${publicAPI.getMTime()}${model.resliceGeomUpdateString}`,
-    ]);
     if (slabThickness > 0.0) {
       posVCVSDec = posVCVSDec.concat([
         'attribute vec3 normalWC;',
