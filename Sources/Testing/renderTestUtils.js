@@ -314,6 +314,31 @@ export async function expectSameImageAfterPassRelease(createPass) {
   gc.releaseResources();
 }
 
+// A pass has to draw the picture of its delegates in every frame, not only in
+// the first one.
+export async function expectPassDrawsEveryFrame(createPass) {
+  const gc = testUtils.createGarbageCollector();
+  function createScene() {
+    const { renderer, renderWindow, view } = createTrackedRenderView(gc);
+    usePostProcessingPass(gc, view, createPass);
+    const cone = createConeActor(gc);
+    renderer.addActor(cone);
+    renderer.resetCamera();
+    return (angle) => {
+      cone.setOrientation(0, 0, angle);
+      const image = view.captureNextImage();
+      renderWindow.render();
+      return image;
+    };
+  }
+  const turned = await createScene()(90);
+
+  const draw = createScene();
+  expect(await draw(0)).not.toBe(turned);
+  expect(await draw(90)).toBe(turned);
+  gc.releaseResources();
+}
+
 // A prop that throws while the forward pass draws it into the depth buffer
 // must draw its colors again once the renders after it capture no depth.
 export async function expectColorsAfterDepthPassThrows(createProp) {

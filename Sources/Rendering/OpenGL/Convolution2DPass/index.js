@@ -127,6 +127,7 @@ function vtkConvolution2DPass(publicAPI, model) {
       // The vertex array refuses attributes from a program other than the one
       // it was built against, so it is reset rather than replaced.
       model.copyVAO.shaderProgramChanged();
+      model.copyVAO.bind();
 
       model.tris.getCABO().bind();
       if (
@@ -159,6 +160,7 @@ function vtkConvolution2DPass(publicAPI, model) {
       }
     } else {
       viewNode.getShaderCache().readyShaderProgram(model.convolutionShader);
+      model.copyVAO.bind();
     }
 
     gl.viewport(0, 0, size[0], size[1]);
@@ -181,6 +183,7 @@ function vtkConvolution2DPass(publicAPI, model) {
 
     // render quad
     gl.drawArrays(gl.TRIANGLES, 0, model.tris.getCABO().getElementCount());
+    model.copyVAO.release();
     tex.deactivate();
   };
 

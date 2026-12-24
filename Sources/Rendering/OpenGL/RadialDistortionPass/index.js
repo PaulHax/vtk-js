@@ -95,6 +95,7 @@ function vtkRadialDistortionPass(publicAPI, model) {
 
       model.copyVAO = vtkVertexArrayObject.newInstance();
       model.copyVAO.setOpenGLRenderWindow(viewNode);
+      model.copyVAO.bind();
 
       model.tris.getCABO().bind();
       if (
@@ -127,6 +128,7 @@ function vtkRadialDistortionPass(publicAPI, model) {
       }
     } else {
       viewNode.getShaderCache().readyShaderProgram(model.copyShader);
+      model.copyVAO.bind();
     }
 
     gl.viewport(0, 0, size[0], size[1]);
@@ -139,6 +141,7 @@ function vtkRadialDistortionPass(publicAPI, model) {
 
     // render quad
     gl.drawArrays(gl.TRIANGLES, 0, model.tris.getCABO().getElementCount());
+    model.copyVAO.release();
     tex.deactivate();
   };
 

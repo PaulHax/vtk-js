@@ -1,5 +1,6 @@
 import { it } from 'vitest';
 import {
+  expectPassDrawsEveryFrame,
   expectPassResourcesFreedOnDelete,
   expectSameImageAfterPassRelease,
 } from 'vtk.js/Sources/Testing/renderTestUtils';
@@ -16,6 +17,10 @@ const createPass = (gc) => {
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'frees the radial distortion pass GPU objects when the view is deleted',
   () => expectPassResourcesFreedOnDelete(createPass)
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)('follows the scene in later frames', () =>
+  expectPassDrawsEveryFrame(createPass)
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(

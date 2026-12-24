@@ -3,6 +3,7 @@ import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
   createConeActor,
   createTrackedRenderView,
+  expectPassDrawsEveryFrame,
   expectPassResourcesFreedOnDelete,
   expectSameImageAfterPassRelease,
   usePostProcessingPass,
@@ -16,6 +17,10 @@ const createPass = (gc) =>
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'frees the convolution pass GPU objects when the view is deleted',
   () => expectPassResourcesFreedOnDelete(createPass)
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)('follows the scene in later frames', () =>
+  expectPassDrawsEveryFrame(createPass)
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
