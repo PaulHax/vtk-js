@@ -61,7 +61,7 @@ export function applyBehaviors(renderWindow, state, context) {
 
   if (state.behaviors.autoOrientation) {
     const renderers = renderWindow.getRenderers();
-    if (!localBehaviors.autoOrientationAxes && renderers.length === 2) {
+    if (!localBehaviors.autoOrientation && renderers.length === 2) {
       let srcRenderer = null;
       let dstRenderer = null;
       for (let i = 0; i < renderers.length; i++) {
@@ -73,15 +73,17 @@ export function applyBehaviors(renderWindow, state, context) {
         }
       }
       if (srcRenderer && dstRenderer) {
-        localBehaviors.autoOrientationAxes = vtkCameraSynchronizer.newInstance({
+        // The key is the one in the state, so that the loops below update and
+        // delete it like any other behavior.
+        localBehaviors.autoOrientation = vtkCameraSynchronizer.newInstance({
           srcRenderer,
           dstRenderer,
         });
       }
     }
-    if (localBehaviors.autoOrientationAxes && renderers.length !== 2) {
-      localBehaviors.autoOrientationAxes.delete();
-      delete localBehaviors.autoOrientationAxes;
+    if (localBehaviors.autoOrientation && renderers.length !== 2) {
+      localBehaviors.autoOrientation.delete();
+      delete localBehaviors.autoOrientation;
     }
   }
 
@@ -101,7 +103,7 @@ export function applyBehaviors(renderWindow, state, context) {
     }
   }
   for (let i = 0; i < existingSets.length; i++) {
-    const key = currentSets[i];
+    const key = existingSets[i];
     if (!state.behaviors[key]) {
       // Need to delete previously created behavior
       localBehaviors[key].delete();
