@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPoints from 'vtk.js/Sources/Common/Core/Points';
+import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
@@ -16,7 +17,9 @@ import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkScalarBarActor from 'vtk.js/Sources/Rendering/Core/ScalarBarActor';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffer';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  countDifferingPixels,
+} from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 32;
 
@@ -574,6 +577,32 @@ webgpuIt(
         expect(dominant(await scene.rgbAt())).toBe('green');
         expect(dominant(await scene.rgbAt())).toBe('green');
       }
+    });
+  }
+);
+
+webgpuIt(
+  'WebGPU meshes draw their edges the same after a point selection',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const source = scene.gc.registerResource(
+        vtkPlaneSource.newInstance({ xResolution: 4, yResolution: 4 })
+      );
+      source.update();
+      scene.mapper.setInputData(source.getOutputData());
+      scene.actor.getProperty().setEdgeVisibility(true);
+      const before = await scene.renderImage();
+
+      // It brings the points in front of the surface that they are on.
+      const selector = scene.view.getSelector();
+      selector.setFieldAssociation(FieldAssociations.FIELD_ASSOCIATION_POINTS);
+      await selector.selectAsync(scene.renderer, 0, 0, SIZE, SIZE);
+
+      const after = await scene.renderImage();
+      expect(countDifferingPixels(after, before)).toBe(0);
+      scene.actor.setVisibility(false);
+      const empty = await scene.renderImage();
+      expect(countDifferingPixels(empty, before)).toBeGreaterThan(0);
     });
   }
 );

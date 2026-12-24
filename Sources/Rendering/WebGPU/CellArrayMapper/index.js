@@ -137,8 +137,10 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     // The actor mtime includes its property and backface property, but an
     // actor does not count as modified when it is given a property object
     // that it had before.
+    // A selection fills in an id and a depth offset of its own.
     const materialChanged =
       !!selector ||
+      !!model.uboSelector ||
       model.uboProperty !== ppty ||
       model.uboBackfaceProperty !== backfaceProperty ||
       publicAPI.getMTime() > utime ||
@@ -168,6 +170,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     if (materialChanged) {
       model.uboProperty = ppty;
       model.uboBackfaceProperty = backfaceProperty;
+      model.uboSelector = selector;
       // Detect negative-determinant model matrix (odd reflections / negative scale)
       const mcwc = actor.getMatrix();
       const upper3x3 = mat3.fromMat4(mat3.create(), mcwc);
@@ -1468,9 +1471,10 @@ export function extend(publicAPI, model, initialValues = {}) {
   // scratch list for reading the buffer or pipeline inputs of a frame
   model.nextInputs = [];
   model.inputMTime = undefined;
-  // the properties the material values of the UBO come from
+  // the properties and the selector the material values of the UBO come from
   model.uboProperty = null;
   model.uboBackfaceProperty = null;
+  model.uboSelector = null;
   model.buffersVersion = 0;
   // the last draw, repeated while prepareToDraw reuses everything
   model.drawRecord = null;
