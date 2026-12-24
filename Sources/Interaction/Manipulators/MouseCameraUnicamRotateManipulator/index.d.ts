@@ -6,7 +6,7 @@ import vtkCompositeMouseManipulator, {
 } from '../CompositeMouseManipulator';
 import { States } from '../../../Rendering/Core/InteractorStyle/Constants';
 import { vtkObject } from '../../../interfaces';
-import { Vector3 } from '../../../types';
+import { RGBColor, Vector3 } from '../../../types';
 
 /**
  * `macro.get(publicAPI, model, ['state'])` replaces the vtkObject `getState()`
@@ -104,7 +104,7 @@ export interface vtkMouseCameraUnicamRotateManipulator
   /**
    * Reads the focus sphere color from its property.
    */
-  getFocusSphereColor(): void;
+  getFocusSphereColor(): RGBColor;
 
   /**
    * Sets the focus sphere color.

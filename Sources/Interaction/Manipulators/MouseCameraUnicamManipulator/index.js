@@ -252,9 +252,8 @@ function vtkMouseCameraUnicamManipulator(publicAPI, model) {
   publicAPI.setUseHardwareSelector = (useHardwareSelector) => {
     model.rotateManipulator.setUseHardwareSelector(useHardwareSelector);
   };
-  publicAPI.getFocusSphereColor = () => {
+  publicAPI.getFocusSphereColor = () =>
     model.rotateManipulator.getFocusSphereColor();
-  };
   publicAPI.setFocusSphereColor = (r, g, b) => {
     model.rotateManipulator.setFocusSphereColor(r, g, b);
   };
