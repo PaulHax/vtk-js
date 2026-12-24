@@ -190,14 +190,17 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     const gl = model._openGLRenderWindow.getContext();
     gl.depthMask(false);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE, gl.ONE, gl.ONE);
-    superClass.opaquePass(prepass);
-    gl.blendFuncSeparate(
-      gl.SRC_ALPHA,
-      gl.ONE_MINUS_SRC_ALPHA,
-      gl.ONE,
-      gl.ONE_MINUS_SRC_ALPHA
-    );
-    gl.depthMask(true);
+    try {
+      superClass.opaquePass(prepass);
+    } finally {
+      gl.blendFuncSeparate(
+        gl.SRC_ALPHA,
+        gl.ONE_MINUS_SRC_ALPHA,
+        gl.ONE,
+        gl.ONE_MINUS_SRC_ALPHA
+      );
+      gl.depthMask(true);
+    }
   };
 
   // Additive points write no depth, so volumes and depth requests see

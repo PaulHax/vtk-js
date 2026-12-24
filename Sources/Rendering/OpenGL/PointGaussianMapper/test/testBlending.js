@@ -209,3 +209,25 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     gc.releaseResources();
   }
 );
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'vtkPointGaussianMapper restores the blending when emissive points fail to draw',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const scene = makeScene(
+      gc,
+      [
+        [[0, 0, 0], RED],
+        [[0, 0, 1], GREEN],
+      ],
+      { scaleFactor: 0, emissive: true, directColorArray: 'missing' }
+    );
+    expect(() => scene.renderWindow.render()).toThrow('directColorArray');
+
+    scene.mapper.setDirectColorArray(null);
+    scene.mapper.setEmissive(false);
+    const image = await capture(scene);
+    expect(rgbaAt(image, 20, 20).slice(0, 3)).toEqual(GREEN);
+    gc.releaseResources();
+  }
+);
