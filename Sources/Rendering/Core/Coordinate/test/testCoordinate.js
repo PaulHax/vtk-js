@@ -3,6 +3,7 @@ import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import vtkCamera from 'vtk.js/Sources/Rendering/Core/Camera';
 import vtkCoordinate from 'vtk.js/Sources/Rendering/Core/Coordinate';
+import { Coordinate } from 'vtk.js/Sources/Rendering/Core/Coordinate/Constants';
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
@@ -34,6 +35,14 @@ it('Test vtkCoordinate publicAPI', () => {
 
     const currDisplay = coords.getComputedDisplayValue(ren);
     expect(currDisplay).toEqual(display);
+    if (
+      [Coordinate.DISPLAY, Coordinate.NORMALIZED_DISPLAY].includes(
+        coords.getCoordinateSystem()
+      )
+    ) {
+      const [x, y] = coords.getComputedValue(ren);
+      expect([x, y]).toEqual(display);
+    }
 
     const currLocalDisplay = coords.getComputedLocalDisplayValue(ren);
     expect(currLocalDisplay).toEqual(localDisplay);
