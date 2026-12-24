@@ -140,6 +140,8 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
     }
     model.handle.end();
     model.boundPipeline = null;
+    // setHandle() can give the next pass, without begin()
+    resetBoundState();
   };
 
   publicAPI.setPipeline = (pl) => {

@@ -19,6 +19,10 @@ export interface IWebGPURenderEncoderInitialValues {
   handle?: Nullable<GPURenderPassEncoder>;
   boundPipeline?: Nullable<vtkWebGPUPipeline>;
   pipelineHash?: Nullable<string>;
+  /**
+   * Run the draw callbacks in the order they were registered, not pipeline by
+   * pipeline. Default false.
+   */
   preserveDrawOrder?: boolean;
   pipelineSettings?: IWebGPUPipelineSettings;
   replaceShaderCodeFunction?: Nullable<(pipeline: vtkWebGPUPipeline) => void>;
@@ -82,9 +86,13 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
   attachTextureViews(): void;
 
   /**
-   * Register a draw callback to run for a pipeline when the pass ends.
+   * Register a draw callback to run for a pipeline when the pass ends. This
+   * pass leaves it out when the pipeline has no handle, because its background
+   * compilation is not finished or failed.
    * @param {vtkWebGPUPipeline} pipeline
    * @param {WebGPUDrawCallback} cb
+   * @param {Boolean} [afterOpaque] run it after all callbacks registered
+   * without this (default: false)
    */
   registerDrawCallback(
     pipeline: vtkWebGPUPipeline,
@@ -93,7 +101,7 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
   ): void;
 
   /**
-   * Forwarded to the underlying render pass encoder.
+   * Set a bind group on the render pass, unless it is already set there.
    */
   setBindGroup(
     index: GPUIndex32,
@@ -102,7 +110,7 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
   ): void;
 
   /**
-   * Forwarded to the underlying render pass encoder.
+   * Set the index buffer of the render pass, unless it is already set there.
    */
   setIndexBuffer(
     buffer: GPUBuffer,
@@ -112,7 +120,7 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
   ): void;
 
   /**
-   * Forwarded to the underlying render pass encoder.
+   * Set a vertex buffer on the render pass, unless it is already set there.
    */
   setVertexBuffer(
     slot: GPUIndex32,
@@ -178,6 +186,8 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
 
   /**
    * Get the underlying render pass encoder, valid between begin() and end().
+   * Get it again each time before you set bind groups or buffers on it
+   * directly: that tells this encoder that its own may not be set any more.
    */
   getHandle(): Nullable<GPURenderPassEncoder>;
 
