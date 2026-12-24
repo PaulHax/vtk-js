@@ -1,6 +1,5 @@
 import { it, expect } from 'vitest';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
-import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
+import testUtils, { pixelAt } from 'vtk.js/Sources/Testing/testUtils';
 
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
@@ -10,6 +9,12 @@ import { SlabTypes } from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper/Cons
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
+
+const webGPU = __VTK_TEST_WEBGPU__;
+const skip = __VTK_TEST_NO_WEBGL__ && !webGPU;
 
 // Each XY plane has a constant value, so the center pixel measures only the
 // depth sampling. Uint8 data and a [0,255] grayscale table make the framebuffer
@@ -63,10 +68,17 @@ function createSlabScene(
   property.setRGBTransferFunction(0, color);
   property.setPiecewiseFunction(0, opacity);
 
-  const { renderer, renderWindow, view } = createTrackedRenderView(gc);
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  renderWindow.addRenderer(renderer);
+  const view = gc.registerResource(
+    renderWindow.newAPISpecificView(webGPU ? 'WebGPU' : 'WebGL')
+  );
+  view.setContainer(testUtils.createRenderContainer(gc));
   // An odd viewport puts pixel (32,32) on the exact central physical ray,
   // including when an oblique camera is rolled.
   view.setSize(65, 65);
+  renderWindow.addView(view);
   renderer.setBackground(0, 0, 1);
   renderer.addActor(actor);
   const camera = renderer.getActiveCamera();
@@ -81,14 +93,14 @@ function createSlabScene(
 
   return {
     roll: (degrees) => camera.roll(degrees),
-    expectProjection(type, thickness, expected, trapezoid = 0) {
+    async expectProjection(type, thickness, expected, trapezoid = 0) {
       mapper.setSlabType(type);
       mapper.setSlabThickness(thickness);
       mapper.setSlabTrapezoidIntegration(trapezoid);
+      const captured = view.captureNextImage();
       renderWindow.render();
-      const gl = view.getContext();
-      const pixel = new Uint8Array(4);
-      gl.readPixels(32, 32, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      const image = await testUtils.getImageDataFromURI(await captured);
+      const pixel = pixelAt(image, 32, 32);
       for (let channel = 0; channel < 3; channel++) {
         expect(
           Math.abs(pixel[channel] - expected),
@@ -102,9 +114,9 @@ function createSlabScene(
 
 const slabTypes = [SlabTypes.MIN, SlabTypes.MAX, SlabTypes.MEAN, SlabTypes.SUM];
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
+it.skipIf(skip)(
   'samples the selected slab without including bright neighboring slices',
-  () => {
+  async () => {
     const gc = testUtils.createGarbageCollector();
     // The selected range is [5,9]. Samples outside it would interpolate the
     // bright slices at indices 4 and 10 into every result except MIN.
@@ -113,11 +125,11 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       [0, 10, 10, 10, 110, 10, 10, 10, 10, 10, 110, 10, 10, 10, 0]
     );
     const expected = [10, 10, 10, 90];
-    slabTypes.forEach((type, index) =>
-      scene.expectProjection(type, 4, expected[index])
-    );
+    for (const [index, type] of slabTypes.entries()) {
+      await scene.expectProjection(type, 4, expected[index]);
+    }
     // SUM retains sample-sum units; trapezoid integration halves the two ends.
-    scene.expectProjection(SlabTypes.SUM, 4, 80, 1);
+    await scene.expectProjection(SlabTypes.SUM, 4, 80, 1);
     gc.releaseResources();
   }
 );
@@ -149,81 +161,86 @@ for (const { thickness, expected, trapezoidExpected } of [
     trapezoidExpected: [0, 40, 12, 72],
   },
 ]) {
-  it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  it.skipIf(skip)(
     `includes the center and endpoints of a slab with thickness ${thickness}`,
-    () => {
+    async () => {
       const gc = testUtils.createGarbageCollector();
       const values = Array.from({ length: 15 }, (_, index) =>
         index === 7 ? 40 : 0
       );
       const scene = createSlabScene(gc, values);
-      slabTypes.forEach((type, index) => {
-        scene.expectProjection(type, thickness, expected[index]);
-        scene.expectProjection(type, thickness, trapezoidExpected[index], 1);
-      });
+      for (const [index, type] of slabTypes.entries()) {
+        await scene.expectProjection(type, thickness, expected[index]);
+        await scene.expectProjection(
+          type,
+          thickness,
+          trapezoidExpected[index],
+          1
+        );
+      }
       gc.releaseResources();
     }
   );
 }
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
+it.skipIf(skip)(
   'uses spacing magnitudes when selecting the slab sample distance',
-  () => {
+  async () => {
     const gc = testUtils.createGarbageCollector();
     // The smallest magnitude is 1, although the most negative component is -2.
     const scene = createSlabScene(gc, Array(15).fill(10), {
       spacing: [-2, 1, 1],
     });
-    scene.expectProjection(SlabTypes.MEAN, 4, 10);
-    scene.expectProjection(SlabTypes.SUM, 4, 90);
+    await scene.expectProjection(SlabTypes.MEAN, 4, 10);
+    await scene.expectProjection(SlabTypes.SUM, 4, 90);
     gc.releaseResources();
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
+it.skipIf(skip)(
   'preserves uniform intensity with trapezoid integration, including clipped slabs',
-  () => {
+  async () => {
     const gc = testUtils.createGarbageCollector();
     for (const { depth, center, thicknesses } of [
       { depth: 15, center: 7, thicknesses: [0, 0.5, 1, 1.2, 4] },
       { depth: 4, center: 0.25, thicknesses: [4, 100] },
     ]) {
       const scene = createSlabScene(gc, Array(depth).fill(90), { center });
-      thicknesses.forEach((thickness) =>
-        scene.expectProjection(SlabTypes.MEAN, thickness, 90, 1)
-      );
+      for (const thickness of thicknesses) {
+        await scene.expectProjection(SlabTypes.MEAN, thickness, 90, 1);
+      }
     }
     gc.releaseResources();
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
+it.skipIf(skip)(
   'keeps stepping independently of rejected samples near a volume edge',
-  () => {
+  async () => {
     const gc = testUtils.createGarbageCollector();
     const scene = createSlabScene(gc, Array(4).fill(10), { center: 0.25 });
     // Center and -0.5 are valid, followed by four valid positive offsets.
-    scene.expectProjection(SlabTypes.SUM, 4, 60);
-    scene.expectProjection(SlabTypes.MEAN, 4, 10);
+    await scene.expectProjection(SlabTypes.SUM, 4, 60);
+    await scene.expectProjection(SlabTypes.MEAN, 4, 10);
     // Weight the first/last accepted samples, even when an end is clipped.
-    scene.expectProjection(SlabTypes.SUM, 4, 50, 1);
+    await scene.expectProjection(SlabTypes.SUM, 4, 50, 1);
     // A much larger slab has eight samples inside the image's half-voxel box.
-    scene.expectProjection(SlabTypes.SUM, 100, 80);
-    scene.expectProjection(SlabTypes.MEAN, 100, 10);
-    scene.expectProjection(SlabTypes.SUM, 100, 70, 1);
+    await scene.expectProjection(SlabTypes.SUM, 100, 80);
+    await scene.expectProjection(SlabTypes.MEAN, 100, 10);
+    await scene.expectProjection(SlabTypes.SUM, 100, 70, 1);
     // An unbounded slab is the whole image too.
     for (const thickness of [Infinity, Number.MAX_VALUE]) {
-      scene.expectProjection(SlabTypes.SUM, thickness, 80);
-      scene.expectProjection(SlabTypes.MEAN, thickness, 10);
-      scene.expectProjection(SlabTypes.SUM, thickness, 70, 1);
+      await scene.expectProjection(SlabTypes.SUM, thickness, 80);
+      await scene.expectProjection(SlabTypes.MEAN, thickness, 10);
+      await scene.expectProjection(SlabTypes.SUM, thickness, 70, 1);
     }
     gc.releaseResources();
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
+it.skipIf(skip)(
   'keeps the sample count when slab thickness and spacing round differently',
-  () => {
+  async () => {
     const gc = testUtils.createGarbageCollector();
     // The thickness is 9 and 7 times the spacing, but in Float32 the first
     // ratio is slightly more than 9 and the second slightly less than 7.
@@ -234,16 +251,21 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       const scene = createSlabScene(gc, Array(21).fill(10), {
         spacing: [1, 1, spacing],
       });
-      scene.expectProjection(SlabTypes.SUM, thickness, 10 * samples);
-      scene.expectProjection(SlabTypes.SUM, thickness, 10 * (samples - 1), 1);
+      await scene.expectProjection(SlabTypes.SUM, thickness, 10 * samples);
+      await scene.expectProjection(
+        SlabTypes.SUM,
+        thickness,
+        10 * (samples - 1),
+        1
+      );
     }
     gc.releaseResources();
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
+it.skipIf(skip)(
   'keeps anisotropic oblique sampling independent of camera roll',
-  () => {
+  async () => {
     const gc = testUtils.createGarbageCollector();
     const scene = createSlabScene(
       gc,
@@ -256,9 +278,9 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     );
     // The +/-1.4 world-unit samples nearly hit the two bright slices. Rolling
     // changes neither the central ray nor the physical sampling positions.
-    scene.expectProjection(SlabTypes.MAX, 4, 99);
+    await scene.expectProjection(SlabTypes.MAX, 4, 99);
     scene.roll(90);
-    scene.expectProjection(SlabTypes.MAX, 4, 99);
+    await scene.expectProjection(SlabTypes.MAX, 4, 99);
     gc.releaseResources();
   }
 );

@@ -243,6 +243,13 @@ function getTextureBindingUsage() {
   return textureUsage;
 }
 
+// The inputs that the shader samples
+function getSampledInputs(model) {
+  return model.multiTexturePerVolumeEnabled
+    ? model.currentValidInputs.map((_, i) => i).slice(0, MAX_TEXTURE_INPUTS)
+    : [0];
+}
+
 function getSampleCoordSuffix(dimensions) {
   return dimensions === 2 ? 'xy' : 'xyz';
 }
@@ -251,56 +258,96 @@ function buildShaderSamplingContext(dimensions) {
   if (dimensions === 2) {
     return {
       sampleCoordType: 'vec2<f32>',
-      coordFromWorldNeg: '(mapperUBO.SCTCMatrix * vec4<f32>(worldNeg, 1.0)).xy',
-      coordFromWorldPos: '(mapperUBO.SCTCMatrix * vec4<f32>(worldPos, 1.0)).xy',
       coordBounds:
         'all(sampleCoord >= vec2<f32>(0.0)) && all(sampleCoord <= vec2<f32>(1.0))',
-      negBounds:
-        'all(coordNeg >= vec2<f32>(0.0)) && all(coordNeg <= vec2<f32>(1.0))',
-      posBounds:
-        'all(coordPos >= vec2<f32>(0.0)) && all(coordPos <= vec2<f32>(1.0))',
     };
   }
 
   return {
     sampleCoordType: 'vec3<f32>',
-    coordFromWorldNeg: '(mapperUBO.SCTCMatrix * vec4<f32>(worldNeg, 1.0)).xyz',
-    coordFromWorldPos: '(mapperUBO.SCTCMatrix * vec4<f32>(worldPos, 1.0)).xyz',
     coordBounds:
       'all(sampleCoord >= vec3<f32>(0.0)) && all(sampleCoord <= vec3<f32>(1.0))',
-    negBounds:
-      'all(coordNeg >= vec3<f32>(0.0)) && all(coordNeg <= vec3<f32>(1.0))',
-    posBounds:
-      'all(coordPos >= vec3<f32>(0.0)) && all(coordPos <= vec3<f32>(1.0))',
   };
 }
 
-function buildMultiInputSampleExpr(model, numInputs, worldPosExpr) {
-  const comps = [];
+// The value of an image at a texture coordinate (vec3), or with several
+// inputs the first component of each. coordExpr(i) is that of input i.
+function buildSampleExpr(model, coordExpr) {
   const coordSuffix = getSampleCoordSuffix(model.dimensions);
-  for (let i = 0; i < MAX_TEXTURE_INPUTS; i++) {
-    if (i < numInputs) {
-      const texName = getTextureLabelForInput(i);
-      const matrixName = getWCTCMatrixName(i);
-      const coordExpr = `(mapperUBO.${matrixName} * vec4<f32>(${worldPosExpr}, 1.0)).${coordSuffix}`;
-      comps.push(
-        `textureSampleLevel(${texName}, ${texName}Sampler, ${coordExpr}, 0.0).r`
-      );
-    } else {
-      comps.push('0.0');
-    }
+  const samples = getSampledInputs(model).map((i) => {
+    const texName = getTextureLabelForInput(i);
+    return `textureSampleLevel(${texName}, ${texName}Sampler, (${coordExpr(i)}).${coordSuffix}, 0.0)`;
+  });
+  if (!model.multiTexturePerVolumeEnabled) {
+    return samples[0];
   }
-  return `vec4<f32>(${comps.join(', ')})`;
+  return `vec4<f32>(${[0, 1, 2, 3].map((i) => (samples[i] ? `${samples[i]}.r` : '0.0')).join(', ')})`;
 }
 
-function getSlabCompositeDecLines() {
+const worldToTextureExpr = (i, worldExpr) =>
+  `(mapperUBO.${getWCTCMatrixName(i)} * vec4<f32>(${worldExpr})).xyz`;
+
+function getSlabDecLines() {
   return [
-    'fn vtkCompositeSlab(currVal: vec4<f32>, valToComp: vec4<f32>, slabType: i32, trapezoid: i32) -> vec4<f32> {',
+    // number of stepTC sized steps from p that stay inside the unit cube
+    'fn slabBoxSteps(p: vec3<f32>, stepTC: vec3<f32>) -> f32 {',
+    '  var limit: vec3<f32> = vec3<f32>(65536.0);',
+    '  if (stepTC.x > 1e-8) { limit.x = (1.0 - p.x) / stepTC.x; }',
+    '  else if (stepTC.x < -1e-8) { limit.x = -p.x / stepTC.x; }',
+    '  if (stepTC.y > 1e-8) { limit.y = (1.0 - p.y) / stepTC.y; }',
+    '  else if (stepTC.y < -1e-8) { limit.y = -p.y / stepTC.y; }',
+    '  if (stepTC.z > 1e-8) { limit.z = (1.0 - p.z) / stepTC.z; }',
+    '  else if (stepTC.z < -1e-8) { limit.z = -p.z / stepTC.z; }',
+    '  return min(limit.x, min(limit.y, limit.z));',
+    '}',
+    '',
+    'fn compositeSlab(currVal: vec4<f32>, valToComp: vec4<f32>, slabType: i32) -> vec4<f32> {',
     '  if (slabType == 0) { return min(currVal, valToComp); }',
     '  if (slabType == 1) { return max(currVal, valToComp); }',
-    '  if (trapezoid > 0) { return currVal + 0.5 * valToComp; }',
     '  return currVal + valToComp;',
     '}',
+  ];
+}
+
+// Same sampling as in the WebGL mapper. Texture coordinates change linearly
+// along the slab, so each input needs its matrix only once per fragment.
+function buildSlabSampleLines(model) {
+  const sampleAt = (steps) =>
+    buildSampleExpr(model, (i) => `slabTC${i} + ${steps} * slabStep${i}`);
+  return [
+    '      let slabType: i32 = i32(mapperUBO.SlabType);',
+    // Space the samples uniformly between the slice plane and the slab faces,
+    // with as many as fit at the target spacing. Four float32 epsilons keep
+    // inputs that round differently from losing the last pair.
+    '      let halfThickness: f32 = 0.5 * mapperUBO.SlabThickness;',
+    '      let intervals: f32 = halfThickness / mapperUBO.SlabSampleStep;',
+    '      let numSteps: f32 = max(1.0, floor(intervals + intervals * 4.76837158203125e-7));',
+    '      let slabStep: vec3<f32> = halfThickness / numSteps * normalize(input.normalWC);',
+    ...getSampledInputs(model).flatMap((i) => [
+      `      let slabTC${i}: vec3<f32> = ${worldToTextureExpr(i, 'input.worldPosVS, 1.0')};`,
+      `      let slabStep${i}: vec3<f32> = ${worldToTextureExpr(i, 'slabStep, 0.0')};`,
+    ]),
+    // the slice plane sample is already in rawValue
+    '      let planeSample: vec4<f32> = rawValue;',
+    '      var endpoints: vec4<f32> = vec4<f32>(0.0);',
+    '      var numSamples: f32 = 1.0;',
+    '      for (var side: f32 = -1.0; side <= 1.0; side += 2.0) {',
+    '        let lastStep: f32 = min(numSteps, floor(slabBoxSteps(slabTC0, side * slabStep0)));',
+    '        var endpoint: vec4<f32> = planeSample;',
+    '        for (var i: f32 = 1.0; i <= lastStep; i += 1.0) {',
+    `          endpoint = ${sampleAt('side * i')};`,
+    '          rawValue = compositeSlab(rawValue, endpoint, slabType);',
+    '        }',
+    '        numSamples += lastStep;',
+    '        endpoints += endpoint;',
+    '      }',
+    // weight the first and last samples inside the volume, clipped or not
+    '      if (mapperUBO.SlabTrapezoid > 0.0 && numSamples > 1.0 && slabType >= 2) {',
+    '        rawValue -= 0.5 * endpoints;',
+    '        numSamples -= 1.0;',
+    '      }',
+    // SUM keeps the units of a plain sum of samples, MEAN normalizes it
+    '      if (slabType == 2) { rawValue = rawValue / numSamples; }',
   ];
 }
 
@@ -344,25 +391,13 @@ function getSlabLabelOutlineDecLines() {
     '  return mask;',
     '}',
     '',
-    // number of stepTC sized steps from p that stay inside the unit cube
-    'fn labelSlabBoxSteps(p: vec3<f32>, stepTC: vec3<f32>) -> f32 {',
-    '  var limit: vec3<f32> = vec3<f32>(65536.0);',
-    '  if (stepTC.x > 1e-8) { limit.x = (1.0 - p.x) / stepTC.x; }',
-    '  else if (stepTC.x < -1e-8) { limit.x = -p.x / stepTC.x; }',
-    '  if (stepTC.y > 1e-8) { limit.y = (1.0 - p.y) / stepTC.y; }',
-    '  else if (stepTC.y < -1e-8) { limit.y = -p.y / stepTC.y; }',
-    '  if (stepTC.z > 1e-8) { limit.z = (1.0 - p.z) / stepTC.z; }',
-    '  else if (stepTC.z < -1e-8) { limit.z = -p.z / stepTC.z; }',
-    '  return min(limit.x, min(limit.y, limit.z));',
-    '}',
-    '',
     // first label of labelMask found when marching the slab from its viewer
     // side end toward the back, so overlapping labels resolve in depth order;
     // returns 0 when none of the mask labels is found
     'fn labelSlabFrontLabel(startTC: vec3<f32>, towardCameraTC: vec3<f32>, halfSlab: f32, stepLen: f32, labelMask: u32) -> i32 {',
     '  let slabSteps: f32 = halfSlab / stepLen;',
-    '  let nFront: f32 = min(slabSteps, labelSlabBoxSteps(startTC, towardCameraTC));',
-    '  let nBack: f32 = min(slabSteps, labelSlabBoxSteps(startTC, -towardCameraTC));',
+    '  let nFront: f32 = min(slabSteps, slabBoxSteps(startTC, towardCameraTC));',
+    '  let nBack: f32 = min(slabSteps, slabBoxSteps(startTC, -towardCameraTC));',
     '  var tc: vec3<f32> = startTC + towardCameraTC * nFront;',
     '  let totalSteps: i32 = i32(nFront + nBack) + 1;',
     '  for (var i: i32 = 0; i < 8192; i = i + 1) {',
@@ -447,78 +482,26 @@ function buildSlabLabelOutlineSampleLines() {
   ];
 }
 
-function buildInitialImageSampleLines(
-  model,
-  samplingCtx,
-  multiInputSampleExpr
-) {
-  const useSlab = model.renderable.getSlabThickness() > 0.0;
-  const rawSampleLine = model.multiTexturePerVolumeEnabled
-    ? `      var rawValue: vec4<f32> = ${multiInputSampleExpr(
-        'input.worldPosVS'
-      )};`
-    : '      var rawValue: vec4<f32> = textureSampleLevel(imgTexture, imgTextureSampler, sampleCoord, 0.0);';
-
-  const lines = [
+function buildInitialImageSampleLines(model, samplingCtx) {
+  const rawSample = model.multiTexturePerVolumeEnabled
+    ? buildSampleExpr(model, (i) =>
+        worldToTextureExpr(i, 'input.worldPosVS, 1.0')
+      )
+    : 'textureSampleLevel(imgTexture, imgTextureSampler, sampleCoord, 0.0)';
+  return [
     `    let sampleCoord: ${samplingCtx.sampleCoordType} = input.tcoordVS;`,
     '    var computedColor: vec4<f32>;',
     `    if (!(${samplingCtx.coordBounds})) {`,
     '      computedColor = mapperUBO.BackgroundColor;',
     '    } else {',
-    rawSampleLine,
-  ];
-
-  if (useSlab) {
-    let negSlabSample =
-      'textureSampleLevel(imgTexture, imgTextureSampler, coordNeg, 0.0)';
-    let posSlabSample =
-      'textureSampleLevel(imgTexture, imgTextureSampler, coordPos, 0.0)';
-    if (model.multiTexturePerVolumeEnabled) {
-      negSlabSample = multiInputSampleExpr('worldNeg');
-      posSlabSample = multiInputSampleExpr('worldPos');
-    }
-
-    lines.push(
-      '      if (mapperUBO.SlabThickness > 0.0) {',
-      '        var numSlices: i32 = 1;',
-      '        var distTraveled: f32 = mapperUBO.SlabSampleStep;',
-      '        var trapezoid: i32 = 0;',
-      '        let slabNormal: vec3<f32> = normalize(input.normalWC);',
-      '        while (distTraveled < mapperUBO.SlabThickness * 0.5) {',
-      '          distTraveled = distTraveled + mapperUBO.SlabSampleStep;',
-      '          let fnumSlices: f32 = f32(numSlices);',
-      '          var localStep: f32 = fnumSlices * mapperUBO.SlabSampleStep;',
-      '          if (distTraveled > mapperUBO.SlabThickness * 0.5) {',
-      '            localStep = mapperUBO.SlabThickness * 0.5;',
-      '            trapezoid = i32(mapperUBO.SlabTrapezoid);',
-      '          }',
-      '          let worldNeg: vec3<f32> = input.worldPosVS - localStep * slabNormal;',
-      `          let coordNeg: ${samplingCtx.sampleCoordType} = ${samplingCtx.coordFromWorldNeg};`,
-      `          if (${samplingCtx.negBounds}) {`,
-      `            rawValue = vtkCompositeSlab(rawValue, ${negSlabSample}, i32(mapperUBO.SlabType), trapezoid);`,
-      '            numSlices += 1;',
-      '          }',
-      '          let worldPos: vec3<f32> = input.worldPosVS + localStep * slabNormal;',
-      `          let coordPos: ${samplingCtx.sampleCoordType} = ${samplingCtx.coordFromWorldPos};`,
-      `          if (${samplingCtx.posBounds}) {`,
-      `            rawValue = vtkCompositeSlab(rawValue, ${posSlabSample}, i32(mapperUBO.SlabType), trapezoid);`,
-      '            numSlices += 1;',
-      '          }',
-      '        }',
-      '        if (i32(mapperUBO.SlabType) == 2) {',
-      '          rawValue = rawValue / f32(numSlices);',
-      '        }',
-      '      }'
-    );
-  }
-
-  lines.push(
+    `      var rawValue: vec4<f32> = ${rawSample};`,
+    ...(model.renderable.getSlabThickness() > 0.0
+      ? buildSlabSampleLines(model)
+      : []),
     '      computedColor = rawValue;',
     '      //VTK::Image::Sample',
-    '    }'
-  );
-
-  return lines;
+    '    }',
+  ];
 }
 
 function buildOrderedInputIndices(numberOfComponents, labelRows) {
@@ -1110,8 +1093,11 @@ function vtkWebGPUImageResliceMapper(publicAPI, model) {
     );
 
     const spacing = model.currentInput.getSpacing();
-    const sampleStep = 0.5 * Math.min(spacing[0], spacing[1], spacing[2]);
-    model.UBO.setValue('SlabThickness', mapper.getSlabThickness());
+    const sampleStep = 0.5 * Math.min(...spacing.map(Math.abs));
+    // The march stops where it leaves the image; an infinite thickness would
+    // turn the shader's step count into NaN.
+    const slabThickness = Math.min(mapper.getSlabThickness(), 1e30);
+    model.UBO.setValue('SlabThickness', slabThickness);
     model.UBO.setValue('SlabType', mapper.getSlabType());
     model.UBO.setValue('SlabTrapezoid', mapper.getSlabTrapezoidIntegration());
     model.UBO.setValue('SlabSampleStep', sampleStep);
@@ -1242,12 +1228,10 @@ function vtkWebGPUImageResliceMapper(publicAPI, model) {
     const fDesc = pipeline.getShaderDescription('fragment');
     let code = fDesc.getCode();
     const imageState = publicAPI.getImageState();
-    const numInputs = model.currentValidInputs.length;
     const samplingCtx = buildShaderSamplingContext(model.dimensions);
-    const multiInputSampleExpr = (worldPosExpr) =>
-      buildMultiInputSampleExpr(model, numInputs, worldPosExpr);
 
-    const decLines = getSlabCompositeDecLines();
+    const decLines =
+      model.renderable.getSlabThickness() > 0.0 ? getSlabDecLines() : [];
     if (imageState.useLabelOutline && usesSlabLabelOutline(model)) {
       decLines.push(...getSlabLabelOutlineDecLines());
     }
@@ -1260,7 +1244,7 @@ function vtkWebGPUImageResliceMapper(publicAPI, model) {
     code = vtkWebGPUShaderCache.substitute(
       code,
       '//VTK::Image::Sample',
-      buildInitialImageSampleLines(model, samplingCtx, multiInputSampleExpr)
+      buildInitialImageSampleLines(model, samplingCtx)
     ).result;
 
     switch (imageState.textureChannelMode) {
