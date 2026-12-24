@@ -8,11 +8,17 @@ export interface IImageMarchingCubesInitialValues {
   contourValue?: number;
   computeNormals?: boolean;
   mergePoints?: boolean;
+  applyDirection?: boolean;
 }
 
 type vtkImageMarchingCubesBase = vtkObject & vtkAlgorithm;
 
 export interface vtkImageMarchingCubes extends vtkImageMarchingCubesBase {
+  /**
+   * Get whether the output is rotated by the direction of the input image.
+   */
+  getApplyDirection(): boolean;
+
   /**
    * Get whether point normals are interpolated from the scalar gradient.
    */
@@ -150,6 +156,14 @@ export interface vtkImageMarchingCubes extends vtkImageMarchingCubesBase {
    * @param outData
    */
   requestData(inData: any, outData: any): void;
+
+  /**
+   * Set whether the points and normals of the output are rotated by the
+   * direction of the input image. It is off by default: the output is then
+   * aligned with the image axes (origin + index * spacing).
+   * @param {Boolean} applyDirection
+   */
+  setApplyDirection(applyDirection: boolean): boolean;
 
   /**
    * Set whether point normals are interpolated from the scalar gradient.
