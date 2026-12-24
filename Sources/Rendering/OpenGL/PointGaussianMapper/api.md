@@ -14,8 +14,10 @@ radius, rotation and opacity buffers.
 A buffer is uploaded again only when its own source changes, so settings that
 only reach uniforms or shaders (bound scale, low-pass matrix, emissive, splat
 shader code, and the scale factor while it stays non-zero) upload nothing.
-After editing an array in place, call its `modified()`, or the polydata's,
-which uploads every buffer again.
+After editing an array in place, call its `dataChange()`, which also renews the
+range that the bounds, the coordinate shift and the choice between the opaque
+and the translucent pass depend on; `modified()` is enough while the range stays
+the same. The polydata's `modified()` uploads every buffer again.
 
 An optional `pointOrder` on the Core mapper selects indexed splat rendering for
 input without verts cells. It is a one-component `vtkDataArray` backed by
@@ -31,13 +33,14 @@ sort from back to front. This option does not change the default translucent
 pass or perform sorting. Each attribute and the order must fit within the
 device's maximum two-dimensional texture size.
 
-An optional `directColorArray` names four-component Float32 RGBA point data.
-It bypasses scalar mapping and byte conversion while scalar visibility is on,
+An optional `directColorArray` names four-component Float32 RGBA point data. It
+bypasses scalar mapping and byte conversion while scalar visibility is on,
 retaining the RGB range required by reconstructed appearance. The source must
-supply one tuple per input point; `opacityArray`, when present, still replaces
-its alpha. The renderer does not infer the reconstruction color space or a
-blending policy. A normalized render target requires premultiplied shader output
-and a source blend factor of one to avoid clamping colors before alpha blending.
+supply one tuple per input point, otherwise drawing throws; `opacityArray`, when
+present, still replaces its alpha. The renderer does not infer the
+reconstruction color space or a blending policy. A normalized render target
+requires premultiplied shader output and a source blend factor of one to avoid
+clamping colors before alpha blending.
 
 Indexed rendering accepts complete changed-tuple history through
 `setPointAttributeUpdateRanges`. After in-place edits, call each source array's

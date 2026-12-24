@@ -65,6 +65,7 @@ export type vtkPointGaussianMapper = vtkMapper & {
   /**
    * Bind caller-owned textures for the current pointOrder. The caller keeps
    * them alive, validates the ids, and publishes both together before paint.
+   * Pass null to draw the input data again, which uploads it in full.
    */
   setPreparedPointTextures(textures: PreparedPointTextures | null): void;
   getPreparedPointTextures(): PreparedPointTextures | null;
@@ -107,6 +108,7 @@ export type vtkPointGaussianMapper = vtkMapper & {
   /**
    * Use a named four-component Float32 point-data array directly as RGBA,
    * bypassing scalar mapping and byte conversion while scalar visibility is on.
+   * Drawing throws unless the array exists and has a tuple for each point.
    * RGB values retain their floating-point range. The caller supplies color
    * space and composition policy; normalized targets need premultiplied alpha
    * to preserve color range before blending. OpacityArray, when specified,
