@@ -289,8 +289,14 @@ function vtkWebGPUStickMapper(publicAPI, model) {
       };
       // xyz v1 v2 v3
       const tmpVBO = new Float32Array(numPoints * 3);
-      for (let i = 0; i < tmpVBO.length; ++i) {
-        tmpVBO[i] = pointArray[i] + shift[i % 3];
+
+      let pointIdx = 0;
+      let vboIdx = 0;
+      for (let id = 0; id < numPoints; ++id) {
+        pointIdx = id * 3;
+        tmpVBO[vboIdx++] = pointArray[pointIdx] + shift[0];
+        tmpVBO[vboIdx++] = pointArray[pointIdx + 1] + shift[1];
+        tmpVBO[vboIdx++] = pointArray[pointIdx + 2] + shift[2];
       }
       buffRequest.nativeArray = tmpVBO;
       const buff = device.getBufferManager().getBuffer(buffRequest);

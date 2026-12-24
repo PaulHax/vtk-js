@@ -189,13 +189,22 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
       // xyz v1 v2 v3
       const tmpVBO = new Float32Array(3 * numPoints * 3);
 
+      let pointIdx = 0;
       let vboIdx = 0;
       for (let id = 0; id < numPoints; ++id) {
-        for (let corner = 0; corner < 3; ++corner) {
-          for (let axis = 0; axis < 3; ++axis) {
-            tmpVBO[vboIdx++] = pointArray[id * 3 + axis] + shift[axis];
-          }
-        }
+        pointIdx = id * 3;
+        const x = pointArray[pointIdx] + shift[0];
+        const y = pointArray[pointIdx + 1] + shift[1];
+        const z = pointArray[pointIdx + 2] + shift[2];
+        tmpVBO[vboIdx++] = x;
+        tmpVBO[vboIdx++] = y;
+        tmpVBO[vboIdx++] = z;
+        tmpVBO[vboIdx++] = x;
+        tmpVBO[vboIdx++] = y;
+        tmpVBO[vboIdx++] = z;
+        tmpVBO[vboIdx++] = x;
+        tmpVBO[vboIdx++] = y;
+        tmpVBO[vboIdx++] = z;
       }
       buffRequest.nativeArray = tmpVBO;
       const buff = model.device.getBufferManager().getBuffer(buffRequest);
