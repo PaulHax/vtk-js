@@ -588,6 +588,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
       needRebuild ||
       model.lastHaveSeenDepthRequest !== model.haveSeenDepthRequest ||
       cellBO.getProgram()?.getHandle() === 0 ||
+      cellBO.getShaderSourceTime().getMTime() < publicAPI.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.renderable.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.currentInput.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() <
@@ -958,7 +959,12 @@ function vtkOpenGLImageMapper(publicAPI, model) {
 
     publicAPI.invokeEvent({ type: 'StartEvent' });
     model.renderable.update();
-    model.currentInput = model.renderable.getCurrentImage();
+    const image = model.renderable.getCurrentImage();
+    // A filter can return an output that is older than the buffers
+    if (model.currentInput !== image) {
+      model.currentInput = image;
+      publicAPI.modified();
+    }
     publicAPI.invokeEvent({ type: 'EndEvent' });
 
     if (!model.currentInput) {

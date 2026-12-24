@@ -144,7 +144,12 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
       return;
     }
 
-    model.currentImageDataInput = model.renderable.getInputData(0);
+    const image = model.renderable.getInputData(0);
+    // A filter can return an output that is older than the buffers
+    if (model.currentImageDataInput !== image) {
+      model.currentImageDataInput = image;
+      publicAPI.modified();
+    }
     model.currentCenterlineInput = model.renderable.getOrientedCenterline();
 
     publicAPI.renderPieceStart(ren, prop);

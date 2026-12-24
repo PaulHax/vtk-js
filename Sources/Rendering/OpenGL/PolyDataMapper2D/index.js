@@ -79,7 +79,12 @@ function vtkOpenGLPolyDataMapper2D(publicAPI, model) {
     if (!model.renderable.getStatic()) {
       model.renderable.update();
     }
-    model.currentInput = model.renderable.getInputData();
+    const input = model.renderable.getInputData();
+    // A filter can return an output that is older than the buffers
+    if (model.currentInput !== input) {
+      model.currentInput = input;
+      publicAPI.modified();
+    }
     publicAPI.invokeEvent(EndEvent);
 
     if (!model.currentInput) {
@@ -145,6 +150,7 @@ function vtkOpenGLPolyDataMapper2D(publicAPI, model) {
     // input modified
     // light complexity changed
     if (
+      cellBO.getShaderSourceTime().getMTime() < publicAPI.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.renderable.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.currentInput.getMTime()
     ) {

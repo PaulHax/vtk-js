@@ -39,7 +39,12 @@ function vtkOpenGLGlyph3DMapper(publicAPI, model) {
     if (!model.renderable.getStatic()) {
       model.renderable.update();
     }
-    model.currentInput = model.renderable.getInputData(1);
+    const input = model.renderable.getInputData(1);
+    // A filter can return an output that is older than the buffers
+    if (model.currentInput !== input) {
+      model.currentInput = input;
+      publicAPI.modified();
+    }
     publicAPI.invokeEvent(EndEvent);
 
     if (!model.currentInput) {

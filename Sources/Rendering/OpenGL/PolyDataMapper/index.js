@@ -1100,6 +1100,7 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     // render pass shader replacement changed
     if (
       model.lastHaveSeenDepthRequest !== model.haveSeenDepthRequest ||
+      cellBO.getShaderSourceTime().getMTime() < publicAPI.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.renderable.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.currentInput.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() <
@@ -1734,7 +1735,12 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     if (!model.renderable.getStatic()) {
       model.renderable.update();
     }
-    model.currentInput = model.renderable.getInputData();
+    const input = model.renderable.getInputData();
+    // A filter can return an output that is older than the buffers
+    if (model.currentInput !== input) {
+      model.currentInput = input;
+      publicAPI.modified();
+    }
     publicAPI.invokeEvent(EndEvent);
 
     if (!model.currentInput) {

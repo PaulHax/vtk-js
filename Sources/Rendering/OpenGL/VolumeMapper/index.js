@@ -1507,7 +1507,16 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
 
     // Get the valid image data inputs
     model.renderable.update();
+    const previousInputs = model.currentValidInputs;
     model.currentValidInputs = getDrawableInputs(model.renderable);
+    // A filter can return an output that is older than the buffers
+    if (
+      model.currentValidInputs.some(
+        ({ imageData }, i) => imageData !== previousInputs?.[i]?.imageData
+      )
+    ) {
+      publicAPI.modified();
+    }
     let newNumberOfLights = 0;
     if (model.currentValidInputs.length > 0) {
       const volumeProperties = actor.getProperties();
