@@ -52,7 +52,7 @@ export interface vtkTimeStepBasedAnimationHandler extends vtkObject {
    * @param scene the scene items
    * @param originalMetadata metadata holding the base camera parameters
    * @param applySettings callback applying settings to a scene item
-   * @param renderer the renderer
+   * @param renderer the renderer to register
    */
   setScene(
     scene: IAnimationSceneItem[],
