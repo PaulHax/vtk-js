@@ -6,6 +6,7 @@ function vtkExternalContextRenderer(publicAPI, model) {
 
   const superSetSelector = publicAPI.setSelector;
   const superClear = publicAPI.clear;
+  const superZBufferPass = publicAPI.zBufferPass;
 
   // Called before a selector draws and after it has read the result
   publicAPI.setSelector = (selector) => {
@@ -27,6 +28,15 @@ function vtkExternalContextRenderer(publicAPI, model) {
     gl.scissor(ts.lowerLeftU, ts.lowerLeftV, ts.usize, ts.vsize);
     gl.viewport(ts.lowerLeftU, ts.lowerLeftV, ts.usize, ts.vsize);
     gl.enable(gl.DEPTH_TEST);
+  };
+
+  // The translucent pass empties its framebuffer itself
+  publicAPI.opaqueZBufferPass = superZBufferPass;
+  publicAPI.zBufferPass = (prepass) => {
+    if (prepass) {
+      model.beforeDepthCapture?.(model.renderable);
+    }
+    superZBufferPass(prepass);
   };
 }
 

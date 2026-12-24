@@ -180,6 +180,30 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   }
 );
 
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([[false], [true]])(
+  'Test a selection of renderers that preserve their buffers, autoClear %s',
+  async (autoClear) => {
+    const gc = testUtils.createGarbageCollector();
+    const { externalWindow, renderer } = createExternalContextWindow(gc);
+    externalWindow.setAutoClear(autoClear);
+    renderer.setPreserveColorBuffer(true);
+    renderer.setPreserveDepthBuffer(true);
+    renderer.getActiveCamera().setClippingRange(0.1, 10);
+    externalWindow.renderExternal();
+    externalWindow.getSelector().setCaptureZValues(true);
+
+    // The cone behind its old place, where the last selection was in front
+    const [cone] = renderer.getActors();
+    const [before] = await selectAt(externalWindow, renderer, 200, 200);
+    cone.setPosition(0, 0, -1);
+    const [after] = await selectAt(externalWindow, renderer, 200, 200);
+    expect(after.prop).toBe(cone);
+    expect(after.worldPosition[2]).toBeCloseTo(before.worldPosition[2] - 1, 1);
+
+    gc.releaseResources();
+  }
+);
+
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'Test a widget manager on the canvas of a host',
   async () => {

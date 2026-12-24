@@ -75,11 +75,11 @@ function resetScissorToGLDefault(gl) {
 }
 
 // Empties a framebuffer of vtk.js
-function clearFramebuffer(gl) {
+function clearFramebuffer(gl, color) {
   gl.disable(gl.SCISSOR_TEST);
   gl.colorMask(true, true, true, true);
   gl.depthMask(true);
-  gl.clearColor(0, 0, 0, 0);
+  gl.clearColor(...color);
   gl.clearDepth(1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 }
@@ -209,6 +209,7 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   // Set when the next traversal is that of a selector
   let selecting = false;
   let drawing = false;
+  let depthCaptured = false;
   const superGet3DContext = publicAPI.get3DContext;
   const superTraverseAllPasses = publicAPI.traverseAllPasses;
 
@@ -232,6 +233,7 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   function draw() {
     const nested = drawing;
     drawing = true;
+    depthCaptured = false;
     try {
       // A pass can create its framebuffer before a delegate builds the nodes,
       // which is when a window initializes itself
@@ -250,7 +252,7 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
     selecting = false;
     holdsRequests = true;
     try {
-      clearFramebuffer(model.context);
+      clearFramebuffer(model.context, [0, 0, 0, 0]);
       draw();
     } finally {
       holdsRequests = held;
@@ -272,11 +274,25 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
     selecting = !!selector;
   }
 
-  publicAPI
-    .getViewNodeFactory()
-    .registerOverride('vtkRenderer', () =>
-      vtkExternalContextRenderer.newInstance({ selectorChanged })
-    );
+  // The depth that the last frame captured belongs to a picture that the host
+  // has replaced, so even a renderer that preserves its buffers starts anew.
+  function beforeDepthCapture(renderer) {
+    if (
+      !depthCaptured &&
+      (renderer.getPreserveColorBuffer() || renderer.getPreserveDepthBuffer())
+    ) {
+      // The color holds the depth, with the far plane at 1 in the red channel
+      clearFramebuffer(model.context, [1, 0, 0, 1]);
+    }
+    depthCaptured = true;
+  }
+
+  publicAPI.getViewNodeFactory().registerOverride('vtkRenderer', () =>
+    vtkExternalContextRenderer.newInstance({
+      selectorChanged,
+      beforeDepthCapture,
+    })
+  );
 
   // Every vtk-side render request — interactor forceRender, widget updates,
   // renderWindow.render() — reaches this view as a traverseAllPasses call.
