@@ -93,17 +93,13 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     }
   };
 
-  let contextGeneration;
   function ensureContext() {
-    const window = model._openGLRenderWindow;
-    const ctx = window.getContext();
-    const generation = window.getGraphicsResourceGeneration();
-    if (model.context !== ctx || contextGeneration !== generation) {
+    const ctx = model._openGLRenderWindow.getContext();
+    if (model.context !== ctx) {
       if (model.context) publicAPI.releaseGraphicsResources();
       model.context = ctx;
-      contextGeneration = generation;
       for (let i = primTypes.Start; i < primTypes.End; i++) {
-        model.primitives[i].setOpenGLRenderWindow(window);
+        model.primitives[i].setOpenGLRenderWindow(model._openGLRenderWindow);
       }
     }
   }

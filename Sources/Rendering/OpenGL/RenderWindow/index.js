@@ -437,6 +437,16 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
   publicAPI.get2DContext = (options = {}) =>
     model.canvas.getContext('2d', options);
 
+  function removeRendererNodes(windowNode) {
+    windowNode.getChildren().forEach((child) => {
+      if (child.isA('vtkOpenGLRenderWindow')) {
+        removeRendererNodes(child);
+      } else {
+        windowNode.removeNode(child);
+      }
+    });
+  }
+
   let graphicsResourceGeneration = 0;
   publicAPI.getGraphicsResourceGeneration = () => graphicsResourceGeneration;
   publicAPI.restoreContext = () => {
@@ -444,6 +454,11 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     if (!gl) return;
     graphicsResourceGeneration += 1;
     publicAPI.releaseGraphicsResources();
+    // Every node may hold objects of the lost context, so the next render
+    // starts with new ones.
+    removeRendererNodes(publicAPI);
+    model.cullFaceEnabled = false;
+    model.cullFaceMode = null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.depthMask(true);
     gl.blendFuncSeparate(

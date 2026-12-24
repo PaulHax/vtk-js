@@ -336,7 +336,9 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
   setContext2D(context2D: Nullable<CanvasRenderingContext2D>): boolean;
 
   /**
-   *
+   * Forget everything that a lost WebGL context held, so that the next render
+   * creates it again. A view that manages its canvas calls this when the
+   * context is restored; otherwise the owner of the canvas has to call it.
    */
   restoreContext(): void;
 

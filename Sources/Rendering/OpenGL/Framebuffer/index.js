@@ -11,6 +11,8 @@ function vtkFramebuffer(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkFramebuffer');
 
+  let generation = 0;
+
   function releaseOwnedColorBuffer() {
     model.ownedColorBuffer?.delete();
     model.ownedColorBuffer = null;
@@ -123,6 +125,7 @@ function vtkFramebuffer(publicAPI, model) {
     model.glFramebuffer = gl.createFramebuffer();
     model.glFramebuffer.width = width;
     model.glFramebuffer.height = height;
+    generation = model._openGLRenderWindow.getGraphicsResourceGeneration();
     if (wasSaved) {
       // the saved binding named the framebuffer this call just deleted
       model.previousDrawBinding = model.glFramebuffer;
@@ -269,7 +272,13 @@ function vtkFramebuffer(publicAPI, model) {
   };
 
   publicAPI.getSize = () => {
-    if (model.glFramebuffer == null) return null;
+    if (
+      model.glFramebuffer == null ||
+      // lost with an earlier state of the context
+      generation !== model._openGLRenderWindow.getGraphicsResourceGeneration()
+    ) {
+      return null;
+    }
     return [model.glFramebuffer.width, model.glFramebuffer.height];
   };
 
