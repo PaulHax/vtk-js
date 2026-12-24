@@ -28,7 +28,8 @@ resulting view widget to the view.
 
 ## removeWidget(widgetFactory)
 
-Removes the view widgets associated with a given widget factory.
+Removes the view widgets associated with a given widget factory. A widget can be
+removed at any time, also while it has the focus or is being dragged.
 
 ## grabFocus(widgetFactory)
 
