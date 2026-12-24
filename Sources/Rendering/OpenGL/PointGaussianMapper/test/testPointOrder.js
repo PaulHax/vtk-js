@@ -6,6 +6,7 @@ import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper';
 import vtkForwardPass from 'vtk.js/Sources/Rendering/OpenGL/ForwardPass';
+import { createPointTextureBank } from 'vtk.js/Sources/Rendering/OpenGL/PointGaussianMapper/dataTextures';
 import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import {
   attributeIds,
@@ -301,6 +302,61 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     scene.renderWindow.render();
     expect(tracker.count()).toBe(ordinaryObjects);
     expect((await capture(scene)).data).toEqual(before.data);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'vtkPointGaussianMapper draws its input again once prepared textures are removed',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const scene = createScene(
+      gc,
+      vtkPointGaussianMapper.newInstance({
+        emissive: false,
+        anisotropic: true,
+        scaleFactor: 0.15,
+        splatShaderCode: DISC,
+        pointOrder: gc.registerResource(orderArray([0])),
+      }),
+      createPolyData(gc, [0, 0, 0], [255, 0, 0]),
+      60
+    );
+    lookDownZ(scene.renderer, 1.5);
+    const { mapper, polyData, view } = scene;
+    const centre = async () => rgbaAt(await capture(scene), 30, 30).slice(0, 3);
+    expect(await centre()).toEqual([255, 0, 0]);
+
+    const bank = createPointTextureBank(view);
+    [
+      ['pointPositions', 3, [0, 0, 0]],
+      ['pointColors', 4, [0, 0, 1, 1]],
+      ['pointRadius', 3, [1, 1, 1]],
+      ['pointRotation', 4, [1, 0, 0, 0]],
+    ].forEach(([name, components, values]) =>
+      bank.write(name, Float32Array.from(values), components, 1, 0, 1)
+    );
+    bank.write('pointOrder', Uint32Array.of(0), 1, 1, 0, 1);
+    mapper.setPreparedPointTextures({
+      window: view,
+      context: view.getContext(),
+      generation: view.getGraphicsResourceGeneration(),
+      maximumId: 0,
+      bind: bank.bind,
+      unbind: bank.unbind,
+    });
+    expect(await centre()).toEqual([0, 0, 255]);
+
+    polyData
+      .getPointData()
+      .getScalars()
+      .setData(Uint8Array.of(0, 255, 0), 3);
+    expect(await centre(), 'prepared textures hide the input').toEqual([
+      0, 0, 255,
+    ]);
+    mapper.setPreparedPointTextures(null);
+    bank.release();
+    expect(await centre()).toEqual([0, 255, 0]);
     gc.releaseResources();
   }
 );

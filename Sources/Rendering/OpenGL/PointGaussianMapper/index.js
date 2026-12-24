@@ -678,6 +678,8 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
       ordered: !!pointOrder,
       selection: [
         !!pointOrder,
+        // Prepared textures stand in for every buffer.
+        !!(pointOrder && preparedTextures()),
         poly.getPoints().getNumberOfPoints(),
         ...objectKey(getVerts(poly)),
       ],
