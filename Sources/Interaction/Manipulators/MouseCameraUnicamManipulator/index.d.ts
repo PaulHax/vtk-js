@@ -5,7 +5,7 @@ import vtkCompositeMouseManipulator, {
   ICompositeMouseManipulatorInitialValues,
 } from '../CompositeMouseManipulator';
 import { vtkObject } from '../../../interfaces';
-import { Vector3 } from '../../../types';
+import { RGBColor, Vector3 } from '../../../types';
 
 export interface vtkMouseCameraUnicamManipulator
   extends
@@ -52,7 +52,7 @@ export interface vtkMouseCameraUnicamManipulator
   /**
    * Reads the focus sphere color of the delegate rotate manipulator.
    */
-  getFocusSphereColor(): void;
+  getFocusSphereColor(): RGBColor;
 
   /**
    * Sets the focus sphere color of the delegate rotate manipulator.

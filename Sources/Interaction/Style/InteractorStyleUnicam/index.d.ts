@@ -1,7 +1,7 @@
 import vtkInteractorStyleManipulator, {
   IInteractorStyleManipulatorInitialValues,
 } from '../InteractorStyleManipulator';
-import { Vector3 } from '../../../types';
+import { RGBColor, Vector3 } from '../../../types';
 
 export interface vtkInteractorStyleUnicam extends vtkInteractorStyleManipulator {
   /**
@@ -44,7 +44,7 @@ export interface vtkInteractorStyleUnicam extends vtkInteractorStyleManipulator 
   /**
    * Reads the focus sphere color of the unicam manipulator.
    */
-  getFocusSphereColor(): void;
+  getFocusSphereColor(): RGBColor;
 
   /**
    * Sets the focus sphere color of the unicam manipulator.
