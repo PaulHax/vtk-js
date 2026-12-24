@@ -331,6 +331,35 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'shades a parallel view the same from any distance',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const scene = await buildScene(resources, { parallel: true });
+      const lighting = resources.registerResource(
+        vtkWebGPUEDLPass.newInstance({ strength: 0.2 })
+      );
+      scene.forwardPass.setPostOpaquePasses(scene.renderer, [lighting]);
+      // The planes slope away from the camera.
+      const shadeFrom = (distance) => {
+        const camera = scene.renderer.getActiveCamera();
+        camera.setPosition(0.36 * distance, -0.48 * distance, 0.8 * distance);
+        camera.setClippingRange(distance - 4, distance + 4);
+        return scene.render();
+      };
+      const near = await shadeFrom(5);
+      const far = await shadeFrom(50000);
+      const differing = near.data.filter(
+        (value, index) => Math.abs(value - far.data[index]) > 2
+      );
+      expect(differing.length).toBe(0);
+    } finally {
+      resources.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'uses the camera of each renderer that shares the pass',
   async () => {
     const resources = testUtils.createGarbageCollector();

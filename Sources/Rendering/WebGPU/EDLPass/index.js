@@ -74,8 +74,8 @@ fn main(
   let clipOrigin = vec2f(-1.0, 1.0) - lowerBound * clipPerPixel;
   let center = vec4f(
     input.fragPos.xy * clipPerPixel + clipOrigin, pixelDepth, 1.0);
-  let eyeZ = eyeDepth(center, input.viewZ, input.viewW);
-  let logEyeZ = log(max(eyeZ, 1e-30));
+  let logEyeZ =
+    log(max(eyeDepth(center, input.viewZ, input.viewW), 1e-30));
   let sampleRadius = max(vec2f(1.0), mapperUBO.radius * renderScale);
   let directionStep = 8u / mapperUBO.neighbourCount;
 
@@ -90,13 +90,15 @@ fn main(
     let neighbor = vec4f(
       (vec2f(samplePixel) + vec2f(0.5)) * clipPerPixel + clipOrigin,
       depth, 1.0);
-    let neighborZ = eyeDepth(neighbor, input.viewZ, input.viewW);
-    // Normalize by view height only for parallel cameras.
+    // Normalize by view height only for parallel cameras. Their w is constant,
+    // and subtracting the positions first stays exact far from the camera.
     var depthGap = 0.0;
     if (isPerspective) {
-      depthGap = logEyeZ - log(max(neighborZ, 1e-30));
+      depthGap = logEyeZ -
+        log(max(eyeDepth(neighbor, input.viewZ, input.viewW), 1e-30));
     } else {
-      depthGap = (eyeZ - neighborZ) / frustumHeight;
+      depthGap = dot(input.viewZ, neighbor - center) /
+        (input.viewW.w * frustumHeight);
     }
     let distance = length(vec2f(samplePixel - pixel) / renderScale);
     response += max(0.0, depthGap) / distance;
