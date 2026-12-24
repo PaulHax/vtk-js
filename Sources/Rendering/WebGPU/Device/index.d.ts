@@ -35,7 +35,7 @@ export type WebGPUDeviceLostEvent = {
 
 export interface IWebGPUDeviceInitialValues {
   handle?: GPUDevice;
-  pipelines?: Record<string, unknown>;
+  _pipelines?: Record<string, unknown>;
   shaderCache?: unknown;
   bindGroupLayouts?: unknown[];
   bufferManager?: vtkWebGPUBufferManager;

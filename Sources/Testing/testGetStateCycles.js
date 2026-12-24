@@ -127,3 +127,11 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(state.vtkClass).toBe('vtkOpenGLRenderWindow');
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test JSON.stringify of a rendered WebGPU view',
+  async () => {
+    const state = JSON.parse(await stringifyRenderedView('WebGPU'));
+    expect(state.vtkClass).toBe('vtkWebGPURenderWindow');
+  }
+);
