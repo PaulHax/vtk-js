@@ -101,7 +101,11 @@ function vtkOpenGLTexture(publicAPI, model) {
       sampler !== null &&
       wantsMipmaps &&
       (hasCompressedData ? completeCompressedChain : sourceAllowsMipmaps());
-    if (hasCompressedData || (sampler && !samplerMipmaps)) {
+    // _mipmapStorage without a sampler: the chain was made for a removed one
+    if (
+      hasCompressedData ||
+      (sampler ? !samplerMipmaps : model._mipmapStorage)
+    ) {
       publicAPI.setGenerateMipmap(false);
     }
     if (sampler) {

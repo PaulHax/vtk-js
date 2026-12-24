@@ -121,8 +121,13 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
   'draws the mip levels of %s for a mipmap filter (resizable: %s)',
   (source, resizable) => {
     const gc = testUtils.createGarbageCollector();
-    const texture = gc.registerResource(vtkTexture.newInstance({ resizable }));
+    const texture = gc.registerResource(
+      vtkTexture.newInstance({ resizable, interpolate: true })
+    );
     SOURCES[source](texture, gc);
+    const draw = createTexturedSquare(gc, texture);
+    const withoutSampler = draw();
+
     const sampler = {
       magFilter: 'nearest',
       minFilter: 'nearest',
@@ -130,13 +135,15 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
       wrapT: 'repeat',
     };
     texture.setSampler(sampler);
-    const draw = createTexturedSquare(gc, texture);
     expect([0, 255]).toContain(centerPixel(draw())[0]);
 
     texture.setSampler({ ...sampler, minFilter: 'nearest-mipmap-nearest' });
     const [red] = centerPixel(draw());
     expect(red).toBeGreaterThan(100);
     expect(red).toBeLessThan(155);
+
+    texture.setSampler(null);
+    expect(countDifferingPixels(draw(), withoutSampler)).toBe(0);
     gc.releaseResources();
   }
 );
