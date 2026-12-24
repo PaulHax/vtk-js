@@ -581,6 +581,62 @@ webgpuIt(
   }
 );
 
+// The same object, which adds the name of each member that is read to a set.
+function recordReads(object, reads) {
+  return new Proxy(object, {
+    get(target, name) {
+      reads.add(name);
+      return target[name];
+    },
+  });
+}
+
+webgpuIt(
+  'WebGPU meshes prepare nothing in a frame without changes, and after an edit only what it concerns',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const { actor, polyData } = scene;
+      const property = actor.getProperty();
+      const reads = new Set();
+      actor.setProperty(recordReads(property, reads));
+      actor.setMapper(recordReads(scene.mapper, reads));
+
+      // One getter that only this part of the preparation reads
+      const parts = {
+        inputs: 'getRepresentation',
+        textures: 'getRoughnessTexture',
+        vertices: 'getScalarMode',
+        uniforms: 'getRoughness',
+        pipeline: 'getAlphaMode',
+      };
+      const prepare = async (edit, expected) => {
+        edit();
+        reads.clear();
+        expectRGB(await scene.rgbAt(), expected);
+        return Object.keys(parts).filter((part) => reads.has(parts[part]));
+      };
+
+      const all = Object.keys(parts);
+      expect(await prepare(() => {}, RED)).toEqual(all);
+      expect(await prepare(() => {}, RED)).toEqual([]);
+      expect(await prepare(() => scene.camera.azimuth(5), RED)).toEqual([]);
+      expect(await prepare(() => actor.setScale(0.1, 1, 1), RED)).toEqual([
+        'inputs',
+      ]);
+      expect(await prepare(() => property.setColor(0, 1, 0), GREEN)).toEqual([
+        'inputs',
+        'textures',
+        'uniforms',
+        'pipeline',
+      ]);
+      expect(
+        await prepare(() => polyData.getPoints().modified(), GREEN)
+      ).toEqual(['inputs', 'vertices', 'pipeline']);
+      expect(await prepare(() => {}, GREEN)).toEqual([]);
+    });
+  }
+);
+
 webgpuIt(
   'WebGPU meshes draw their edges the same after a point selection',
   async () => {

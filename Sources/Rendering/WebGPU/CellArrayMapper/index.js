@@ -1101,8 +1101,6 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     inputs[n++] = model.primitiveType;
     inputs[n++] = model.cellOffset;
     inputs[n++] = mapper;
-    // This time includes the lookup table.
-    inputs[n++] = mapper.getMTime();
     inputs[n++] = mapper.getColorMapColors?.();
     inputs[n++] = mapper.getColorCoordinates?.();
     inputs[n++] = representation;
@@ -1111,6 +1109,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     inputs[n++] = shift[0];
     inputs[n++] = shift[1];
     inputs[n++] = shift[2];
+    // This time includes the lookup table.
+    inputs[n] = mapper.getMTime();
     if (haveInputsChanged(model.vertexInputs)) {
       // handle per primitive type
       model.usage = publicAPI.getUsage(representation, model.primitiveType);
@@ -1122,6 +1122,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
         vbo.getSizeInBytes() / vbo.getStrideInBytes()
       );
       publicAPI.setTopology(publicAPI.getTopologyFromUsage(model.usage));
+      // The first use gives a mapper its lookup table.
+      inputs[n] = mapper.getMTime();
       keepInputs(model.vertexInputs);
       model.buffersVersion++;
     }
@@ -1140,9 +1142,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   }
 
   // Everything that prepareToDraw reads for one encoder and does not change
-  // itself. The actor mtime includes its property and backface property, but
-  // an actor does not count as modified when it is given a property object
-  // that it had before.
+  // itself. An actor does not count as modified when it is given a property
+  // object that it had before.
   function readDrawInputs(inputs, renderEncoder) {
     const { actor } = model;
     const mapper = model.renderable;
@@ -1162,12 +1163,10 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     inputs[n++] = model.primitiveType;
     inputs[n++] = model.cellOffset;
     inputs[n++] = mapper;
-    inputs[n++] = mapper.getMTime();
     inputs[n++] = mapper.getClippingPlanesMTime();
     inputs[n++] = mapper.getColorMapColors?.();
     inputs[n++] = mapper.getColorCoordinates?.();
     inputs[n++] = mapper.getColorTextureMap?.();
-    inputs[n++] = actor.getMTime();
     inputs[n++] = actor.getProperty();
     inputs[n++] = actor.getBackfaceProperty?.();
     inputs[n++] = renderer;
@@ -1181,10 +1180,14 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     return n;
   }
 
-  // The state that prepareToDraw changes itself, some of it for all encoders,
-  // so that a preparation for another encoder in between does not go unnoticed.
+  // What prepareToDraw changes itself, some of it for all encoders, so that a
+  // preparation for another encoder in between does not go unnoticed. The
+  // first use gives a mapper its lookup table and an actor its property. The
+  // time of an actor includes those of its property and backface property.
   function readDrawState(inputs, start) {
     let n = start;
+    inputs[n++] = model.renderable.getMTime();
+    inputs[n++] = model.actor.getMTime();
     inputs[n++] = publicAPI.getMTime();
     inputs[n++] = model.SSBO;
     inputs[n++] = model.additionalBindables;
