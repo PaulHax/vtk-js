@@ -41,6 +41,8 @@ const { vtkErrorMacro, vtkWarningMacro } = macro;
 // A bound array must contain at least one element even when ids are implicit.
 const IMPLICIT_ORDER = Uint32Array.of(0);
 const NO_PAGE_OFFSETS = new Float32Array(4);
+// The node and the frame that used a caller's sorter last.
+const sorterUses = new WeakMap();
 
 // Draw ranges as [firstSlot, count] pairs from flat [page, firstTuple, count]
 // triples, which must stay inside allocated pages. Ranges that continue one
@@ -233,6 +235,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let basisKey = null;
   const lastEye = new Float32Array(4);
   let depthSorter = null;
+  // The sorter that wrote the sort result: the mapper's own or the caller's.
+  let resultSorter = null;
   let sortResult = null;
   let sortKey = null;
   let compactRanges = null;
@@ -254,6 +258,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   function dropSortResult() {
     if (gpuOrderBound) splatOrder.setBuffer(null);
     gpuOrderBound = false;
+    resultSorter = null;
     sortResult = null;
     sortedSlots = null;
     sortKey = null;
@@ -273,8 +278,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   // maps it or copies it back to the CPU.
   publicAPI.getDepthSortResult = () => sortResult;
   publicAPI.getDepthSortScratchBytes = () =>
-    (sortPrepared?.gpuSort?.preparedSorter ?? depthSorter)?.getScratchBytes() ??
-    0;
+    (resultSorter ?? depthSorter)?.getScratchBytes() ?? 0;
 
   function detachPages() {
     if (pageStorage) splatData.setBuffer(null);
@@ -673,6 +677,20 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     basisKey = nextKey;
   }
 
+  // A caller's sorter holds one order, so it serves the first node that asks
+  // in a frame. Other nodes get none and sort in a workspace of their own.
+  function claimSorter(sorter, frame) {
+    if (!sorter) return undefined;
+    const last = sorterUses.get(sorter);
+    if (last && last.node !== publicAPI) {
+      // The order of this node was overwritten.
+      if (resultSorter === sorter) sortKey = null;
+      if (last.frame === frame) return undefined;
+    }
+    sorterUses.set(sorter, { node: publicAPI, frame });
+    return sorter;
+  }
+
   function updateDepthSort(prepared, actor, renderWindow) {
     const { storage, ranges, gpuSort } = prepared;
     try {
@@ -718,7 +736,10 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       ];
       nextSortKey.distanceRange = distanceRange;
       nextSortKey.eye = [...eye];
-      const preparedSorter = gpuSort.preparedSorter;
+      const preparedSorter = claimSorter(
+        gpuSort.preparedSorter,
+        renderWindow.getCommandEncoder()
+      );
       if (failedSort && failedSort !== gpuSort && depthSorter?.getFailure()) {
         depthSorter.release();
         depthSorter = null;
@@ -744,7 +765,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         );
         // Orders change only where distances cross, and two distances
         // change by at most twice the eye's movement.
-        const nearest = (preparedSorter ?? depthSorter)?.getNearestDistance();
+        const nearest = resultSorter?.getNearestDistance();
         if (
           moved === 0 ||
           (gpuSort.resortDistance > 0 &&
@@ -857,6 +878,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         return;
       }
       awaitingSort = false;
+      resultSorter = sorter;
       sortResult = { buffer, count: total, eye: [...eye] };
       sortedSlots = compactRanges.resolved;
       sortKey = nextSortKey;

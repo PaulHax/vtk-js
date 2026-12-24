@@ -197,9 +197,12 @@ directly and performs no CPU readback.
 
 A host that publishes `preparedSorter` creates it with `createDepthSorter`
 from `depthSorter.js` and prepares it with the counts and `keyBits` it will
-publish. The exported `getDepthSortScratchBytes(device, count, rangeCount,
-pageCount, keyBits)` from the same module returns the bytes such a workspace
-needs without allocating anything, so the host can choose `maxScratchBytes`
-or check whether a set of ranges fits before preparing. The mapper does not
-call it. When the budget allows, a growing workspace adds headroom beyond
-this size.
+publish. A sorter holds one order, so prepare one per actor and renderer. When
+several use the same sorter in a frame, only the first one gets it. The others
+create a workspace of their own, bounded by the same `maxScratchBytes`, and
+draw the CPU `order` or nothing until it is ready. The exported
+`getDepthSortScratchBytes(device, count, rangeCount, pageCount, keyBits)` from
+the same module returns the bytes such a workspace needs without allocating
+anything, so the host can choose `maxScratchBytes` or check whether a set of
+ranges fits before preparing. The mapper does not call it. When the budget
+allows, a growing workspace adds headroom beyond this size.

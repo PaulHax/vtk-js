@@ -388,6 +388,91 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'orders two renderers that share a caller-owned workspace',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+      const { storage, mapper, view, renderWindow, renderer, camera } = scene;
+      storage.allocatePage();
+      // Red is nearer to the first eye, blue to the second.
+      storage.writeTuples(
+        0,
+        0,
+        packGaussianTuples({
+          count: 2,
+          positions: [0, 0, 0.25, 0, 0, -0.25],
+          scales: [0.3, 0.3, 0.3, 0.3, 0.3, 0.3],
+          opacities: [0.5, 0.5],
+          colors: [1, 0, 0, 1, 0, 0, 1, 1],
+        })
+      );
+      const behind = gc.registerResource(
+        vtkRenderer.newInstance({ background: [0, 0, 0] })
+      );
+      renderWindow.addRenderer(behind);
+      behind.addActor(scene.actor);
+      lookDownZ(behind, 1).setPosition(0, 0, -10);
+      renderer.setViewport(0, 0, 0.5, 1);
+      behind.setViewport(0.5, 0, 1, 1);
+
+      const maxScratchBytes = 16 * 1024;
+      const sorter = await createReadySorter(
+        view,
+        storage,
+        [2, 1, 1],
+        maxScratchBytes
+      );
+      const orders = async () => {
+        renderWindow.render();
+        const {
+          colorValues: data,
+          width,
+          height,
+        } = await view.getPixelsAsync();
+        return [16, 48].map((x) => {
+          const [red, , blue] = rgbaAt({ data, width, height }, x, 32);
+          return Math.sign(red - blue);
+        });
+      };
+      try {
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Uint32Array.of(0, 0, 2),
+          gpuSort: { preparedSorter: sorter, maxScratchBytes },
+        });
+        // The first renderer has the prepared workspace from the first frame
+        // on, the second one waits for its own.
+        expect((await orders())[0]).toBe(1);
+        const second = () =>
+          view
+            .getViewNodeFor(behind)
+            .getViewNodeFor(mapper)
+            .getDepthSortResult();
+        while (!second()) {
+          await new Promise(requestAnimationFrame);
+        }
+        expect(await orders()).toEqual([1, -1]);
+        expect(await orders()).toEqual([1, -1]);
+
+        // The renderer that draws alone takes the workspace over.
+        renderer.setDraw(false);
+        behind.getActiveCamera().setPosition(0, 0, 10);
+        expect((await orders())[1]).toBe(1);
+        renderer.setDraw(true);
+        camera.setPosition(0, 0, -10);
+        expect(await orders()).toEqual([-1, 1]);
+        expect(await orders()).toEqual([-1, 1]);
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'quantized keys keep farthest-first order and stable ties',
   async () => {
     // Repeated heights make ties, which keep their caller order.

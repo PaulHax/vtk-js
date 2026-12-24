@@ -489,7 +489,10 @@ export type PreparedPointPages = {
      * can reach the sum of the two.
      */
     readonly maxScratchBytes?: number;
-    /** Borrowed, ready workspace. The caller owns and releases it. */
+    /**
+     * Borrowed, ready workspace. The caller owns and releases it. It holds
+     * one order, so prepare one per actor and renderer.
+     */
     readonly preparedSorter?: GaussianDepthSorter;
     /**
      * Sort by 16 or 24 bits of the eye distance instead of its exact value:

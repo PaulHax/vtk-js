@@ -6,6 +6,8 @@ import vtkWebGPUDevice from '../Device';
  * maxScratchBytes bounds one workspace. While a workspace grows, the previous
  * one stays alive until the new one has produced an order, so the transient
  * total can reach the sum of the two.
+ * A sorter holds one order. Its parameters are queue writes, so it can sort
+ * once per submission.
  */
 export interface GaussianDepthSorter {
   getDevice(): vtkWebGPUDevice;
