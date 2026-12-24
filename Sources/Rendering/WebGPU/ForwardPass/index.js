@@ -69,11 +69,15 @@ fn main(
   // The renderer drew the reduced image into the top left part of the
   // texture, renderScale texels per canvas pixel. Magnify it linearly,
   // keeping the filter footprint on texel centers inside the renderer's
-  // rectangle so that it never reads texels the frame did not draw.
+  // rectangle so that it never reads texels the frame did not draw. An edge
+  // inside a texel leaves the texel to the renderer that covers its center.
   let renderScale = rendererUBO.renderScale;
-  let lower = rendererUBO.viewportOrigin * renderScale + vec2<f32>(0.5);
-  let upper = (rendererUBO.viewportOrigin + rendererUBO.viewportSize) *
-    renderScale - vec2<f32>(0.5);
+  let first = ceil(rendererUBO.viewportOrigin * renderScale -
+    vec2<f32>(0.501));
+  let end = ceil((rendererUBO.viewportOrigin + rendererUBO.viewportSize) *
+    renderScale - vec2<f32>(0.501));
+  let lower = first + vec2<f32>(0.5);
+  let upper = end - vec2<f32>(0.5);
   let texel = clamp(input.fragPos.xy * renderScale, lower, max(lower, upper));
   let size = vec2<f32>(textureDimensions(opaquePassColorTexture));
   var computedColor: vec4<f32> = clamp(

@@ -722,6 +722,37 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__).each([4 / 3, 2, 3])(
+  'renderers whose shared edges lie inside a texel keep their own colors at a factor of %f',
+  async (factor) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+      [
+        [0, 0, 0.505, 0.5],
+        [0.505, 0, 1, 0.5],
+        [0, 0.5, 1, 1],
+      ].forEach((viewport, i) =>
+        renderWindow.addRenderer(
+          gc.registerResource(
+            vtkRenderer.newInstance({
+              viewport,
+              background: [0, 1, 2].map((c) => Number(c === i)),
+            })
+          )
+        )
+      );
+      const { view, forwardPass } = await createView(gc, renderWindow);
+      const scene = { renderWindow, view };
+      const full = show(scene);
+      forwardPass.setImageReductionFactor(factor);
+      expect(Array.from(show(scene).data)).toEqual(Array.from(full.data));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'keeps both translucent views intact after MSAA upsampling',
   async () => {
