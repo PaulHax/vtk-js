@@ -2,6 +2,7 @@ import { mat4 } from 'gl-matrix';
 
 import macro from 'vtk.js/Sources/macros';
 import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
+import { getSkinningData } from 'vtk.js/Sources/Common/Core/AnimationMixer';
 import vtkProp from 'vtk.js/Sources/Rendering/Core/Prop';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 
@@ -155,7 +156,10 @@ function vtkWebGPUActor(publicAPI, model) {
   // only on these points, so moving the camera, the actor or the glyphs never
   // repacks vertices; the matrices carry those changes.
   function updateBufferShift() {
-    const points = model.children[0]?.getCurrentInput?.()?.getPoints();
+    // Joint matrices act on model coordinates, so a skinned mesh has no shift.
+    const points = getSkinningData(model.renderable)
+      ? null
+      : model.children[0]?.getCurrentInput?.()?.getPoints();
     // Modified times are unique, so this one also tells the points apart.
     const pointsTime = points?.getMTime() ?? 0;
     if (model.shiftTime === pointsTime) {

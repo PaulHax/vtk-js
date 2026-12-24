@@ -1,8 +1,10 @@
+import { mat4 } from 'gl-matrix';
 import { expect, it, vi } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Glyph';
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Molecule';
+import vtkAnimationMixer from 'vtk.js/Sources/Common/Core/AnimationMixer';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
@@ -104,7 +106,7 @@ async function createView(gc) {
     });
     view.initialize();
   });
-  return { renderWindow, renderer, view };
+  return { renderWindow, renderer, view, camera: renderer.getActiveCamera() };
 }
 
 async function createScene(gc) {
@@ -363,6 +365,70 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       actor.getProperty().setColor(1, 0, 0);
       lookAt(scene.renderer.getActiveCamera(), 3, 0);
       expect(rgbaAt(await capture(scene), CENTER, CENTER)).toSatisfy(isRed);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU skinned meshes follow their joints',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      const { camera } = scene;
+      const polyData = quads(
+        [
+          [3, 0],
+          [100, 0],
+        ],
+        0.5,
+        0
+      );
+      const addAttribute = (name, values) =>
+        polyData
+          .getPointData()
+          .addArray(
+            vtkDataArray.newInstance({ name, numberOfComponents: 4, values })
+          );
+      const count = polyData.getNumberOfPoints() * 4;
+      addAttribute('JOINTS_0', new Uint16Array(count));
+      addAttribute(
+        'WEIGHTS_0',
+        Float32Array.from({ length: count }, (_, i) => (i % 4 ? 0 : 1))
+      );
+      const actor = addActor(gc, scene.renderer, polyData);
+      actor.getProperty().setColor(1, 0, 0);
+
+      // The joint makes a quarter turn about the origin.
+      const mixer = gc.registerResource(vtkAnimationMixer.newInstance());
+      mixer.setScene({
+        actors: new Map([['mesh', actor]]),
+        nodeTransforms: new Map([
+          [
+            'joint',
+            { localMatrix: mat4.fromZRotation(mat4.create(), Math.PI / 2) },
+          ],
+        ]),
+        skins: new Map([
+          [
+            'mesh',
+            { jointNodeIds: ['joint'], inverseBindMatrices: [mat4.create()] },
+          ],
+        ]),
+      });
+      mixer.bindActor(actor);
+      mixer.tick(0);
+
+      lookAt(camera, 0, 3);
+      expect(rgbaAt(await capture(scene), CENTER, CENTER)).toSatisfy(isRed);
+      // This far away the renderer moves its stabilized center.
+      lookAt(camera, 0, 100);
+      expect(rgbaAt(await capture(scene), CENTER, CENTER)).toSatisfy(isRed);
+      // Nothing is left where the points are without the joint.
+      lookAt(camera, 3, 0);
+      expect(rgbaAt(await capture(scene), CENTER, CENTER)).not.toSatisfy(isRed);
     } finally {
       gc.releaseResources();
     }
