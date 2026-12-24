@@ -9,16 +9,24 @@ const BYTES_PER_PASS = 16;
 const MAXIMUM_PASS_COUNT = 2048;
 const UNNAMED_PASS = 'vtkWebGPURenderEncoder';
 
-// A render encoder only sees the GPUCommandEncoder it begins on. This map
-// leads from that encoder to the log that times its frame.
+// A render encoder and the device only see the GPUCommandEncoder. This map
+// leads from it to the functions that time its passes.
 const passTimersByCommandEncoder = new WeakMap();
 
 /**
  * Get the timestampWrites for a render pass that begins on commandEncoder, or
- * undefined when no render timer log times that encoder.
+ * undefined when no render timer log times that pass.
  */
 export function getTimestampWrites(commandEncoder, name) {
-  return passTimersByCommandEncoder.get(commandEncoder)?.(name);
+  return passTimersByCommandEncoder.get(commandEncoder)?.timePass(name);
+}
+
+/**
+ * Add the commands that read back the times of the passes on commandEncoder.
+ * The device calls this right before it submits the encoder.
+ */
+export function resolveTimestamps(commandEncoder) {
+  passTimersByCommandEncoder.get(commandEncoder)?.resolve();
 }
 
 /* eslint-disable no-bitwise */
@@ -66,18 +74,13 @@ function destroyResources(resources) {
   resources.readbacks.forEach((buffer) => buffer.destroy());
 }
 
-function toEvents(nodes, timestamps) {
+// Leaves out the passes without times and the events without passes.
+function toEvents(nodes) {
   const events = [];
   nodes.forEach((node) => {
-    const children = toEvents(node.events, timestamps);
-    if (node.queryIndex >= 0) {
-      const startTime = Number(timestamps[node.queryIndex]);
-      // WebGPU does not promise increasing timestamps.
-      const endTime = Math.max(
-        startTime,
-        Number(timestamps[node.queryIndex + 1])
-      );
-      events.push({ name: node.name, startTime, endTime, events: children });
+    const children = toEvents(node.events);
+    if (node.startTime !== undefined) {
+      events.push(node);
     } else if (children.length) {
       // Only render passes write timestamps, so an event spans the passes
       // that it contains.
@@ -92,7 +95,14 @@ function toEvents(nodes, timestamps) {
   return events;
 }
 
-const newFrame = () => ({ events: [], openEvents: [], passCount: 0 });
+const newFrame = () => ({
+  events: [],
+  openEvents: [],
+  // The submitted command encoders with passes in the frame, and those of
+  // them whose timestamps have arrived.
+  submitCount: 0,
+  readCount: 0,
+});
 
 // ----------------------------------------------------------------------------
 // vtkWebGPURenderTimerLog methods
@@ -105,41 +115,97 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
 
   const doLogging = () => model.loggingEnabled && publicAPI.isSupported();
 
-  function addEvent(node) {
+  function addEvent(name) {
     const frame = model.currentFrame;
     const parent = frame.openEvents[frame.openEvents.length - 1];
+    const node = { name, events: [] };
     (parent ? parent.events : frame.events).push(node);
+    return node;
   }
 
-  function timePass(name) {
-    const frame = model.currentFrame;
-    if (!doLogging() || !model.resources) {
-      return undefined;
+  async function readBack(resources, readback, size, passes) {
+    try {
+      // eslint-disable-next-line no-undef
+      await readback.mapAsync(GPUMapMode.READ, 0, size);
+    } catch {
+      // Destroying the readback or losing the device rejects the mapping.
+      return;
     }
-    const pass = frame.passCount;
-    frame.passCount += 1;
-    if (pass >= MAXIMUM_PASS_COUNT) {
-      return undefined;
+    const timestamps = new BigUint64Array(readback.getMappedRange(0, size));
+    passes.forEach((pass, index) => {
+      pass.startTime = Number(timestamps[2 * index]);
+      // WebGPU does not promise increasing timestamps.
+      pass.endTime = Math.max(
+        pass.startTime,
+        Number(timestamps[2 * index + 1])
+      );
+    });
+    readback.unmap();
+    resources.idleReadbacks.push(readback);
+  }
+
+  // Command encoders can share the queries, because the GPU resolves those of
+  // one before it runs the passes of the next.
+  function createPassTimer(commandEncoder, resources) {
+    const passes = [];
+
+    function timePass(name) {
+      // Picks begin their pass outside an event. They come with every mouse
+      // move and would crowd the renders out of the log.
+      if (
+        !model.currentFrame.openEvents.length ||
+        passes.length === MAXIMUM_PASS_COUNT
+      ) {
+        return undefined;
+      }
+      const queryIndex = 2 * passes.length;
+      passes.push(addEvent(name || UNNAMED_PASS));
+      return {
+        querySet: resources.querySet,
+        beginningOfPassWriteIndex: queryIndex,
+        endOfPassWriteIndex: queryIndex + 1,
+      };
     }
-    const queryIndex = 2 * pass;
-    addEvent({ name: name || UNNAMED_PASS, events: [], queryIndex });
-    return {
-      querySet: model.resources.querySet,
-      beginningOfPassWriteIndex: queryIndex,
-      endOfPassWriteIndex: queryIndex + 1,
-    };
+
+    function resolve() {
+      if (!passes.length) {
+        return;
+      }
+      const { querySet, resolveBuffer } = resources;
+      const size = passes.length * BYTES_PER_PASS;
+      const readback = getReadback(resources, size);
+      commandEncoder.resolveQuerySet(
+        querySet,
+        0,
+        2 * passes.length,
+        resolveBuffer,
+        0
+      );
+      commandEncoder.copyBufferToBuffer(resolveBuffer, 0, readback, 0, size);
+      const frame = model.currentFrame;
+      frame.submitCount += 1;
+      // A buffer that a pending command encoder copies to cannot be mapped.
+      model.device.afterNextSubmit(() => {
+        readBack(resources, readback, size, passes).then(() => {
+          frame.readCount += 1;
+        });
+      });
+    }
+
+    return { timePass, resolve };
   }
 
   function checkPendingFrames() {
     while (model.pendingFrames.length) {
       const frame = model.pendingFrames[0];
-      if (!frame.failed && !frame.result) {
+      if (frame.readCount < frame.submitCount) {
         // Later frames are not ready either.
         break;
       }
       model.pendingFrames.shift();
-      if (frame.result) {
-        model.readyFrames.push(frame.result);
+      const events = toEvents(frame.events);
+      if (events.length) {
+        model.readyFrames.push({ events });
       }
     }
     while (
@@ -149,31 +215,9 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
       if (model.readyFrames.length) {
         model.readyFrames.shift();
       } else {
-        model.pendingFrames.shift().discarded = true;
+        model.pendingFrames.shift();
       }
     }
-  }
-
-  function readBack(frame, size) {
-    frame.readback
-      // eslint-disable-next-line no-undef
-      .mapAsync(GPUMapMode.READ, 0, size)
-      .then(
-        () => {
-          const timestamps = new BigUint64Array(
-            frame.readback.getMappedRange(0, size).slice(0)
-          );
-          frame.readback.unmap();
-          frame.resources.idleReadbacks.push(frame.readback);
-          if (!frame.discarded) {
-            frame.result = { events: toEvents(frame.events, timestamps) };
-          }
-        },
-        // Destroying the readback or losing the device rejects the mapping.
-        () => {
-          frame.failed = true;
-        }
-      );
   }
 
   publicAPI.setDevice = (device) => {
@@ -187,81 +231,45 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
   };
 
   publicAPI.setCommandEncoder = (commandEncoder) => {
-    if (model.commandEncoder) {
-      passTimersByCommandEncoder.delete(model.commandEncoder);
-    }
-    model.commandEncoder = commandEncoder;
-    if (commandEncoder && doLogging()) {
+    if (doLogging()) {
       model.resources ??= createResources(model.device.getHandle());
-      passTimersByCommandEncoder.set(commandEncoder, timePass);
+      passTimersByCommandEncoder.set(
+        commandEncoder,
+        createPassTimer(commandEncoder, model.resources)
+      );
     }
   };
 
   publicAPI.markStartEvent = (name) => {
-    if (!doLogging()) {
-      return;
+    if (doLogging()) {
+      model.currentFrame.openEvents.push(addEvent(name));
     }
-    const node = { name, events: [], queryIndex: -1 };
-    addEvent(node);
-    model.currentFrame.openEvents.push(node);
   };
 
   publicAPI.markEndEvent = () => {
-    if (!doLogging()) {
-      return;
-    }
-    if (!model.currentFrame.openEvents.pop()) {
+    // An event can end after logging was disabled.
+    if (!model.currentFrame.openEvents.pop() && doLogging()) {
       vtkWarningMacro('No open events to end.');
     }
   };
 
   publicAPI.markFrame = () => {
     const frame = model.currentFrame;
-    const commandEncoder = model.commandEncoder;
-    model.currentFrame = newFrame();
-    publicAPI.setCommandEncoder(null);
-    if (!doLogging() || !frame.events.length) {
+    if (!frame.events.length) {
       return;
     }
+    model.currentFrame = newFrame();
     frame.openEvents.forEach((node) => {
       vtkWarningMacro(
         `Event '${node.name}' was never ended. Ensure that all events have an end mark.`
       );
     });
-    if (!frame.passCount || !commandEncoder) {
-      return;
+    // Passes that were not submitted, such as those of a render that threw,
+    // have no times.
+    if (frame.submitCount) {
+      model.pendingFrames.push(frame);
+      checkPendingFrames();
     }
-    const resources = model.resources;
-    if (frame.passCount > MAXIMUM_PASS_COUNT) {
-      return;
-    }
-    const size = frame.passCount * BYTES_PER_PASS;
-    const pending = {
-      events: frame.events,
-      resources,
-      readback: getReadback(resources, size),
-      result: null,
-      failed: false,
-      discarded: false,
-    };
-    commandEncoder.resolveQuerySet(
-      resources.querySet,
-      0,
-      2 * frame.passCount,
-      resources.resolveBuffer,
-      0
-    );
-    commandEncoder.copyBufferToBuffer(
-      resources.resolveBuffer,
-      0,
-      pending.readback,
-      0,
-      size
-    );
-    model.pendingFrames.push(pending);
-    // A buffer that a pending command encoder copies to cannot be mapped.
-    model.device.afterNextSubmit(() => readBack(pending, size));
-    checkPendingFrames();
   };
 
   publicAPI.frameReady = () => {
@@ -280,11 +288,7 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
   };
 
   publicAPI.releaseGraphicsResources = () => {
-    publicAPI.setCommandEncoder(null);
     model.currentFrame = newFrame();
-    model.pendingFrames.forEach((frame) => {
-      frame.discarded = true;
-    });
     model.pendingFrames = [];
     if (model.resources) {
       destroyResources(model.resources);
@@ -313,7 +317,6 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   vtkRenderTimerLog.extend(publicAPI, model, initialValues);
 
-  model.commandEncoder = null;
   model.currentFrame = newFrame();
   model.pendingFrames = [];
   model.readyFrames = [];
@@ -330,4 +333,9 @@ export const newInstance = macro.newInstance(extend, 'vtkWebGPURenderTimerLog');
 
 // ----------------------------------------------------------------------------
 
-export default { newInstance, extend, getTimestampWrites };
+export default {
+  newInstance,
+  extend,
+  getTimestampWrites,
+  resolveTimestamps,
+};

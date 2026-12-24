@@ -550,24 +550,29 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         publicAPI.traverseAllPasses();
       });
     } else {
-      model.renderTimer.markStartEvent('vtkRenderWindow::Render');
-      if (model.renderPasses) {
-        for (let index = 0; index < model.renderPasses.length; ++index) {
-          model.renderPasses[index].traverse(publicAPI, null);
+      // A frame of the timer holds one render and nothing else, also when the
+      // render before it threw.
+      const { renderTimer } = model;
+      renderTimer.markFrame();
+      renderTimer.markStartEvent('vtkRenderWindow::Render');
+      try {
+        if (model.renderPasses) {
+          for (let index = 0; index < model.renderPasses.length; ++index) {
+            model.renderPasses[index].traverse(publicAPI, null);
+          }
         }
-      }
-      model.renderTimer.markEndEvent();
-      // The frame's timestamps are copied by the command encoder submitted
-      // below, so the frame ends before the submit.
-      model.renderTimer.markFrame();
-      if (model.commandEncoder) {
-        model.device.submitCommandEncoder(model.commandEncoder);
-        model.commandEncoder = null;
-        if (model.notifyStartCaptureImage) {
-          model.device.onSubmittedWorkDone().then(() => {
-            getCanvasDataURL();
-          });
+        if (model.commandEncoder) {
+          model.device.submitCommandEncoder(model.commandEncoder);
+          model.commandEncoder = null;
+          if (model.notifyStartCaptureImage) {
+            model.device.onSubmittedWorkDone().then(() => {
+              getCanvasDataURL();
+            });
+          }
         }
+      } finally {
+        renderTimer.markEndEvent();
+        renderTimer.markFrame();
       }
     }
   };

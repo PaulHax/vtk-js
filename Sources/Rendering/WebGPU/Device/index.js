@@ -1,5 +1,6 @@
 import * as macro from 'vtk.js/Sources/macros';
 import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
+import { resolveTimestamps } from 'vtk.js/Sources/Rendering/WebGPU/RenderTimerLog';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import vtkWebGPUTextureManager from 'vtk.js/Sources/Rendering/WebGPU/TextureManager';
 
@@ -77,6 +78,7 @@ function vtkWebGPUDevice(publicAPI, model) {
   publicAPI.createCommandEncoder = () => model.handle.createCommandEncoder();
 
   publicAPI.submitCommandEncoder = (commandEncoder) => {
+    resolveTimestamps(commandEncoder);
     model.handle.queue.submit([commandEncoder.finish()]);
     const callbacks = model.afterSubmitCallbacks;
     model.afterSubmitCallbacks = [];

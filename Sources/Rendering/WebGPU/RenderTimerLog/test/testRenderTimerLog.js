@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished } from 'vitest';
+import { setLoggerFunction } from 'vtk.js/Sources/macros';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
@@ -10,6 +11,7 @@ import vtkRenderTimerLog from 'vtk.js/Sources/Rendering/Core/RenderTimerLog';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkSphereSource from 'vtk.js/Sources/Filters/Sources/SphereSource';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
+import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 
 const RENDER_EVENT = 'vtkRenderWindow::Render';
 
@@ -110,6 +112,37 @@ async function popWhenReady({ view, timer }) {
   return timer.popFirstReadyFrame();
 }
 
+// The names of nested events: a string, or { name: children }.
+function getNames(events) {
+  return events.map(({ name, events: children }) =>
+    children.length ? { [name]: getNames(children) } : name
+  );
+}
+
+function pickCenter({ renderers, view }) {
+  return view.getSelector().selectAsync(renderers[0], 100, 100, 100, 100);
+}
+
+// Gives the view one top level render pass, whose traverse() calls draw() with
+// a function that runs the default pass.
+function wrapForwardPass(view, draw) {
+  const [forwardPass] = view.getRenderPasses();
+  view.setRenderPasses([
+    {
+      traverse: (...args) => draw(() => forwardPass.traverse(...args)),
+      releaseGraphicsResources: forwardPass.releaseGraphicsResources,
+    },
+  ]);
+}
+
+function captureWarnings() {
+  const warnings = [];
+  const originalWarn = console.warn;
+  setLoggerFunction('warn', (message) => warnings.push(message));
+  onTestFinished(() => setLoggerFunction('warn', originalWarn));
+  return warnings;
+}
+
 function expectWithin(event, parent) {
   expect(event.startTime).toBeGreaterThanOrEqual(parent.startTime);
   expect(event.endTime).toBeLessThanOrEqual(parent.endTime);
@@ -208,6 +241,136 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     // Each renderer begins at least two render passes.
     const passes = expectRenderFrame(await popWhenReady(scene));
     expect(passes.length).toBeGreaterThanOrEqual(34);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps the frame of a render apart from an event that is open around it',
+  async (context) => {
+    const scene = await createTimedScene(context);
+    const warnings = captureWarnings();
+
+    scene.timer.setFrameLimit(1);
+    scene.timer.markStartEvent('Interaction');
+    scene.renderWindow.render();
+    scene.timer.markEndEvent();
+    // A frame without passes takes no place in the log.
+    scene.timer.markStartEvent('Empty');
+    scene.timer.markEndEvent();
+    scene.timer.markFrame();
+
+    expectRenderFrame(await popWhenReady(scene));
+    expect(warnings).toEqual([
+      expect.stringContaining("'Interaction' was never ended"),
+      'No open events to end.',
+    ]);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'times a pick only inside an event and never in the frame of a render',
+  async (context) => {
+    const scene = await createTimedScene(context);
+    const { renderWindow, timer } = scene;
+    const device = scene.view.getDevice().getHandle();
+    timer.setFrameLimit(1);
+
+    device.pushErrorScope('validation');
+    renderWindow.render();
+    expect(await pickCenter(scene)).toHaveLength(1);
+    expect(await pickCenter(scene)).toHaveLength(1);
+    timer.markFrame();
+    expectRenderFrame(await popWhenReady(scene));
+
+    await pickCenter(scene);
+    renderWindow.render();
+    expectRenderFrame(await popWhenReady(scene));
+    expect(timer.frameReady()).toBe(false);
+
+    timer.setFrameLimit(2);
+    // The times of the first pick arrive before the second pick begins.
+    timer.markStartEvent('Picks');
+    await pickCenter(scene);
+    const selection = pickCenter(scene);
+    timer.markEndEvent();
+    renderWindow.render();
+    expect(getNames((await popWhenReady(scene)).events)).toEqual([
+      { Picks: ['HardwareSelectionPass', 'HardwareSelectionPass'] },
+    ]);
+    expectRenderFrame(await popWhenReady(scene));
+    await selection;
+    expect(await device.popErrorScope()).toBeNull();
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'gives no frame for a render that throws and a right one for the next',
+  async (context) => {
+    const scene = await createTimedScene(context);
+    const { renderWindow, timer, view } = scene;
+    let failing = false;
+    wrapForwardPass(view, (render) => {
+      render();
+      if (failing) {
+        throw new Error('The render failed.');
+      }
+    });
+    renderWindow.render();
+    const previous = await popWhenReady(scene);
+
+    failing = true;
+    expect(() => renderWindow.render()).toThrow('The render failed.');
+    expect(() => renderWindow.render()).toThrow('The render failed.');
+    await pickCenter(scene);
+    timer.markFrame();
+    failing = false;
+    await renderChecked(scene);
+
+    const next = await popWhenReady(scene);
+    expect(expectRenderFrame(next)).toEqual(['OpaquePass', 'forwardPassBlit']);
+    expect(next.events[0].startTime).toBeGreaterThanOrEqual(
+      previous.events[0].endTime
+    );
+    expect(timer.frameReady()).toBe(false);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'times the submitted passes of several top level render passes',
+  async (context) => {
+    const scene = await createTimedScene(context);
+    const { renderWindow, view } = scene;
+    renderWindow.render();
+    const previous = await popWhenReady(scene);
+
+    const [first] = view.getRenderPasses();
+    const second = vtkWebGPUForwardPass.newInstance();
+    view.setRenderPasses([first, second]);
+    await renderChecked(scene);
+    const next = await popWhenReady(scene);
+    expectRenderFrame(next);
+    expect(next.events[0].startTime).toBeGreaterThanOrEqual(
+      previous.events[0].endTime
+    );
+
+    // The first pass submits its own commands.
+    view.setRenderPasses([
+      {
+        traverse: (...args) => {
+          first.traverse(...args);
+          view.getDevice().submitCommandEncoder(view.getCommandEncoder());
+        },
+        releaseGraphicsResources: first.releaseGraphicsResources,
+      },
+      second,
+    ]);
+    await renderChecked(scene);
+    expect(expectRenderFrame(await popWhenReady(scene))).toEqual([
+      'OpaquePass',
+      'forwardPassBlit',
+      'OpaquePass',
+      'forwardPassBlit',
+    ]);
   }
 );
 
