@@ -32,6 +32,28 @@ it('does not manage externally owned canvases', () => {
   expect(canvas.style.display).toBe('inline');
 });
 
+it('stops listening to the canvas when it is deleted', () => {
+  const canvas = document.createElement('canvas');
+  const added = vi.spyOn(canvas, 'addEventListener');
+  const removed = vi.spyOn(canvas, 'removeEventListener');
+  vtkOpenGLRenderWindow.newInstance({ canvas }).delete();
+
+  const listeners = (spy) =>
+    spy.mock.calls.map(([type, listener]) => ({ type, listener }));
+  expect(listeners(added).map(({ type }) => type)).toEqual([
+    'webglcontextlost',
+    'webglcontextrestored',
+  ]);
+  listeners(added).forEach(({ type, listener }) => {
+    expect(
+      listeners(removed).some(
+        (other) => other.type === type && other.listener === listener
+      ),
+      type
+    ).toBe(true);
+  });
+});
+
 it('rejects captures that require resizing an externally owned canvas', async () => {
   const glWindow = vtkOpenGLRenderWindow.newInstance({ manageCanvas: false });
 

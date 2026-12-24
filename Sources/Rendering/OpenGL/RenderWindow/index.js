@@ -470,11 +470,11 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     gl.depthFunc(gl.LEQUAL);
     gl.enable(gl.BLEND);
   };
-  if (model.manageCanvas)
-    model.canvas.addEventListener(
-      'webglcontextrestored',
-      publicAPI.restoreContext
-    );
+  // The public method is wrapped below, so keep what the canvas calls
+  const { restoreContext } = publicAPI;
+  if (model.manageCanvas) {
+    model.canvas.addEventListener('webglcontextrestored', restoreContext);
+  }
 
   publicAPI.activateTexture = (texture) => {
     // Only add if it isn't already there
@@ -1273,10 +1273,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
 
   function clearEvents() {
     model.canvas.removeEventListener('webglcontextlost', _preventDefault);
-    model.canvas.removeEventListener(
-      'webglcontextrestored',
-      publicAPI.restoreContext
-    );
+    model.canvas.removeEventListener('webglcontextrestored', restoreContext);
   }
 
   // A child window owns no context and frees GPU objects through methods
