@@ -9,16 +9,15 @@ import vtkWebGPUPointGaussianMapper from 'vtk.js/Sources/Rendering/WebGPU/PointG
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 
-// Floats per range row: point size in pixels, world size in model units and
-// fade.
-const ROW_FLOATS = 3;
 // A bound array must contain at least one element.
 const NO_ROWS = new Float32Array(4);
 
 // Per-page rows (vec4: point size, world size, fade, unused) and what the
 // drawn ranges need from the pipeline. Ranges with a zero count or fade are
 // dropped, so they cost no draw. Rows are looked up by page in the shader, so
-// ranges that share a page must share their row.
+// ranges that share a page must share their row. Fades replace the attributes
+// in every frame, so ranges and attributes, three values each, are read by
+// index, without a view or an array per range.
 function pageRowsFromRanges(storage, ranges, rangeAttributes) {
   if (!(ranges instanceof Uint32Array) || ranges.length % 3) {
     throw new Error(
@@ -27,7 +26,7 @@ function pageRowsFromRanges(storage, ranges, rangeAttributes) {
   }
   if (
     !(rangeAttributes instanceof Float32Array) ||
-    rangeAttributes.length !== (ranges.length / 3) * ROW_FLOATS
+    rangeAttributes.length !== ranges.length
   ) {
     throw new Error(
       'Range attributes require one Float32 [pointSize, worldSize, fade] row per range.'
@@ -36,17 +35,15 @@ function pageRowsFromRanges(storage, ranges, rangeAttributes) {
   const pageCount = storage.getPageCount();
   const rows = new Float32Array(pageCount * 4);
   const assigned = new Uint8Array(pageCount);
-  const drawn = [];
+  const drawnRanges = new Uint32Array(ranges.length);
+  let drawnLength = 0;
   let maximumPointSize = 0;
   let worldSized = false;
   let dithered = false;
-  for (let range = 0; range < ranges.length / 3; range++) {
-    const page = ranges[range * 3];
-    const count = ranges[range * 3 + 2];
-    const [pointSize, worldSize, fade] = rangeAttributes.subarray(
-      range * ROW_FLOATS,
-      range * ROW_FLOATS + ROW_FLOATS
-    );
+  for (let i = 0; i < ranges.length; i += 3) {
+    const pointSize = rangeAttributes[i];
+    const worldSize = rangeAttributes[i + 1];
+    const fade = rangeAttributes[i + 2];
     if (
       !(pointSize >= 0 && pointSize < Infinity) ||
       !(worldSize >= 0 && worldSize < Infinity) ||
@@ -56,32 +53,42 @@ function pageRowsFromRanges(storage, ranges, rangeAttributes) {
         'Range attributes require finite non-negative sizes and a fade in [-1, 1].'
       );
     }
-    if (count && fade !== 0) {
+    if (ranges[i + 2] && fade !== 0) {
+      const page = ranges[i];
       if (page >= pageCount) {
         throw new Error(
           'Prepared page ranges must stay inside allocated pages.'
         );
       }
-      const row = rows.subarray(page * 4, page * 4 + 3);
+      const row = page * 4;
       if (
         assigned[page] &&
-        (row[0] !== pointSize || row[1] !== worldSize || row[2] !== fade)
+        (rows[row] !== pointSize ||
+          rows[row + 1] !== worldSize ||
+          rows[row + 2] !== fade)
       ) {
         throw new Error('Ranges that share a page need the same attributes.');
       }
-      row.set([pointSize, worldSize, fade]);
+      rows[row] = pointSize;
+      rows[row + 1] = worldSize;
+      rows[row + 2] = fade;
       assigned[page] = 1;
-      drawn.push(range);
+      drawnRanges[drawnLength] = page;
+      drawnRanges[drawnLength + 1] = ranges[i + 1];
+      drawnRanges[drawnLength + 2] = ranges[i + 2];
+      drawnLength += 3;
       maximumPointSize = Math.max(maximumPointSize, pointSize);
       worldSized ||= worldSize > 0;
       dithered ||= Math.abs(fade) < 1;
     }
   }
-  const drawnRanges = new Uint32Array(drawn.length * 3);
-  drawn.forEach((range, index) =>
-    drawnRanges.set(ranges.subarray(range * 3, range * 3 + 3), index * 3)
-  );
-  return { rows, drawnRanges, maximumPointSize, worldSized, dithered };
+  return {
+    rows,
+    drawnRanges: drawnRanges.subarray(0, drawnLength),
+    maximumPointSize,
+    worldSized,
+    dithered,
+  };
 }
 
 // ----------------------------------------------------------------------------
