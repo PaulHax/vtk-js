@@ -513,6 +513,27 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(countLitPixels(singleSample, redOverGreen)).toBe(0);
       expect(countLitPixels(msaa, partlyRed)).toBeGreaterThan(20);
       expect(countLitPixels(msaa, redOverGreen)).toBeGreaterThan(20);
+      // On the black side, every pixel shows how many of the four sample
+      // positions of WebGPU lie inside the disc.
+      const middle = IMAGE_SIZE / 2;
+      const samplePositions = [
+        [0.375, 0.125],
+        [0.875, 0.375],
+        [0.125, 0.625],
+        [0.625, 0.875],
+      ];
+      for (let y = 0; y < IMAGE_SIZE; y++) {
+        for (let x = 0; x < middle; x++) {
+          const inside = samplePositions.filter(
+            ([u, v]) => Math.hypot(x + u - middle, y + v - middle) < 20
+          );
+          const red = msaa.data[(y * IMAGE_SIZE + x) * 4];
+          expect(
+            Math.abs(red - (inside.length / 4) * 255),
+            `coverage at (${x}, ${y})`
+          ).toBeLessThanOrEqual(1);
+        }
+      }
       const interiors = compareAwayFromEdges(singleSample, msaa, 1);
       expect(interiors.pixels).toBeGreaterThan((IMAGE_SIZE * IMAGE_SIZE) / 2);
       expect(interiors.max).toBe(0);

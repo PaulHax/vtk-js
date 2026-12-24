@@ -259,6 +259,9 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       const onePixel = await renderBoth(gc, scene, small);
       expect(countLitPixels(onePixel.reference)).toBe(3 * NODE_POINTS);
       expect(onePixel.paged.data).toEqual(onePixel.reference.data);
+      // Two pixels are too many for a point primitive.
+      const twoPixels = await renderBoth(gc, scene, [[0, NODE_POINTS, 2, 0]]);
+      expect(twoPixels.paged.data).toEqual(twoPixels.reference.data);
 
       // One mapper draws the one-pixel nodes, another the larger ones, both
       // from the same storage.

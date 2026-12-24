@@ -161,6 +161,13 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(Math.sqrt(near)).toBeGreaterThan(30);
       expect(Math.sqrt(near)).toBeLessThan(42);
 
+      // The scale doubles a world size too.
+      scene.mapper.setPointSizeScale(2);
+      const doubled = redPixels(await capture(scene));
+      expect(doubled / far).toBeGreaterThan(3.2);
+      expect(doubled / far).toBeLessThan(4.8);
+      scene.mapper.setPointSizeScale(1);
+
       // A sub-pixel world size falls back to the scaled point size.
       scene.mapper.setWorldSize(0.001);
       scene.actor.getProperty().setPointSize(10);
