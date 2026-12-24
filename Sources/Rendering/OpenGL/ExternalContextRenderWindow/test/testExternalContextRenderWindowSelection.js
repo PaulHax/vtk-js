@@ -12,6 +12,7 @@ import vtkPolyLineWidget from 'vtk.js/Sources/Widgets/Widgets3D/PolyLineWidget';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
 import vtkWidgetManager from 'vtk.js/Sources/Widgets/Core/WidgetManager';
+import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
 import createExternalContextWindow, {
   createDirtyHostResources,
   createHostFramebuffer,
@@ -21,6 +22,8 @@ import createExternalContextWindow, {
   paintHost,
   readHost,
 } from './helpers';
+
+const { FIELD_ASSOCIATION_CELLS, FIELD_ASSOCIATION_POINTS } = FieldAssociations;
 
 async function selectAt(view, renderer, x, y) {
   const nodes = await view.getSelector().selectAsync(renderer, x, y, x, y);
@@ -199,6 +202,28 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([[false], [true]])(
     const [after] = await selectAt(externalWindow, renderer, 200, 200);
     expect(after.prop).toBe(cone);
     expect(after.worldPosition[2]).toBeCloseTo(before.worldPosition[2] - 1, 1);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['cells', FIELD_ASSOCIATION_CELLS],
+  ['points', FIELD_ASSOCIATION_POINTS],
+])(
+  'Test a selection of %s asks for no state that waits for the GPU',
+  async (name, fieldAssociation) => {
+    const gc = testUtils.createGarbageCollector();
+    const { gl, externalWindow, renderer } = createExternalContextWindow(gc);
+    externalWindow.renderExternal();
+    externalWindow.getSelector().setFieldAssociation(fieldAssociation);
+    await selectAt(externalWindow, renderer, 200, 200);
+
+    const getParameter = vi.spyOn(gl, 'getParameter');
+    await selectAt(externalWindow, renderer, 200, 200);
+    const queries = new Set(getParameter.mock.calls.map(([name]) => name));
+    getParameter.mockRestore();
+    expect([...queries]).toEqual([gl.FRAMEBUFFER_BINDING]);
 
     gc.releaseResources();
   }
