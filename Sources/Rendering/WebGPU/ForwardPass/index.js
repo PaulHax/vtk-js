@@ -148,17 +148,21 @@ function vtkForwardPass(publicAPI, model) {
           publicAPI.setCurrentOperation('cameraPass');
           renNode.traverse(publicAPI);
 
-          // An in-place translucent pass needs the opaque color samples as
-          // well as the resolved texture. Other passes can discard them.
-          const usesColorAttachment =
-            !!model.translucentPass?.setColorAttachmentTextureView;
-          model.opaquePass.setPreserveMultisampledColor?.(usesColorAttachment);
           publicAPI
             .getPreOpaquePasses(ren)
             .forEach((pass) => pass.traverse(renNode, viewNode));
+
+          // Post-opaque passes and an in-place translucent pass need the
+          // opaque color samples as well as the resolved texture. Other
+          // passes can discard them.
+          const postOpaquePasses = publicAPI.getPostOpaquePasses(ren);
+          const usesColorAttachment =
+            !!model.translucentPass?.setColorAttachmentTextureView;
+          model.opaquePass.setPreserveMultisampledColor?.(
+            usesColorAttachment || postOpaquePasses.length > 0
+          );
           // always do opaque pass to get a valid color and zbuffer, even if empty
           model.opaquePass.traverse(renNode, viewNode);
-          const postOpaquePasses = publicAPI.getPostOpaquePasses(ren);
           if (postOpaquePasses.length) {
             const gpuViews = {
               colorTextureView: model.opaquePass.getColorTextureView(),

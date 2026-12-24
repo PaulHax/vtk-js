@@ -43,7 +43,12 @@ export type WebGPUPostOpaquePassViews = {
   /** Resolved color for sampling. */
   colorTextureView: vtkWebGPUTextureView;
 
-  /** Render into this attachment to preserve multisampling. */
+  /**
+   * Render into this attachment to preserve multisampling. Load it to keep the
+   * opaque image. When the view has more than one sample, give
+   * `colorTextureView` as the resolve target, or the frame does not show what
+   * the pass drew.
+   */
   colorAttachmentTextureView: vtkWebGPUTextureView;
 
   /** Depth shares the color attachment sample count. Sample it while detached. */

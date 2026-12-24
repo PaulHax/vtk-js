@@ -170,6 +170,59 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
+  'keeps the opaque image under a post-pass that loads it, at %i samples',
+  async (multiSample) => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const renderTarget = resources.registerResource(
+        vtkRenderWindow.newInstance()
+      );
+      const sceneRenderer = resources.registerResource(
+        vtkRenderer.newInstance({ background: [0, 0, 1] })
+      );
+      renderTarget.addRenderer(sceneRenderer);
+      const { view: gpuView, forwardPass: forward } = await makeView(
+        resources,
+        renderTarget
+      );
+      gpuView.setMultiSample(multiSample);
+      makePlane(resources, sceneRenderer, { color: [1, 0, 0] });
+      sceneRenderer.resetCamera();
+      forward.setPostOpaquePasses(sceneRenderer, [
+        {
+          traverse(rendererNode, renderNode, gpuViews) {
+            const attachment = {
+              view: gpuViews.colorAttachmentTextureView.getHandle(),
+              loadOp: 'load',
+              storeOp: 'store',
+            };
+            if (multiSample > 1) {
+              attachment.resolveTarget = gpuViews.colorTextureView.getHandle();
+            }
+            renderNode
+              .getCommandEncoder()
+              .beginRenderPass({ colorAttachments: [attachment] })
+              .end();
+          },
+        },
+      ]);
+
+      const framePixels = await capture({
+        view: gpuView,
+        renderWindow: renderTarget,
+      });
+      checkPixel(
+        rgbaAt(framePixels, CANVAS_SIZE / 2, CANVAS_SIZE / 2),
+        [255, 0, 0]
+      );
+      checkPixel(rgbaAt(framePixels, 1, 1), [0, 0, 255]);
+    } finally {
+      resources.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'applies a post-pass only to its registered renderer',
   async () => {
