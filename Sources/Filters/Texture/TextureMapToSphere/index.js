@@ -108,8 +108,7 @@ function vtkTextureMapToSphere(publicAPI, model) {
     const tCoords = vtkDataArray.newInstance({
       name: 'Texture Coordinates',
       numberOfComponents: 2,
-      size: nbPoints,
-      values: tcoordsData,
+      values: Float32Array.from(tcoordsData),
     });
 
     const output = outData[0]?.initialize() || vtkPolyData.newInstance();

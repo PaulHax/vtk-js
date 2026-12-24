@@ -1,4 +1,5 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
+import macro from 'vtk.js/Sources/macros';
 import vtkCellArray from 'vtk.js/Sources/Common/Core/CellArray';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPoints from 'vtk.js/Sources/Common/Core/Points';
@@ -23,7 +24,7 @@ function createSquareAsTriangles() {
   polydata.getPointData().setScalars(
     vtkDataArray.newInstance({
       name: 'inputScalars',
-      values: new Float32Array([-1, 1, 1, -1]),
+      values: new Float32Array([10, 30, 30, 10]),
       numberOfComponents: 1,
     })
   );
@@ -45,8 +46,12 @@ it('vtkClipPolyData clips a triangle mesh and produces clipped output', () => {
 
   clipper.setInputData(createSquareAsTriangles());
 
+  const warn = vi.fn();
+  macro.setLoggerFunction('warn', warn);
   const kept = clipper.getOutputData();
   const clipped = clipper.getOutputData(1);
+  macro.setLoggerFunction('warn', console.warn);
+  expect(warn).not.toHaveBeenCalled();
 
   expect(
     kept.getNumberOfPolys(),
@@ -72,4 +77,13 @@ it('vtkClipPolyData clips a triangle mesh and produces clipped output', () => {
     Array.from(keptScalars).includes(0),
     'intersection points carry the clip value'
   ).toBeTruthy();
+
+  [kept, clipped].forEach((output) => {
+    const inputScalars = output.getPointData().getArrayByName('inputScalars');
+    expect(inputScalars.getNumberOfTuples()).toBe(output.getNumberOfPoints());
+    for (let i = 0; i < output.getNumberOfPoints(); i++) {
+      const [x] = output.getPoints().getPoint(i);
+      expect(inputScalars.getTuple(i)[0]).toBeCloseTo(20 + 10 * x);
+    }
+  });
 });

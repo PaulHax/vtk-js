@@ -237,8 +237,7 @@ function vtkTextureMapToPlane(publicAPI, model) {
     const tCoords = vtkDataArray.newInstance({
       name: 'Texture Coordinates',
       numberOfComponents: 2,
-      size: nbPoints,
-      values: tcoordsData,
+      values: Float32Array.from(tcoordsData),
     });
 
     output.getPointData().setTCoords(tCoords);
