@@ -282,6 +282,44 @@ export default function widgetBehavior(publicAPI, model) {
     });
   };
 
+  // An interaction animates every view of the widget, and endInteraction() only
+  // reaches the views that are left. A view that goes away therefore takes its
+  // requests out of the other views, and theirs out of its own.
+  const superDelete = publicAPI.delete;
+  publicAPI.delete = () => {
+    if (publicAPI.isDeleted()) {
+      return;
+    }
+    const interactor = publicAPI.getInteractor();
+    const others = publicAPI
+      .getViewWidgets()
+      .filter((viewWidget) => viewWidget !== publicAPI);
+    // renderers of one render window share its interactor
+    const isShared = others.some(
+      (other) => other.getInteractor() === interactor
+    );
+
+    const errors = [];
+    const cancelAnimation = (animated, requester) => {
+      try {
+        animated?.cancelAnimation(requester, true);
+      } catch (error) {
+        // thrown by an application callback, the other views still have to stop
+        errors.push(error);
+      }
+    };
+    others.forEach((other) => {
+      cancelAnimation(other.getInteractor(), publicAPI);
+      if (!isShared) {
+        cancelAnimation(interactor, other);
+      }
+    });
+    superDelete();
+    if (errors.length) {
+      throw errors[0];
+    }
+  };
+
   publicAPI.translateCenterOnPlaneDirection = (nbSteps) => {
     const dirProj = model.widgetState.getPlanes()[model.viewType].normal;
 
