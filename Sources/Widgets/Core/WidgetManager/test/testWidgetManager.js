@@ -1,6 +1,9 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
-import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
+import {
+  createTrackedRenderView,
+  readCenterPixel,
+} from 'vtk.js/Sources/Testing/renderTestUtils';
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import vtkGenericRenderWindow from 'vtk.js/Sources/Rendering/Misc/GenericRenderWindow';
 import vtkPolyLineWidget from 'vtk.js/Sources/Widgets/Widgets3D/PolyLineWidget';
@@ -327,35 +330,6 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'cancels the animation request of a dragging widget without focus',
-  () => {
-    const gc = testUtils.createGarbageCollector();
-    const { renderer, renderWindow } = createTrackedRenderView(gc);
-    const widgetManager = vtkWidgetManager.newInstance();
-    widgetManager.setRenderer(renderer);
-    const widget = gc.registerResource(vtkPolyLineWidget.newInstance());
-    const handle = widget.getWidgetState().addHandle();
-    handle.setOrigin([0, 0, 0]);
-    const viewWidget = widgetManager.addWidget(widget);
-    renderWindow.render();
-    const interactor = renderWindow.getInteractor();
-
-    viewWidget.activateHandle({ selectedState: handle });
-    viewWidget.handleLeftButtonPress({
-      position: { x: 10, y: 10 },
-      pokedRenderer: renderer,
-    });
-    expect(viewWidget.hasFocus()).toBe(false);
-    expect(interactor.isAnimating()).toBe(true);
-
-    widgetManager.delete();
-
-    expect(viewWidget.isDeleted()).toBe(true);
-    expect(interactor.isAnimating()).toBe(false);
-  }
-);
-
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'completes teardown after both a focused widget and its view were deleted',
   () => {
     const gc = testUtils.createGarbageCollector();
@@ -386,5 +360,175 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(widgetManager.isDeleted()).toBe(true);
     expect(interactor.isAnimating()).toBe(false);
     expect(tracker.count()).toBe(emptySceneObjects);
+  }
+);
+
+// A view whose widgets have one handle each, to hover and drag with the events
+// a mouse causes.
+function createWidgetView(gc, initialValues) {
+  const genericRenderWindow = gc.registerResource(
+    vtkGenericRenderWindow.newInstance({ listenWindowResize: false })
+  );
+  genericRenderWindow.setContainer(testUtils.createRenderContainer(gc));
+  genericRenderWindow.resize();
+  const renderer = genericRenderWindow.getRenderer();
+  const renderWindow = genericRenderWindow.getRenderWindow();
+  const view = genericRenderWindow.getApiSpecificRenderWindow();
+  renderer.getActiveCamera().setParallelProjection(true);
+  renderer.resetCamera([-1, 1, -1, 1, -1, 1]);
+  renderWindow.render();
+  const interactor = renderWindow.getInteractor();
+  const widgetManager = vtkWidgetManager.newInstance(initialValues);
+  widgetManager.setRenderer(renderer);
+
+  function addHandle(origin) {
+    const widget = gc.registerResource(vtkPolyLineWidget.newInstance());
+    const handle = widget.getWidgetState().addHandle();
+    handle.setOrigin(origin);
+    handle.setScale1(30);
+    const viewWidget = widgetManager.addWidget(widget);
+    renderWindow.render();
+    const [x, y] = view.worldToDisplay(...origin, renderer).map(Math.floor);
+    return { widget, viewWidget, position: { x, y } };
+  }
+
+  async function hover({ viewWidget, position }) {
+    interactor.mouseMoveEvent({ position });
+    await vi.waitFor(() =>
+      expect(widgetManager.getActiveWidget()).toBe(viewWidget)
+    );
+  }
+
+  const interactions = {
+    focused: ({ widget }) => widgetManager.grabFocus(widget),
+    dragged: async (handle) => {
+      await hover(handle);
+      interactor.leftButtonPressEvent({ position: handle.position });
+      expect(handle.viewWidget.hasFocus()).toBe(false);
+    },
+  };
+
+  return {
+    genericRenderWindow,
+    renderer,
+    view,
+    interactor,
+    widgetManager,
+    addHandle,
+    hover,
+    interactions,
+  };
+}
+
+const removals = {
+  'removeWidget()': (widgetManager, widget) =>
+    widgetManager.removeWidget(widget),
+  'removeWidgets()': (widgetManager) => widgetManager.removeWidgets(),
+  'delete()': (widgetManager) => widgetManager.delete(),
+};
+
+const interruptions = Object.keys(removals).flatMap((removal) =>
+  ['focused', 'dragged'].map((interaction) => ({ removal, interaction }))
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each(interruptions)(
+  'leaves the view idle and usable when $removal takes a $interaction widget',
+  async ({ removal, interaction }) => {
+    const gc = testUtils.createGarbageCollector();
+    const { interactor, widgetManager, addHandle, hover, interactions } =
+      createWidgetView(gc);
+    const removed = addHandle([-0.5, 0, 0]);
+    const other = addHandle([0.5, 0, 0]);
+    await interactions[interaction](removed);
+    expect(interactor.isAnimating()).toBe(true);
+
+    removals[removal](widgetManager, removed.widget);
+
+    expect(removed.viewWidget.isDeleted()).toBe(true);
+    expect(interactor.isAnimating()).toBe(false);
+    // the state is shared with the other views of the widget
+    const moveHandle = removed.widget.getWidgetState().getMoveHandle();
+    expect(moveHandle.getActive()).toBe(false);
+
+    if (!widgetManager.isDeleted()) {
+      await hover(
+        other.viewWidget.isDeleted() ? addHandle([0.5, 0, 0]) : other
+      );
+      widgetManager.delete();
+    }
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each(interruptions)(
+  'reports an application error once $removal took a $interaction widget',
+  async ({ removal, interaction }) => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderer, interactor, widgetManager, addHandle, ...view } =
+      createWidgetView(gc);
+    const removed = addHandle([-0.5, 0, 0]);
+    const other = addHandle([0.5, 0, 0]);
+    await view.interactions[interaction](removed);
+    const subscription = interactor.onEndAnimation(() => {
+      throw new Error('application error');
+    });
+
+    expect(() => removals[removal](widgetManager, removed.widget)).toThrow(
+      'application error'
+    );
+    subscription.unsubscribe();
+
+    expect(removed.viewWidget.isDeleted()).toBe(true);
+    expect(interactor.isAnimating()).toBe(false);
+    if (removal === 'removeWidget()') {
+      expect(renderer.getViewProps()).toEqual([other.viewWidget]);
+      await view.hover(other);
+      widgetManager.delete();
+    }
+    expect(other.viewWidget.isDeleted()).toBe(true);
+    expect(renderer.getViewProps()).toEqual([]);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'draws the last frame of a deleted manager without its widgets',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { view, interactor, widgetManager, addHandle, interactions } =
+      createWidgetView(gc);
+    const background = readCenterPixel(view);
+    const handle = addHandle([0, 0, 0]);
+    expect(readCenterPixel(view)).not.toEqual(background);
+    await interactions.dragged(handle);
+
+    let lastFrame = null;
+    interactor.onRenderEvent(() => {
+      lastFrame = readCenterPixel(view);
+    });
+    widgetManager.delete();
+    expect(lastFrame).toEqual(background);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each(Object.keys(CaptureOn))(
+  'removes widgets from a view that was deleted first, capturing on %s',
+  async (captureOn) => {
+    const gc = testUtils.createGarbageCollector();
+    const { genericRenderWindow, interactor, widgetManager, addHandle } =
+      createWidgetView(gc, { captureOn: CaptureOn[captureOn] });
+    const { widget, viewWidget } = addHandle([0, 0, 0]);
+    // settle the capture that setting the renderer started
+    await widgetManager.getSelectedDataForXY(0, 0);
+    widgetManager.grabFocus(widget);
+
+    genericRenderWindow.delete();
+    widgetManager.removeWidget(widget);
+
+    expect(viewWidget.isDeleted()).toBe(true);
+    expect(interactor.isAnimating()).toBe(false);
+    widgetManager.delete();
+    gc.releaseResources();
   }
 );

@@ -13,3 +13,7 @@ Automatically called by the widget manager when widget is registered.
 ## getViewWidgets()
 Returns all the registered view widgets of the factory.
 A widget is registered when added to a view (i.e. widgetManager).
+
+## delete()
+Deletes the widget. If it is animating its view, because it has the focus or is
+being dragged, the animation ends.
