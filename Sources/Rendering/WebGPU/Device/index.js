@@ -138,15 +138,15 @@ function vtkWebGPUDevice(publicAPI, model) {
   };
 
   publicAPI.getPipeline = (hash) => {
-    if (hash in model.pipelines) {
-      return model.pipelines[hash];
+    if (hash in model._pipelines) {
+      return model._pipelines[hash];
     }
     return null;
   };
 
   publicAPI.createPipeline = (hash, pipeline) => {
     pipeline.initialize(publicAPI, hash);
-    model.pipelines[hash] = pipeline;
+    model._pipelines[hash] = pipeline;
   };
 
   publicAPI.onSubmittedWorkDone = () =>
@@ -190,7 +190,7 @@ function vtkWebGPUDevice(publicAPI, model) {
 const DEFAULT_VALUES = {
   handle: null,
   generation: 0,
-  pipelines: null,
+  _pipelines: null,
   shaderCache: null,
   bindGroupLayouts: null,
   bufferManager: null,
@@ -231,7 +231,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.textureManager = vtkWebGPUTextureManager.newInstance();
   model.textureManager.setDevice(publicAPI);
 
-  model.pipelines = {};
+  model._pipelines = {};
 
   model.afterSubmitCallbacks = [];
 
