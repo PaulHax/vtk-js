@@ -578,7 +578,7 @@ function vtkWindowedSincPolyDataFilter(publicAPI, model) {
       for (let i = 0; i < numPts; ++i) {
         inPts.getPoint(i, x1);
         newPts[zero].getPoint(i, x2);
-        newScalars[i] = Math.sqrt(Math.distance2BetweenPoints(x1, x2));
+        newScalars[i] = Math.sqrt(vtkMath.distance2BetweenPoints(x1, x2));
       }
 
       const newScalarsArray = vtkDataArray.newInstance({
@@ -622,7 +622,13 @@ function vtkWindowedSincPolyDataFilter(publicAPI, model) {
     if (!input) {
       return;
     }
-    const output = outData[0] || vtkPolyData.newInstance();
+    const output =
+      macro.initializeOutputData(outData[0], inData) ||
+      vtkPolyData.newInstance();
+
+    output.getPointData().passData(input.getPointData());
+    output.getCellData().passData(input.getCellData());
+    output.getFieldData().passData(input.getFieldData());
 
     const outputPoints = publicAPI.vtkWindowedSincPolyDataFilterExecute(
       input.getPoints(),
@@ -630,9 +636,6 @@ function vtkWindowedSincPolyDataFilter(publicAPI, model) {
       output
     );
 
-    output.setPointData(input.getPointData());
-    output.setCellData(input.getCellData());
-    output.setFieldData(input.getFieldData());
     output.setPoints(outputPoints);
     output.setVerts(input.getVerts());
     output.setLines(input.getLines());
