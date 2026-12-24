@@ -1,11 +1,13 @@
 import { expect, it, vi } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
+import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Glyph';
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Molecule';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkGlyph3DMapper from 'vtk.js/Sources/Rendering/Core/Glyph3DMapper';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
@@ -73,9 +75,9 @@ function quads(centers, half, z, tcoords) {
   return polyData;
 }
 
-function addActor(gc, renderer, polyData) {
+function addActor(gc, renderer, polyData, mapperClass = vtkMapper) {
   gc.registerResource(polyData);
-  const mapper = gc.registerResource(vtkMapper.newInstance());
+  const mapper = gc.registerResource(mapperClass.newInstance());
   mapper.setInputData(polyData);
   const actor = gc.registerResource(vtkActor.newInstance());
   actor.setMapper(mapper);
@@ -292,6 +294,75 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(rgbaAt(image, CENTER, CENTER - 12)).toSatisfy(isRed);
       expect(rgbaAt(image, CENTER, CENTER + 12)).toSatisfy(isBlue);
       expect(rgbaAt(image, CENTER, CENTER).slice(0, 3)).toEqual([0, 0, 0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+// A parallel scale of 2 shows 16 px per unit around (x, y).
+function lookAt(camera, x, y) {
+  camera.setParallelProjection(true);
+  camera.setParallelScale(2);
+  camera.setFocalPoint(x, y, 0);
+  camera.setPosition(x, y, 10);
+  camera.setClippingRange(9, 11);
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU moving actors and glyphs uploads no vertices',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      const { renderer, view } = scene;
+      const mesh = addActor(gc, renderer, quads([[ORIGIN_X, 0]], 0.5, 0));
+      mesh.getProperty().setColor(1, 0, 0);
+
+      // A glyph source of a millimetre, scaled to the size of the mesh.
+      const instances = gc.registerResource(vtkPolyData.newInstance());
+      const placeGlyph = (x) =>
+        instances.getPoints().setData(Float64Array.of(x, 1.5, 0), 3);
+      placeGlyph(ORIGIN_X);
+      const glyphs = addActor(gc, renderer, instances, vtkGlyph3DMapper);
+      const source = gc.registerResource(quads([[0, 0]], 0.0005, 0));
+      glyphs.getMapper().setInputData(source, 1);
+      glyphs.getMapper().setScaleFactor(1000);
+      glyphs.getProperty().setColor(0, 0, 1);
+
+      lookAt(renderer.getActiveCamera(), ORIGIN_X, 0);
+      const first = await capture(scene);
+      expect(rgbaAt(first, CENTER, CENTER)).toSatisfy(isRed);
+      expect(rgbaAt(first, CENTER, CENTER + 24)).toSatisfy(isBlue);
+
+      const { result, created, written } = await vertexUploads(view, () => {
+        mesh.setPosition(1, 0, 0);
+        placeGlyph(ORIGIN_X - 1);
+        return capture(scene);
+      });
+      expect({ created, written }).toEqual({ created: 0, written: 0 });
+      expect(rgbaAt(result, CENTER + 16, CENTER)).toSatisfy(isRed);
+      expect(rgbaAt(result, CENTER, CENTER)).not.toSatisfy(isRed);
+      expect(rgbaAt(result, CENTER - 16, CENTER + 24)).toSatisfy(isBlue);
+      expect(rgbaAt(result, CENTER, CENTER + 24)).not.toSatisfy(isBlue);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU meshes with a point at infinity keep their other points',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      const polyData = quads([[3, 0]], 0.5, 0);
+      polyData.getPoints().insertNextPoint(Infinity, 0, 0);
+      const actor = addActor(gc, scene.renderer, polyData);
+      actor.getProperty().setColor(1, 0, 0);
+      lookAt(scene.renderer.getActiveCamera(), 3, 0);
+      expect(rgbaAt(await capture(scene), CENTER, CENTER)).toSatisfy(isRed);
     } finally {
       gc.releaseResources();
     }

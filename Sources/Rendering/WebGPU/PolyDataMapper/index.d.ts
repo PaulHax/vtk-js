@@ -4,6 +4,7 @@ import vtkWebGPUCellArrayMapper from '../CellArrayMapper';
 
 export interface IWebGPUPolyDataMapperInitialValues extends IViewNodeInitialValues {
   primitives?: vtkWebGPUCellArrayMapper[];
+  currentInput?: vtkPolyData;
 }
 
 export interface vtkWebGPUPolyDataMapper extends vtkViewNode {
@@ -25,6 +26,12 @@ export interface vtkWebGPUPolyDataMapper extends vtkViewNode {
    * @param {vtkPolyData} poly
    */
   updateCellArrayMappers(poly: vtkPolyData): void;
+
+  /**
+   * Get the polydata that the cell array mappers draw: the input of the
+   * renderable, or the source of a glyph mapper.
+   */
+  getCurrentInput(): vtkPolyData;
 }
 
 /**
