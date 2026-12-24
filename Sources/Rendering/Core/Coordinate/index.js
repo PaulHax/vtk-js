@@ -565,7 +565,7 @@ function vtkCoordinate(publicAPI, model) {
       }
       case Coordinate.NORMALIZED_DISPLAY:
       case Coordinate.DISPLAY: {
-        const val = model.getComputedDisplayValue(renderer);
+        const val = publicAPI.getComputedDisplayValue(renderer);
         model.computedWorldValue[0] = val[0];
         model.computedWorldValue[1] = val[1];
         break;
