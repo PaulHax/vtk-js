@@ -163,6 +163,15 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
     model.pipelineHash += model.renderEncoder.getPipelineHash();
   };
 
+  // Bind the cached buffer on every update, not only after packing it: another
+  // mapper or view can have packed it, and the vertex input can still hold an
+  // older buffer, even one of a released device. The hash must thus cover all
+  // that goes into the buffer.
+  function addCachedBuffer(hash, name) {
+    const buff = model.device.getBufferManager().getBuffer({ hash });
+    model.vertexInput.addBuffer(buff, [name]);
+  }
+
   publicAPI.updateBuffers = () => {
     const poly = model.currentInput;
 
@@ -203,55 +212,50 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
         tmpVBO[vboIdx++] = pointArray[pointIdx + 2];
       }
       buffRequest.nativeArray = tmpVBO;
-      const buff = model.device.getBufferManager().getBuffer(buffRequest);
-      vertexInput.addBuffer(buff, ['vertexBC']);
+      model.device.getBufferManager().getBuffer(buffRequest);
     }
+    addCachedBuffer(hash, 'vertexBC');
 
     // compute offset VBO
     const pointData = poly.getPointData();
     let scales = null;
+    let sizeKey = `${model.renderable.getRadius()}n${numPoints}`;
     if (
       model.renderable.getScaleArray() != null &&
       pointData.hasArray(model.renderable.getScaleArray())
     ) {
-      scales = pointData.getArray(model.renderable.getScaleArray()).getData();
+      const scaleArray = pointData.getArray(model.renderable.getScaleArray());
+      scales = scaleArray.getData();
+      sizeKey = `${scaleArray.getMTime()}f${model.renderable.getScaleFactor()}`;
     }
 
-    const defaultRadius = model.renderable.getRadius();
-    if (scales || defaultRadius !== model._lastRadius) {
-      hash = `spm${
-        scales
-          ? pointData.getArray(model.renderable.getScaleArray()).getMTime()
-          : defaultRadius
-      }float32x2`;
-      if (!model.device.getBufferManager().hasBuffer(hash)) {
-        const buffRequest = {
-          hash,
-          usage: BufferUsage.RawVertex,
-          format: 'float32x2',
-        };
-        const tmpVBO = new Float32Array(3 * numPoints * 2);
+    hash = `spm${sizeKey}float32x2`;
+    if (!model.device.getBufferManager().hasBuffer(hash)) {
+      const buffRequest = {
+        hash,
+        usage: BufferUsage.RawVertex,
+        format: 'float32x2',
+      };
+      const tmpVBO = new Float32Array(3 * numPoints * 2);
 
-        const cos30 = Math.cos(vtkMath.radiansFromDegrees(30.0));
-        let vboIdx = 0;
-        for (let id = 0; id < numPoints; ++id) {
-          let radius = model.renderable.getRadius();
-          if (scales) {
-            radius = scales[id] * model.renderable.getScaleFactor();
-          }
-          tmpVBO[vboIdx++] = -2.0 * radius * cos30;
-          tmpVBO[vboIdx++] = -radius;
-          tmpVBO[vboIdx++] = 2.0 * radius * cos30;
-          tmpVBO[vboIdx++] = -radius;
-          tmpVBO[vboIdx++] = 0.0;
-          tmpVBO[vboIdx++] = 2.0 * radius;
+      const cos30 = Math.cos(vtkMath.radiansFromDegrees(30.0));
+      let vboIdx = 0;
+      for (let id = 0; id < numPoints; ++id) {
+        let radius = model.renderable.getRadius();
+        if (scales) {
+          radius = scales[id] * model.renderable.getScaleFactor();
         }
-        buffRequest.nativeArray = tmpVBO;
-        const buff = model.device.getBufferManager().getBuffer(buffRequest);
-        vertexInput.addBuffer(buff, ['offsetMC']);
+        tmpVBO[vboIdx++] = -2.0 * radius * cos30;
+        tmpVBO[vboIdx++] = -radius;
+        tmpVBO[vboIdx++] = 2.0 * radius * cos30;
+        tmpVBO[vboIdx++] = -radius;
+        tmpVBO[vboIdx++] = 0.0;
+        tmpVBO[vboIdx++] = 2.0 * radius;
       }
-      model._lastRadius = defaultRadius;
+      buffRequest.nativeArray = tmpVBO;
+      model.device.getBufferManager().getBuffer(buffRequest);
     }
+    addCachedBuffer(hash, 'offsetMC');
 
     // deal with colors but only if modified
     let haveColors = false;
@@ -282,9 +286,9 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
             }
           }
           buffRequest.nativeArray = tmpVBO;
-          const buff = model.device.getBufferManager().getBuffer(buffRequest);
-          vertexInput.addBuffer(buff, ['colorVI']);
+          model.device.getBufferManager().getBuffer(buffRequest);
         }
+        addCachedBuffer(hash, 'colorVI');
         haveColors = true;
       }
     }

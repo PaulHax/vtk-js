@@ -262,6 +262,15 @@ function vtkWebGPUStickMapper(publicAPI, model) {
     model.pipelineHash += model.renderEncoder.getPipelineHash();
   };
 
+  // Bind the cached buffer on every update, not only after packing it: another
+  // mapper or view can have packed it, and the vertex input can still hold an
+  // older buffer, even one of a released device. The hash must thus cover all
+  // that goes into the buffer.
+  function addCachedBuffer(hash, name) {
+    const buff = model.device.getBufferManager().getBuffer({ hash });
+    model.vertexInput.addBuffer(buff, [name], 'instance');
+  }
+
   publicAPI.updateBuffers = () => {
     const poly = model.currentInput;
 
@@ -298,48 +307,45 @@ function vtkWebGPUStickMapper(publicAPI, model) {
         tmpVBO[vboIdx++] = pointArray[pointIdx + 2];
       }
       buffRequest.nativeArray = tmpVBO;
-      const buff = device.getBufferManager().getBuffer(buffRequest);
-      vertexInput.addBuffer(buff, ['vertexBC'], 'instance');
+      device.getBufferManager().getBuffer(buffRequest);
     }
+    addCachedBuffer(hash, 'vertexBC');
 
     // compute offset VBO
     let scales = null;
+    let radiusKey = `${model.renderable.getRadius()}n${numPoints}`;
+    let lengthKey = model.renderable.getLength();
     if (
       model.renderable.getScaleArray() != null &&
       pointData.hasArray(model.renderable.getScaleArray())
     ) {
-      scales = pointData.getArray(model.renderable.getScaleArray()).getData();
+      const scaleArray = pointData.getArray(model.renderable.getScaleArray());
+      scales = scaleArray.getData();
+      radiusKey = scaleArray.getMTime();
+      lengthKey = scaleArray.getMTime();
     }
 
-    const defaultRadius = model.renderable.getRadius();
-    if (scales || defaultRadius !== model._lastRadius) {
-      hash = `stm${
-        scales
-          ? pointData.getArray(model.renderable.getScaleArray()).getMTime()
-          : defaultRadius
-      }float32`;
-      if (!device.getBufferManager().hasBuffer(hash)) {
-        const buffRequest = {
-          hash,
-          usage: BufferUsage.RawVertex,
-          format: 'float32',
-        };
-        const tmpVBO = new Float32Array(numPoints);
+    hash = `stm${radiusKey}float32`;
+    if (!device.getBufferManager().hasBuffer(hash)) {
+      const buffRequest = {
+        hash,
+        usage: BufferUsage.RawVertex,
+        format: 'float32',
+      };
+      const tmpVBO = new Float32Array(numPoints);
 
-        let vboIdx = 0;
-        for (let id = 0; id < numPoints; ++id) {
-          let radius = model.renderable.getRadius();
-          if (scales) {
-            radius = scales[id * 2 + 1];
-          }
-          tmpVBO[vboIdx++] = radius;
+      let vboIdx = 0;
+      for (let id = 0; id < numPoints; ++id) {
+        let radius = model.renderable.getRadius();
+        if (scales) {
+          radius = scales[id * 2 + 1];
         }
-        buffRequest.nativeArray = tmpVBO;
-        const buff = device.getBufferManager().getBuffer(buffRequest);
-        vertexInput.addBuffer(buff, ['radiusMC'], 'instance');
+        tmpVBO[vboIdx++] = radius;
       }
-      model._lastRadius = defaultRadius;
+      buffRequest.nativeArray = tmpVBO;
+      device.getBufferManager().getBuffer(buffRequest);
     }
+    addCachedBuffer(hash, 'radiusMC');
 
     let orientationArray = null;
     if (
@@ -358,7 +364,7 @@ function vtkWebGPUStickMapper(publicAPI, model) {
 
     hash = `stm${pointData
       .getArray(model.renderable.getOrientationArray())
-      .getMTime()}float32x3`;
+      .getMTime()}l${lengthKey}float32x3`;
     if (!device.getBufferManager().hasBuffer(hash)) {
       const buffRequest = {
         hash,
@@ -381,9 +387,9 @@ function vtkWebGPUStickMapper(publicAPI, model) {
         tmpVBO[vboIdx++] = orientationArray[pointIdx + 2] * length;
       }
       buffRequest.nativeArray = tmpVBO;
-      const buff = device.getBufferManager().getBuffer(buffRequest);
-      vertexInput.addBuffer(buff, ['orientMC'], 'instance');
+      device.getBufferManager().getBuffer(buffRequest);
     }
+    addCachedBuffer(hash, 'orientMC');
 
     // deal with colors but only if modified
     let haveColors = false;
@@ -393,6 +399,7 @@ function vtkWebGPUStickMapper(publicAPI, model) {
         hash = `stm${c.getMTime()}unorm8x4`;
         if (!device.getBufferManager().hasBuffer(hash)) {
           const buffRequest = {
+            hash,
             usage: BufferUsage.RawVertex,
             format: 'unorm8x4',
           };
@@ -411,9 +418,9 @@ function vtkWebGPUStickMapper(publicAPI, model) {
             tmpVBO[vboIdx++] = colorData[colorIdx + 3];
           }
           buffRequest.nativeArray = tmpVBO;
-          const buff = device.getBufferManager().getBuffer(buffRequest);
-          vertexInput.addBuffer(buff, ['colorVI'], 'instance');
+          device.getBufferManager().getBuffer(buffRequest);
         }
+        addCachedBuffer(hash, 'colorVI');
         haveColors = true;
       }
     }

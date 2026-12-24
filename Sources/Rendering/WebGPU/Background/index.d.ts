@@ -105,6 +105,12 @@ export interface vtkWebGPUBackground extends vtkObject {
     renderEncoder: vtkWebGPURenderEncoder,
     rendererNode: vtkWebGPURenderer
   ): void;
+
+  /**
+   * Drop the quad and its uniform buffer. The next render creates them again
+   * on the device of the renderer's view.
+   */
+  releaseGraphicsResources(): void;
 }
 
 /**

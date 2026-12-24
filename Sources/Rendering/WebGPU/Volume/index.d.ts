@@ -55,6 +55,11 @@ export interface vtkWebGPUVolume extends vtkViewNode {
    * The time stamp guarding the cached key matrices.
    */
   getKeyMatricesTime(): vtkObject;
+
+  /**
+   * Release this volume's ownership of the texture on the current device.
+   */
+  releaseGraphicsResources(): void;
 }
 
 /**
