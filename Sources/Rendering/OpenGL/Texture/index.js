@@ -71,11 +71,14 @@ function vtkOpenGLTexture(publicAPI, model) {
       publicAPI.setMinificationFilter(Filter.NEAREST);
       publicAPI.setMagnificationFilter(Filter.NEAREST);
     }
-    if (model.renderable.getRepeat()) {
-      publicAPI.setWrapR(Wrap.REPEAT);
-      publicAPI.setWrapS(Wrap.REPEAT);
-      publicAPI.setWrapT(Wrap.REPEAT);
+    const repeat = model.renderable.getRepeat();
+    if (repeat || model._wrapFromRenderable) {
+      const wrap = repeat ? Wrap.REPEAT : Wrap.CLAMP_TO_EDGE;
+      publicAPI.setWrapR(wrap);
+      publicAPI.setWrapS(wrap);
+      publicAPI.setWrapT(wrap);
     }
+    model._wrapFromRenderable = repeat;
     // clear image if input data is set
     if (model.renderable.getInputData()) {
       model.renderable.setImage(null);
