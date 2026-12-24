@@ -24,10 +24,11 @@ function createColoredTriangle(gc, view) {
   const buffer = gc.registerResource(vtkCellArrayBufferObject.newInstance(), 1);
   gc.registerResource({ delete: () => buffer.releaseGraphicsResources() }, 2);
   buffer.setOpenGLRenderWindow(view);
-  const upload = () =>
+  const upload = (options) =>
     buffer.createVBO(cells, 'polys', Representation.SURFACE, {
       points,
       colors,
+      ...options,
     });
   upload();
   return { buffer, upload };
@@ -75,6 +76,26 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(buffer.getAllocatedGPUMemoryInBytes()).toBe(bytes);
     expect(allocatedBufferBytes(gl, buffer)).toBe(bytes);
     expect(gl.getError()).toBe(gl.NO_ERROR);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'frees the color buffer of geometry that loses its colors',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { view } = createTrackedRenderView(gc);
+    const gl = view.getContext();
+    const { buffer, upload } = createColoredTriangle(gc, view);
+    const color = buffer.getColorBO().getHandle();
+    expect(gl.isBuffer(color)).toBe(true);
+
+    upload({ colors: null });
+    expect(buffer.getColorBO()).toBe(null);
+    expect(gl.isBuffer(color)).toBe(false);
+    expect(buffer.getAllocatedGPUMemoryInBytes()).toBe(
+      allocatedBufferBytes(gl, buffer)
+    );
     gc.releaseResources();
   }
 );

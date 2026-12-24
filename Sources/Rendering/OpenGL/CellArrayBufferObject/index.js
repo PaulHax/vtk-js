@@ -283,7 +283,7 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
       }
       model.colorBO.setOpenGLRenderWindow(model._openGLRenderWindow);
     } else {
-      model.colorBO = null;
+      publicAPI.setColorBO(null);
     }
     model.stride = 4 * model.blockSize;
 
