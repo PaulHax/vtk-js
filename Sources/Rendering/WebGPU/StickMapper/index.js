@@ -289,7 +289,7 @@ function vtkWebGPUStickMapper(publicAPI, model) {
     const vertexInput = model.vertexInput;
 
     const shift = model.WebGPUActor.getBufferShift(model.WebGPURenderer);
-    let hash = `stm${points.getMTime()}${shift.join()}float32x3`;
+    let hash = `stm${points.getMTime()}S${shift.join()}float32x3`;
     if (!device.getBufferManager().hasBuffer(hash)) {
       const buffRequest = {
         hash,
