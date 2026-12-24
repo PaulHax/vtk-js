@@ -14,6 +14,7 @@ function createDirtyHostResources(gl) {
     texture: gl.createTexture(),
     pixelPackBuffer: gl.createBuffer(),
     pixelUnpackBuffer: gl.createBuffer(),
+    sampler: gl.createSampler(),
   };
 }
 
@@ -24,6 +25,7 @@ function deleteDirtyHostResources(gl, resources) {
   gl.deleteTexture(resources.texture);
   gl.deleteBuffer(resources.pixelPackBuffer);
   gl.deleteBuffer(resources.pixelUnpackBuffer);
+  gl.deleteSampler(resources.sampler);
 }
 
 function dirtyHostGLState(gl, resources) {
@@ -43,6 +45,7 @@ function dirtyHostGLState(gl, resources) {
 
   gl.activeTexture(gl.TEXTURE3);
   gl.bindTexture(gl.TEXTURE_2D, resources.texture);
+  gl.bindSampler(0, resources.sampler);
 
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 2);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -148,6 +151,11 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(
       gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING),
       'PIXEL_UNPACK_BUFFER unbound'
+    ).toBe(null);
+    gl.activeTexture(gl.TEXTURE0);
+    expect(
+      gl.getParameter(gl.SAMPLER_BINDING),
+      'No sampler object overrides the texture parameters'
     ).toBe(null);
 
     externalWindow.renderExternal();

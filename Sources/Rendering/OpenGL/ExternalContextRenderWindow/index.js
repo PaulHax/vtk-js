@@ -20,8 +20,8 @@ const PIXEL_STORE_STATE = [
   ['UNPACK_SKIP_IMAGES', 0],
 ];
 
-// Supported pixel-store params and MAX_DRAW_BUFFERS never change for a given
-// context; resetGLState runs in the host's render loop, so compute them once.
+// Supported pixel-store params and limits never change for a given context;
+// resetGLState runs in the host's render loop, so compute them once.
 const contextConstantsCache = new WeakMap();
 
 function getContextConstants(gl) {
@@ -32,6 +32,7 @@ function getContextConstants(gl) {
         ([paramName]) => gl[paramName] !== undefined
       ),
       maxDrawBuffers: gl.drawBuffers ? gl.getParameter(gl.MAX_DRAW_BUFFERS) : 0,
+      textureUnits: gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS),
     };
     contextConstantsCache.set(gl, constants);
   }
@@ -88,7 +89,8 @@ function applyVTKRenderDefaults(gl) {
 }
 
 function resetGLState(gl, shaderCache, hostState) {
-  const { pixelStoreState, maxDrawBuffers } = getContextConstants(gl);
+  const { pixelStoreState, maxDrawBuffers, textureUnits } =
+    getContextConstants(gl);
   // The page itself knows the bound framebuffer. Reading most of the other
   // state back waits for the GPU process, so it is only written.
   const framebuffer =
@@ -134,6 +136,10 @@ function resetGLState(gl, shaderCache, hostState) {
   gl.polygonOffset(0, 0);
 
   gl.activeTexture(gl.TEXTURE0);
+  // A sampler object overrides the filters and wrapping of a texture
+  for (let unit = 0; unit < textureUnits; unit++) {
+    gl.bindSampler(unit, null);
+  }
 
   pixelStoreState.forEach(([paramName, defaultValue]) => {
     const value =
