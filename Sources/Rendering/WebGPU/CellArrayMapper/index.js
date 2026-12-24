@@ -883,6 +883,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
         const textureTransforms = ppty.getTextureTransforms?.() || {};
         pipelineHash += [
           `li${isEnabled(ppty.getLighting?.())}`,
+          `pbr${isEnabled(isPBR)}`,
           `an${isEnabled(hasAnisotropy)}`,
           `cc${isEnabled(hasClearCoat)}`,
           `nm${isEnabled(ppty.getNormalTexture?.())}`,
