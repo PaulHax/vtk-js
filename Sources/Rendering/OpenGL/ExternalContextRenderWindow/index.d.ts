@@ -9,11 +9,10 @@ export interface IExternalContextRenderWindowInitialValues extends IOpenGLRender
 export type ExternalRenderCallback = () => void;
 
 /**
- * GL state the host declares so vtk.js does not have to read it back.
+ * GL state the host declares so vtk.js does not have to query it.
  *
- * Every gl.getParameter of dynamic state is a synchronous CPU/GPU sync point
- * that stalls the calling thread until prior GPU work drains. A host that
- * declares its state here makes renderExternal() free of GL readbacks.
+ * All other state is reset with blind writes, because most gl.getParameter
+ * calls make the calling thread wait for the GPU process.
  */
 export interface IHostGLState {
   /**
@@ -38,7 +37,7 @@ export interface vtkExternalContextRenderWindow extends vtkOpenGLRenderWindow {
    * Contract with the host:
    * - On entry, nothing is assumed: every piece of GL state vtk.js depends
    *   on is force-set (blind writes, no save). Pass hostState to also avoid
-   *   the framebuffer-binding readbacks.
+   *   the framebuffer queries.
    * - On exit, GL state is left as vtk.js used it (CCW front faces, vtk
    *   blend/depth state, program and VAO cleared). The host must re-establish
    *   its own state before its next draw. State-tracking hosts already do:

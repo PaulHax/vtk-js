@@ -1,6 +1,5 @@
 import macro from 'vtk.js/Sources/macros';
 import { extend as extendOpenGLRenderWindow } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow';
-import { initializeFramebufferBinding } from 'vtk.js/Sources/Rendering/OpenGL/Framebuffer/BindingState';
 import vtkExternalContextRenderer from 'vtk.js/Sources/Rendering/OpenGL/ExternalContextRenderer';
 
 // Pixel-store parameter name paired with its GL default. A string default
@@ -88,19 +87,16 @@ function applyVTKRenderDefaults(gl) {
   gl.enable(gl.BLEND);
 }
 
-function resetGLState(gl, framebufferState, shaderCache, hostState) {
+function resetGLState(gl, shaderCache, hostState) {
   const { pixelStoreState, maxDrawBuffers } = getContextConstants(gl);
-  // Every gl.getParameter is a synchronous CPU/GPU sync point that stalls the
-  // calling thread until prior GPU work drains. A host that declares its
-  // framebuffer binding (and, for FBO targets, its draw-buffer list) makes
-  // this reset — and thus the whole render — free of GL readbacks.
+  // The page itself knows the bound framebuffer. Reading most of the other
+  // state back waits for the GPU process, so it is only written.
   const framebuffer =
     hostState && 'framebuffer' in hostState
       ? hostState.framebuffer
       : gl.getParameter(gl.FRAMEBUFFER_BINDING);
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-  framebufferState.binding = framebuffer;
 
   gl.disable(gl.CULL_FACE);
   gl.disable(gl.DEPTH_TEST);
@@ -183,7 +179,7 @@ function resetGLState(gl, framebufferState, shaderCache, hostState) {
   }
 }
 
-function vtkExternalContextRenderWindow(publicAPI, model, framebufferState) {
+function vtkExternalContextRenderWindow(publicAPI, model) {
   model.classHierarchy.push('vtkExternalContextRenderWindow');
 
   publicAPI
@@ -226,8 +222,6 @@ function vtkExternalContextRenderWindow(publicAPI, model, framebufferState) {
     publicAPI.prepareExternalRender(hostState);
     inExternalRender = true;
     renderRequestedDuringExternal = false;
-    // Until this call returns only vtk.js binds framebuffers
-    framebufferState.known = true;
     try {
       if (model.renderable) {
         model.renderable.preRender?.();
@@ -235,7 +229,6 @@ function vtkExternalContextRenderWindow(publicAPI, model, framebufferState) {
       }
     } finally {
       inExternalRender = false;
-      framebufferState.known = false;
       if (model.context) {
         resetScissorToGLDefault(model.context);
       }
@@ -273,7 +266,7 @@ function vtkExternalContextRenderWindow(publicAPI, model, framebufferState) {
     publicAPI.syncSizeFromCanvas();
     const gl = model.context;
     if (!gl) return;
-    resetGLState(gl, framebufferState, publicAPI.getShaderCache(), hostState);
+    resetGLState(gl, publicAPI.getShaderCache(), hostState);
   };
 
   publicAPI.delete = macro.chain(() => {
@@ -288,9 +281,8 @@ const DEFAULT_VALUES = {
 export function extend(publicAPI, model, initialValues = {}) {
   const mergedValues = { ...DEFAULT_VALUES, ...initialValues };
   extendOpenGLRenderWindow(publicAPI, model, mergedValues);
-  const framebufferState = initializeFramebufferBinding(publicAPI);
   macro.setGet(publicAPI, model, ['autoClear']);
-  vtkExternalContextRenderWindow(publicAPI, model, framebufferState);
+  vtkExternalContextRenderWindow(publicAPI, model);
 }
 
 export const newInstance = macro.newInstance(

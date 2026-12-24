@@ -167,22 +167,29 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'Test host-declared framebuffer state avoids readbacks',
   () => {
     const gc = testUtils.createGarbageCollector();
-    const { gl, externalWindow } = createExternalContextWindow(gc);
+    const { gl, externalWindow, renderer } = createExternalContextWindow(gc);
+    const property = renderer.getActors()[0].getProperty();
 
     // Warm up: first render compiles shaders and fills the per-context
     // constants cache (MAX_DRAW_BUFFERS), which legitimately query.
+    property.setOpacity(0.5);
+    externalWindow.renderExternal({ framebuffer: null });
+    property.setOpacity(1);
     externalWindow.renderExternal({ framebuffer: null });
 
     const hostFramebuffer = createHostFramebuffer(gl, 400, 400);
 
     const originalGetParameter = gl.getParameter.bind(gl);
     const framebufferReadbacks = [];
+    const otherReadbacks = [];
     gl.getParameter = (pname) => {
       if (
         pname === gl.FRAMEBUFFER_BINDING ||
         (pname >= gl.DRAW_BUFFER0 && pname < gl.DRAW_BUFFER0 + 16)
       ) {
         framebufferReadbacks.push(pname);
+      } else {
+        otherReadbacks.push(pname);
       }
       return originalGetParameter(pname);
     };
@@ -205,6 +212,13 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       framebufferReadbacks.length,
       'switching back to the default framebuffer also avoids a query'
     ).toBe(0);
+
+    // Translucent geometry goes through a framebuffer of vtk.js. The way back
+    // costs a query, but one that does not wait for the GPU.
+    property.setOpacity(0.5);
+    externalWindow.renderExternal({ framebuffer: null });
+    expect(framebufferReadbacks.splice(0)).toEqual([gl.FRAMEBUFFER_BINDING]);
+    expect(otherReadbacks, 'no other state is read back').toEqual([]);
 
     // Without host state, vtk must read the shared context.
     gl.bindFramebuffer(gl.FRAMEBUFFER, hostFramebuffer.framebuffer);
