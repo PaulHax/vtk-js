@@ -17,6 +17,37 @@ const MAX_IMAGE_REDUCTION_FACTOR = 4;
 const REDUCED_SIZE_TOLERANCE = 1e-6;
 
 const finalBlitFragTemplate = `
+//VTK::Mapper::Dec
+
+//VTK::TCoord::Dec
+
+//VTK::RenderEncoder::Dec
+
+//VTK::IOStructs::Dec
+
+@fragment
+fn main(
+//VTK::IOStructs::Input
+)
+//VTK::IOStructs::Output
+{
+  var output: fragmentOutput;
+
+  var texCoord: vec2<i32> =
+    vec2<i32>(i32(input.fragPos.x), i32(input.fragPos.y));
+  var computedColor: vec4<f32> = clamp(
+    textureLoad(opaquePassColorTexture, texCoord, 0),
+    vec4<f32>(0.0),
+    vec4<f32>(1.0)
+  );
+
+  //VTK::RenderEncoder::Impl
+  return output;
+}
+`;
+
+// The final blit of a reduced image.
+const magnifyFragTemplate = `
 //VTK::Renderer::Dec
 
 //VTK::Mapper::Dec
@@ -35,26 +66,22 @@ fn main(
 {
   var output: fragmentOutput;
 
+  // The renderer drew the reduced image into the top left part of the
+  // texture, renderScale texels per canvas pixel. Magnify it linearly,
+  // keeping the filter footprint on texel centers inside the renderer's
+  // rectangle so that it never reads texels the frame did not draw.
   let renderScale = rendererUBO.renderScale;
-  var color: vec4<f32>;
-  if (all(renderScale == vec2<f32>(1.0))) {
-    var texCoord: vec2<i32> =
-      vec2<i32>(i32(input.fragPos.x), i32(input.fragPos.y));
-    color = textureLoad(opaquePassColorTexture, texCoord, 0);
-  } else {
-    // The renderer drew the reduced image into the top left part of the
-    // texture, renderScale texels per canvas pixel. Magnify it linearly,
-    // keeping the filter footprint on texel centers inside the renderer's
-    // rectangle so that it never reads texels the frame did not draw.
-    let lower = rendererUBO.viewportOrigin * renderScale + vec2<f32>(0.5);
-    let upper = (rendererUBO.viewportOrigin + rendererUBO.viewportSize) *
-      renderScale - vec2<f32>(0.5);
-    let texel = clamp(input.fragPos.xy * renderScale, lower, max(lower, upper));
-    let size = vec2<f32>(textureDimensions(opaquePassColorTexture));
-    color = textureSampleLevel(
-      opaquePassColorTexture, finalPassSampler, texel / size, 0.0);
-  }
-  var computedColor: vec4<f32> = clamp(color, vec4<f32>(0.0), vec4<f32>(1.0));
+  let lower = rendererUBO.viewportOrigin * renderScale + vec2<f32>(0.5);
+  let upper = (rendererUBO.viewportOrigin + rendererUBO.viewportSize) *
+    renderScale - vec2<f32>(0.5);
+  let texel = clamp(input.fragPos.xy * renderScale, lower, max(lower, upper));
+  let size = vec2<f32>(textureDimensions(opaquePassColorTexture));
+  var computedColor: vec4<f32> = clamp(
+    textureSampleLevel(
+      opaquePassColorTexture, finalPassSampler, texel / size, 0.0),
+    vec4<f32>(0.0),
+    vec4<f32>(1.0)
+  );
 
   //VTK::RenderEncoder::Impl
   return output;
@@ -270,7 +297,14 @@ function vtkForwardPass(publicAPI, model) {
       tsize.usize,
       tsize.vsize
     );
-    model._fullScreenQuad.setWebGPURenderer(renNode);
+    // Only a reduced image needs the uniforms of the renderer.
+    const [scaleX, scaleY] = renNode.getRenderScale();
+    const reduced = scaleX !== 1 || scaleY !== 1;
+    model._fullScreenQuad.setPipelineHash(reduced ? 'fpfsqm' : 'fpfsq');
+    model._fullScreenQuad.setFragmentShaderTemplate(
+      reduced ? magnifyFragTemplate : finalBlitFragTemplate
+    );
+    model._fullScreenQuad.setWebGPURenderer(reduced ? renNode : null);
     model._fullScreenQuad.prepareAndDraw(model._finalBlitEncoder);
     model._finalBlitEncoder.end();
   };
@@ -316,12 +350,10 @@ function vtkForwardPass(publicAPI, model) {
     });
     model._fullScreenQuad = vtkWebGPUFullScreenQuad.newInstance();
     model._fullScreenQuad.setDevice(viewNode.getDevice());
-    model._fullScreenQuad.setPipelineHash('fpfsq');
     model._fullScreenQuad.setTextureViews([
       model.opaquePass.getColorTextureView(),
     ]);
     model._fullScreenQuad.setAdditionalBindables([model._fsqSampler]);
-    model._fullScreenQuad.setFragmentShaderTemplate(finalBlitFragTemplate);
     model._fullScreenQuad
       .getShaderReplacements()
       .set('replaceShaderTCoord', (hash, pipeline) => {

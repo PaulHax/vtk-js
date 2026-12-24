@@ -335,6 +335,39 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+// The labels of the bind groups set in the last pass of a frame, the blit.
+function blitBindGroups(scene) {
+  const begin = vi.spyOn(GPUCommandEncoder.prototype, 'beginRenderPass');
+  const bind = vi.spyOn(GPURenderPassEncoder.prototype, 'setBindGroup');
+  try {
+    show(scene);
+    const blit = begin.mock.results.at(-1).value;
+    return bind.mock.calls
+      .filter((_, i) => bind.mock.contexts[i] === blit)
+      .map(([, bindGroup]) => bindGroup.label);
+  } finally {
+    begin.mockRestore();
+    bind.mockRestore();
+  }
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'binds the uniforms of the renderer to the final blit only to magnify a reduced image',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createMixedScene(gc);
+      expect(blitBindGroups(scene)).toEqual(['mapperBG']);
+      scene.forwardPass.setImageReductionFactor(2);
+      expect(blitBindGroups(scene)).toEqual(['mapperBG', 'rendererBG']);
+      scene.forwardPass.setImageReductionFactor(1);
+      expect(blitBindGroups(scene)).toEqual(['mapperBG']);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'clamps the reduction factor and rounds the reduced size up',
   async () => {
