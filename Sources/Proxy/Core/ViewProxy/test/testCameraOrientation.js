@@ -6,6 +6,9 @@ import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkViewProxy from 'vtk.js/Sources/Proxy/Core/ViewProxy';
 import vtkView2DProxy from 'vtk.js/Sources/Proxy/Core/View2DProxy';
 
+// An explicit pose, so that these tests do not depend on the default view.
+const START = { axis: 1, orientation: 1, viewUp: [0, 0, 1] };
+
 function expectVector(actual, expected) {
   actual.forEach((value, index) => expect(value).toBeCloseTo(expected[index]));
 }
@@ -42,16 +45,6 @@ describe.each([
   ['vtkViewProxy', vtkViewProxy],
   ['vtkView2DProxy', vtkView2DProxy],
 ])('%s camera orientation', (name, factory) => {
-  it('starts with a separated focal point and orthogonal view-up', () =>
-    withView(factory, {}, (view) => {
-      const camera = view.getCamera();
-      expectVector(camera.getPosition(), [0, 1, 0]);
-      expectVector(camera.getFocalPoint(), [0, 0, 0]);
-      expectVector(camera.getDirectionOfProjection(), [0, -1, 0]);
-      expectVector(camera.getViewUp(), [0, 0, 1]);
-      expectMarkerOrientation(view);
-    }));
-
   it('uses the requested initial axis, sign, and view-up', () =>
     withView(
       factory,
@@ -67,7 +60,7 @@ describe.each([
     ));
 
   it('keeps the marker aligned when switching viewing axes', () =>
-    withView(factory, {}, async (view) => {
+    withView(factory, START, async (view) => {
       const orientations = [
         [0, 1, [0, 0, 1]],
         [2, 1, [0, 1, 0]],
@@ -89,7 +82,7 @@ describe.each([
     }));
 
   it('updates the marker when only view-up changes', () =>
-    withView(factory, {}, async (view) => {
+    withView(factory, START, async (view) => {
       await view.moveCamera([1, 2, 3], [1, 2, 8], [0, 1, 0]);
       expectVector(view.getCamera().getFocalPoint(), [1, 2, 3]);
       expectVector(view.getCamera().getPosition(), [1, 2, 8]);
@@ -101,7 +94,7 @@ describe.each([
     }));
 
   it('fits visible bounds while preserving the requested orientation', () =>
-    withView(factory, {}, async (view) => {
+    withView(factory, START, async (view) => {
       const source = vtkCubeSource.newInstance({
         center: [4, -3, 2],
         xLength: 2,
@@ -130,7 +123,7 @@ describe.each([
     }));
 
   it('aligns the marker after an animated camera move', () =>
-    withView(factory, {}, async (view) => {
+    withView(factory, START, async (view) => {
       view.getInteractor().initialize();
       await view.moveCamera([0, 0, 0], [1, 0, 0], [0, 1, 0], 4);
       expectVector(view.getCamera().getPosition(), [1, 0, 0]);

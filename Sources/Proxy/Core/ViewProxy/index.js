@@ -662,7 +662,7 @@ const DEFAULT_VALUES = {
   orientationAxesType: 'arrow',
   disableAnimation: false,
   axis: 1,
-  orientation: 1,
+  orientation: 0,
   viewUp: [0, 0, 1],
 };
 
