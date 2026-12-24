@@ -42,7 +42,7 @@ function vtkWebGPURenderer(publicAPI, model) {
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
-      if (!model.renderable) {
+      if (!model.renderable || model.renderable.isDeleted()) {
         return;
       }
 
