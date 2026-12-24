@@ -28,6 +28,25 @@ For rendering tests:
 - Use `testUtils.createGarbageCollector()` to clean up VTK objects and DOM nodes.
 - Use `testUtils.compareImages(image, [baseline], testName, tolerance)` for baseline image checks.
 
+## Expected warnings and errors
+
+A test fails when it logs a warning or an error, through `vtkWarningMacro` and `vtkErrorMacro` or directly through `console`. If the test causes the message on purpose, allow it before the call that logs it:
+
+```js
+import { it, expect } from "vitest";
+import { allowLogs } from "vtk.js/Sources/Testing/logging";
+
+it("rejects a negative size", () => {
+  const instance = vtkMyClass.newInstance();
+  allowLogs("error", /size must be positive/);
+  expect(instance.setSize(-1)).toBe(false);
+});
+```
+
+The pattern names the message. A third argument allows it more than once: `allowLogs("error", /size must be positive/, 2)`. Any other warning or error still fails the test, and the allowance ends with the test.
+
+Allow only messages that the test is about. When a message points to a deprecated call or to a wrong setup, fix the test instead.
+
 ## Running tests
 
 ```sh
