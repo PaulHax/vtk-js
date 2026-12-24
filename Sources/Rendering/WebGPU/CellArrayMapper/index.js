@@ -132,19 +132,18 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     const backfaceProperty = actor.getBackfaceProperty?.() ?? ppty;
     const selector = model.WebGPURenderer?.getSelector?.();
     const utime = model.UBO.getSendTime();
-    // Recentering changes the matrices without touching the actor.
+    // Recentering and moving the actor change the matrices.
     const keyMats = model.WebGPUActor.getKeyMatrices(model.WebGPURenderer);
-    // The actor mtime includes its property and backface property, but an
-    // actor does not count as modified when it is given a property object
-    // that it had before.
-    // A selection fills in an id and a depth offset of its own.
+    // An actor can be given a property object that it had before, which has an
+    // old mtime. A selection fills in an id and a depth offset of its own.
     const materialChanged =
       !!selector ||
       !!model.uboSelector ||
       model.uboProperty !== ppty ||
       model.uboBackfaceProperty !== backfaceProperty ||
       publicAPI.getMTime() > utime ||
-      actor.getMTime() > utime ||
+      ppty.getMTime() > utime ||
+      backfaceProperty.getMTime() > utime ||
       model.renderable.getMTime() > utime ||
       clippingPlanesMTime > utime;
     if (
@@ -165,12 +164,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       bufferShift[2],
     ]);
 
-    // A recentering or a new actor transform alone changes only the
-    // matrices and the clipping planes.
-    if (materialChanged) {
-      model.uboProperty = ppty;
-      model.uboBackfaceProperty = backfaceProperty;
-      model.uboSelector = selector;
+    // Recentering alone does not change these.
+    if (materialChanged || actor.getMTime() > utime) {
       // Detect negative-determinant model matrix (odd reflections / negative scale)
       const mcwc = actor.getMatrix();
       const upper3x3 = mat3.fromMat4(mat3.create(), mcwc);
@@ -178,7 +173,23 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
         'FlipFrontFacing',
         mat3.determinant(upper3x3) < 0 ? 1.0 : 0.0
       );
+      if (!model.is2D) {
+        // glTF KHR_materials_volume thickness is affected by node transforms.
+        // Approximate object-space scale in view/world by geometric mean of basis lengths.
+        const sx = Math.hypot(mcwc[0], mcwc[1], mcwc[2]);
+        const sy = Math.hypot(mcwc[4], mcwc[5], mcwc[6]);
+        const sz = Math.hypot(mcwc[8], mcwc[9], mcwc[10]);
+        const thicknessScale = Math.cbrt(Math.max(sx * sy * sz, 0));
+        model.UBO.setValue('ThicknessScale', thicknessScale);
+      }
+    }
 
+    // A new actor transform changes only the values above and the clipping
+    // planes.
+    if (materialChanged) {
+      model.uboProperty = ppty;
+      model.uboBackfaceProperty = backfaceProperty;
+      model.uboSelector = selector;
       model.UBO.setValue(
         'DebugChannel',
         model.renderable?.getDebugChannel?.() ?? 0
@@ -295,13 +306,6 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
 
         // Volume
         model.UBO.setValue('ThicknessFactor', ppty.getThicknessFactor?.() ?? 0);
-        // glTF KHR_materials_volume thickness is affected by node transforms.
-        // Approximate object-space scale in view/world by geometric mean of basis lengths.
-        const sx = Math.hypot(mcwc[0], mcwc[1], mcwc[2]);
-        const sy = Math.hypot(mcwc[4], mcwc[5], mcwc[6]);
-        const sz = Math.hypot(mcwc[8], mcwc[9], mcwc[10]);
-        const thicknessScale = Math.cbrt(Math.max(sx * sy * sz, 0));
-        model.UBO.setValue('ThicknessScale', thicknessScale);
         const attDist = ppty.getAttenuationDistance?.() ?? Infinity;
         model.UBO.setValue(
           'AttenuationDistance',
