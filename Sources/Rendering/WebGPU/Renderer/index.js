@@ -148,11 +148,16 @@ function vtkWebGPURenderer(publicAPI, model) {
     // make sure the data is up to date
     // has the camera changed?
     const utime = model.UBO.getSendTime();
+    const lightCount = model.renderable
+      .getLightsByReference()
+      .filter((light) => light.getSwitch() > 0).length;
     if (
       model._parent.getMTime() > utime ||
       publicAPI.getMTime() > utime ||
       model.camera.getMTime() > utime ||
-      model.renderable.getMTime() > utime
+      model.renderable.getMTime() > utime ||
+      // switching a light modifies only that light
+      lightCount !== ssboLightCount
     ) {
       const keyMats = model.webgpuCamera.getKeyMatrices(publicAPI);
       model.UBO.setArray('WCVCMatrix', keyMats.wcvc);
@@ -161,11 +166,7 @@ function vtkWebGPURenderer(publicAPI, model) {
       model.UBO.setArray('SCVCMatrix', keyMats.scvc);
       model.UBO.setArray('VCPCMatrix', keyMats.vcpc);
       model.UBO.setArray('WCVCNormals', keyMats.normalMatrix);
-      model.UBO.setValue(
-        'LightCount',
-        model.renderable.getLights().filter((light) => light.getSwitch() > 0)
-          .length
-      );
+      model.UBO.setValue('LightCount', lightCount);
       model.UBO.setValue(
         'MaxEnvironmentMipLevel',
         model.renderable.getEnvironmentTexture()?.getMipLevel()
