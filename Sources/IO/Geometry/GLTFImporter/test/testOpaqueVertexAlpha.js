@@ -11,15 +11,20 @@ import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 32;
 
-// An unlit triangle covering the view whose COLOR_0 is half-transparent red,
-// with a material in the given glTF alpha mode.
-function triangleGLTF(alphaMode) {
+// An unlit triangle covering the view whose COLOR_0 is half-transparent red.
+// It has the first of the materials, and there is a variant for each of them.
+function triangleGLTF(materials) {
   const bytes = new Uint8Array(48);
   new Float32Array(bytes.buffer, 0, 9).set([-10, -10, 0, 10, -10, 0, 0, 10, 0]);
   bytes.set([255, 0, 0, 128, 255, 0, 0, 128, 255, 0, 0, 128], 36);
   const json = {
     asset: { version: '2.0' },
-    extensionsUsed: ['KHR_materials_unlit'],
+    extensionsUsed: ['KHR_materials_unlit', 'KHR_materials_variants'],
+    extensions: {
+      KHR_materials_variants: {
+        variants: materials.map(({ alphaMode }) => ({ name: alphaMode })),
+      },
+    },
     buffers: [
       {
         byteLength: bytes.length,
@@ -47,17 +52,27 @@ function triangleGLTF(alphaMode) {
         type: 'VEC4',
       },
     ],
-    materials: [
-      {
-        pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1] },
-        alphaMode,
-        extensions: { KHR_materials_unlit: {} },
-      },
-    ],
+    materials: materials.map(({ alphaMode, extensions }) => ({
+      pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1] },
+      alphaMode,
+      extensions: { ...extensions, KHR_materials_unlit: {} },
+    })),
     meshes: [
       {
         primitives: [
-          { attributes: { POSITION: 0, COLOR_0: 1 }, material: 0, mode: 4 },
+          {
+            attributes: { POSITION: 0, COLOR_0: 1 },
+            material: 0,
+            mode: 4,
+            extensions: {
+              KHR_materials_variants: {
+                mappings: materials.map((_, i) => ({
+                  material: i,
+                  variants: [i],
+                })),
+              },
+            },
+          },
         ],
       },
     ],
@@ -68,8 +83,9 @@ function triangleGLTF(alphaMode) {
   return new TextEncoder().encode(JSON.stringify(json)).buffer;
 }
 
-// The RGB at the center of the imported triangle drawn over opaque green.
-async function renderOverGreen(gc, alphaMode) {
+// The importer of the triangle, and a function that draws it over opaque green
+// and returns the RGB at its center.
+async function importOverGreen(gc, materials) {
   // Released before the renderer, which it removes its actors from.
   const importer = gc.registerResource(vtkGLTFImporter.newInstance());
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
@@ -110,7 +126,7 @@ async function renderOverGreen(gc, alphaMode) {
       ready.unsubscribe();
       resolve();
     });
-    importer.parseAsBinary(triangleGLTF(alphaMode));
+    importer.parseAsBinary(triangleGLTF(materials));
   });
   importer.importActors();
 
@@ -121,11 +137,24 @@ async function renderOverGreen(gc, alphaMode) {
   camera.setPosition(0, 0, 4);
   camera.setClippingRange(1, 8);
 
-  const image = view.captureNextImage();
-  renderWindow.render();
-  const { data, width } = await testUtils.getImageDataFromURI(await image);
-  const center = ((SIZE / 2) * width + SIZE / 2) * 4;
-  return Array.from(data.subarray(center, center + 3));
+  const renderCenter = async () => {
+    const image = view.captureNextImage();
+    renderWindow.render();
+    const { data, width } = await testUtils.getImageDataFromURI(await image);
+    const center = ((SIZE / 2) * width + SIZE / 2) * 4;
+    return Array.from(data.subarray(center, center + 3));
+  };
+  return { importer, renderCenter };
+}
+
+function expectOpaqueRed(rgb) {
+  expect(rgb[0], `${rgb}`).toBeGreaterThan(240);
+  expect(rgb[1], `${rgb}`).toBeLessThan(10);
+}
+
+function expectHalfRed(rgb) {
+  expect(Math.abs(rgb[0] - 128), `${rgb}`).toBeLessThanOrEqual(4);
+  expect(Math.abs(rgb[1] - 128), `${rgb}`).toBeLessThanOrEqual(4);
 }
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
@@ -133,13 +162,53 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
-      const opaque = await renderOverGreen(gc, 'OPAQUE');
-      expect(opaque[0], `${opaque}`).toBeGreaterThan(240);
-      expect(opaque[1], `${opaque}`).toBeLessThan(10);
+      const opaque = await importOverGreen(gc, [{ alphaMode: 'OPAQUE' }]);
+      expectOpaqueRed(await opaque.renderCenter());
 
-      const blended = await renderOverGreen(gc, 'BLEND');
-      expect(Math.abs(blended[0] - 128), `${blended}`).toBeLessThanOrEqual(4);
-      expect(Math.abs(blended[1] - 128), `${blended}`).toBeLessThanOrEqual(4);
+      const blended = await importOverGreen(gc, [{ alphaMode: 'BLEND' }]);
+      expectHalfRed(await blended.renderCenter());
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'glTF opaque materials ignore the alpha of an extension',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderCenter } = await importOverGreen(gc, [
+        {
+          alphaMode: 'OPAQUE',
+          extensions: {
+            KHR_materials_pbrSpecularGlossiness: {
+              diffuseFactor: [1, 1, 1, 0.5],
+            },
+          },
+        },
+      ]);
+      expectOpaqueRed(await renderCenter());
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'glTF vertex colours use their alpha as the material variant asks',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { importer, renderCenter } = await importOverGreen(gc, [
+        { alphaMode: 'OPAQUE' },
+        { alphaMode: 'BLEND' },
+      ]);
+      expectOpaqueRed(await renderCenter());
+      await importer.switchToVariant(1);
+      expectHalfRed(await renderCenter());
+      await importer.switchToVariant(0);
+      expectOpaqueRed(await renderCenter());
     } finally {
       gc.releaseResources();
     }
