@@ -331,6 +331,48 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'uses the camera of each renderer that shares the pass',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const scene = await buildScene(resources);
+      const [left] = scene.renderWindow.getRenderers();
+      const right = resources.registerResource(vtkRenderer.newInstance());
+      right.addActor(left.getActors()[0]);
+      right.getActiveCamera().setParallelProjection(true);
+      right.getActiveCamera().setParallelScale(1.6);
+      right.getActiveCamera().setPosition(0, 0, 40);
+      right.getActiveCamera().setClippingRange(30, 50);
+      left.setViewport(0, 0, 0.5, 1);
+      right.setViewport(0.5, 0, 1, 1);
+      scene.renderWindow.addRenderer(right);
+      const lighting = resources.registerResource(
+        vtkWebGPUEDLPass.newInstance({ strength: 0.2 })
+      );
+      const renderers = [left, right];
+      renderers.forEach((renderer) =>
+        scene.forwardPass.setPostOpaquePasses(renderer, [lighting])
+      );
+      const half = ({ data }, index) =>
+        data.filter(
+          (value, i) =>
+            Math.floor((i / 4) % IMAGE_SIZE) >= IMAGE_SIZE / 2 === (index === 1)
+        );
+
+      const together = await scene.render();
+      for (const [index, other] of [right, left].entries()) {
+        other.setDraw(false);
+        const alone = await scene.render();
+        other.setDraw(true);
+        expect(half(together, index)).toEqual(half(alone, index));
+      }
+    } finally {
+      resources.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'skips MSAA without repeated errors',
   async () => {
     const resources = testUtils.createGarbageCollector();

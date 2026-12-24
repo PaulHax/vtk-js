@@ -2,12 +2,22 @@ import macro from 'vtk.js/Sources/macros';
 import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkWebGPUFullScreenQuad from 'vtk.js/Sources/Rendering/WebGPU/FullScreenQuad';
 import vtkWebGPURenderEncoder from 'vtk.js/Sources/Rendering/WebGPU/RenderEncoder';
+import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import vtkWebGPUUniformBuffer from 'vtk.js/Sources/Rendering/WebGPU/UniformBuffer';
 
 const { vtkErrorMacro } = macro;
 
 // Match the depth scale and sample weight in vtkEDLShadeFS.glsl.
 const DEPTH_SCALE = 100;
+
+// The rows z and w of the matrix from clip to view coordinates are the same
+// for every fragment. The vertex stage computes them, because renderers with
+// different cameras can share the pass and its uniform buffer.
+const vertexViewRows = `
+  let viewRows = transpose(rendererUBO.SCVCMatrix * rendererUBO.PCSCMatrix);
+  output.viewZ = viewRows[2];
+  output.viewW = viewRows[3];
+`;
 
 const fragmentShader = `
 //VTK::Renderer::Dec
@@ -32,16 +42,9 @@ const sampleDirections = array<vec2f, 8>(
   vec2f(0.70710678, -0.70710678)
 );
 
-// The projection uses canvas pixels, even for a reduced target.
-fn eyeDepth(samplePixel: vec2i, depth: f32) -> f32
+fn eyeDepth(clipPos: vec4f, viewZ: vec4f, viewW: vec4f) -> f32
 {
-  let canvasPixel =
-    (vec2f(samplePixel) + vec2f(0.5)) / rendererUBO.renderScale;
-  let clipXY = (canvasPixel - rendererUBO.viewportOrigin) /
-    rendererUBO.viewportSize * 2.0 - vec2f(1.0);
-  let eyePos = rendererUBO.SCVCMatrix *
-    (rendererUBO.PCSCMatrix * vec4f(clipXY.x, -clipXY.y, depth, 1.0));
-  return -eyePos.z / eyePos.w;
+  return -dot(viewZ, clipPos) / dot(viewW, clipPos);
 }
 
 @fragment
@@ -65,7 +68,14 @@ fn main(
 
   let isPerspective = rendererUBO.VCPCMatrix[2][3] != 0.0;
   let frustumHeight = 2.0 / abs(rendererUBO.VCPCMatrix[1][1]);
-  let eyeZ = eyeDepth(pixel, pixelDepth);
+  // The projection uses canvas pixels, even for a reduced target.
+  let clipPerPixel = vec2f(2.0, -2.0) /
+    (rendererUBO.viewportSize * renderScale);
+  let clipOrigin = vec2f(-1.0, 1.0) - lowerBound * clipPerPixel;
+  let center = vec4f(
+    input.fragPos.xy * clipPerPixel + clipOrigin, pixelDepth, 1.0);
+  let eyeZ = eyeDepth(center, input.viewZ, input.viewW);
+  let logEyeZ = log(max(eyeZ, 1e-30));
   let sampleRadius = max(vec2f(1.0), mapperUBO.radius * renderScale);
   let directionStep = 8u / mapperUBO.neighbourCount;
 
@@ -77,12 +87,14 @@ fn main(
     if (all(samplePixel == pixel)) { continue; }
     let depth = textureLoad(opaquePassDepthTexture, samplePixel, 0);
     if (depth == 0.0) { continue; }
-    let neighborZ = eyeDepth(samplePixel, depth);
+    let neighbor = vec4f(
+      (vec2f(samplePixel) + vec2f(0.5)) * clipPerPixel + clipOrigin,
+      depth, 1.0);
+    let neighborZ = eyeDepth(neighbor, input.viewZ, input.viewW);
     // Normalize by view height only for parallel cameras.
-
     var depthGap = 0.0;
     if (isPerspective) {
-      depthGap = log(max(eyeZ, 1e-30)) - log(max(neighborZ, 1e-30));
+      depthGap = logEyeZ - log(max(neighborZ, 1e-30));
     } else {
       depthGap = (eyeZ - neighborZ) / frustumHeight;
     }
@@ -131,7 +143,15 @@ function createResources(device) {
   quad.setUBO(uniforms);
   quad.setFragmentShaderTemplate(fragmentShader);
   quad.getShaderReplacements().set('replaceShaderTCoord', (hash, pipeline) => {
-    pipeline.getShaderDescription('vertex').addOutput('vec2<f32>', 'tcoordVS');
+    const vertex = pipeline.getShaderDescription('vertex');
+    vertex.addOutput('vec2<f32>', 'tcoordVS');
+    vertex.addOutput('vec4<f32>', 'viewZ', 'flat');
+    vertex.addOutput('vec4<f32>', 'viewW', 'flat');
+    vertex.setCode(
+      vtkWebGPUShaderCache.substitute(vertex.getCode(), '//VTK::TCoord::Impl', [
+        vertexViewRows,
+      ]).result
+    );
     pipeline
       .getShaderDescription('fragment')
       .addBuiltinInput('vec4<f32>', '@builtin(position) fragPos');
