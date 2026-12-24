@@ -558,7 +558,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       setStorageData(model.device, splatData, data);
       placement = packedPlacement;
       compactInput = compact;
-      dataKey = attributes.key;
+      // Mapping colors sets the range of the lookup table, so its time in the
+      // key of the attributes may be out of date.
+      dataKey = describeAttributes(mapper, poly).key;
     }
     if (!pageOffsets.getBuffer()) {
       setStorageData(model.device, pageOffsets, NO_PAGE_OFFSETS);

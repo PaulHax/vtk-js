@@ -396,6 +396,36 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU uploads points with mapped colors once',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const polyData = createPolyData(gc, [0, 0, 0], [255, 0, 0]);
+      const scene = await createScene(
+        gc,
+        'WebGPU',
+        polyData,
+        { emissive: false },
+        true
+      );
+      expect(renderBytes(scene).splatData).toBe(64);
+      expect(renderBytes(scene).splatData).toBeUndefined();
+
+      // An edit of the lookup table still reaches the points.
+      scene.mapper.setColorModeToMapScalars();
+      const table = scene.mapper.getLookupTable();
+      table.setHueRange(0, 0);
+      expect(rgbaAt(await capture(scene), CENTER, CENTER)[1]).toBe(0);
+      table.setHueRange(1 / 3, 1 / 3);
+      const [red, green] = rgbaAt(await capture(scene), CENTER, CENTER);
+      expect(green).toBeGreaterThan(red + 100);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__).each([false, true])(
   'keeps rotated splat footprints crossing viewport edges and corners (parallel: %s)',
   async (parallel) => {
