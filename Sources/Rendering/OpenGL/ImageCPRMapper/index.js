@@ -9,6 +9,7 @@ import vtkCellArray from 'vtk.js/Sources/Common/Core/CellArray';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkHelper from 'vtk.js/Sources/Rendering/OpenGL/Helper';
 import vtkOpenGLTexture from 'vtk.js/Sources/Rendering/OpenGL/Texture';
+import supportsNorm16Linear from 'vtk.js/Sources/Rendering/OpenGL/Texture/supportsNorm16Linear';
 import vtkReplacementShaderMapper from 'vtk.js/Sources/Rendering/OpenGL/ReplacementShaderMapper';
 import vtkShaderProgram from 'vtk.js/Sources/Rendering/OpenGL/ShaderProgram';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
@@ -35,10 +36,18 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
   model.classHierarchy.push('vtkOpenGLImageCPRMapper');
 
   function unregisterGraphicsResources(renderWindow) {
+    // The tris helper is not shared
+    model.tris.releaseGraphicsResources(renderWindow);
     [model._scalars, model._colorTransferFunc, model._pwFunc].forEach(
       (coreObject) =>
         renderWindow.unregisterGraphicsResourceUser(coreObject, publicAPI)
     );
+    // The default lookup textures are not shared
+    [model._defaultColorTexture, model._defaultPwfTexture].forEach((entry) =>
+      entry?.oglObject.releaseGraphicsResources(renderWindow)
+    );
+    model._defaultColorTexture = null;
+    model._defaultPwfTexture = null;
   }
 
   publicAPI.buildPass = (prepass) => {
@@ -213,8 +222,11 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
       // Build the textures
       const dims = image.getDimensions();
       // Use norm16 for scalar texture if the extension is available
+      // and linear filtering works (filter is set at render time)
       model.volumeTexture.setOglNorm16Ext(
-        model.context.getExtension('EXT_texture_norm16')
+        supportsNorm16Linear()
+          ? model.context.getExtension('EXT_texture_norm16')
+          : null
       );
       model.volumeTexture.resetFormatAndType();
       model.volumeTexture.create3DFilterableFromDataArray({
@@ -255,6 +267,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
         height: dims[1],
         depth: dims[2],
         dataArray: scalars,
+        preferSizeOverAccuracy: model.renderable.getPreferSizeOverAccuracy(),
         updatedExtents,
       });
     }
@@ -277,18 +290,24 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     );
 
     const firstColorTransferFunc = ppty.getRGBTransferFunction();
-    const cachedColorEntry =
-      model._openGLRenderWindow.getGraphicsResourceForObject(
-        firstColorTransferFunc
-      );
+    let cWidth = model.renderable.getColorTextureWidth();
+    if (cWidth <= 0) {
+      cWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
+    }
+    // Without a transfer function there is no core object to share the
+    // texture under, so the mapper keeps its own default grayscale ramp.
+    const colorHash = firstColorTransferFunc
+      ? colorTextureHash
+      : `default-${cWidth}`;
+    const cachedColorEntry = firstColorTransferFunc
+      ? model._openGLRenderWindow.getGraphicsResourceForObject(
+          firstColorTransferFunc
+        )
+      : model._defaultColorTexture;
     const reBuildColorTexture =
       !cachedColorEntry?.oglObject?.getHandle() ||
-      cachedColorEntry?.hash !== colorTextureHash;
+      cachedColorEntry?.hash !== colorHash;
     if (reBuildColorTexture) {
-      let cWidth = model.renderable.getColorTextureWidth();
-      if (cWidth <= 0) {
-        cWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
-      }
       const cSize = cWidth * textureHeight * 3;
       const cTable = new Uint8ClampedArray(cSize);
       model.colorTexture = vtkOpenGLTexture.newInstance();
@@ -352,6 +371,14 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
           );
         }
         model._colorTransferFunc = firstColorTransferFunc;
+      } else {
+        model._defaultColorTexture?.oglObject.releaseGraphicsResources(
+          model._openGLRenderWindow
+        );
+        model._defaultColorTexture = {
+          oglObject: model.colorTexture,
+          hash: colorHash,
+        };
       }
     } else {
       model.colorTexture = cachedColorEntry.oglObject;
@@ -370,16 +397,20 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
       numIComps
     );
     const firstPwFunc = ppty.getPiecewiseFunction();
-    const cachedPwfEntry =
-      model._openGLRenderWindow.getGraphicsResourceForObject(firstPwFunc);
+    let pwfWidth = model.renderable.getOpacityTextureWidth();
+    if (pwfWidth <= 0) {
+      pwfWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
+    }
+    // Same as the color texture: without a piecewise function the mapper
+    // keeps its own fully opaque default.
+    const pwfHash = firstPwFunc ? pwfTextureHash : `default-${pwfWidth}`;
+    const cachedPwfEntry = firstPwFunc
+      ? model._openGLRenderWindow.getGraphicsResourceForObject(firstPwFunc)
+      : model._defaultPwfTexture;
     const reBuildPwf =
       !cachedPwfEntry?.oglObject?.getHandle() ||
-      cachedPwfEntry?.hash !== pwfTextureHash;
+      cachedPwfEntry?.hash !== pwfHash;
     if (reBuildPwf) {
-      let pwfWidth = model.renderable.getOpacityTextureWidth();
-      if (pwfWidth <= 0) {
-        pwfWidth = model.context.getParameter(model.context.MAX_TEXTURE_SIZE);
-      }
       const pwfSize = pwfWidth * textureHeight;
       const pwfTable = new Uint8ClampedArray(pwfSize);
       model.pwfTexture = vtkOpenGLTexture.newInstance();
@@ -446,6 +477,14 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
           );
         }
         model._pwFunc = firstPwFunc;
+      } else {
+        model._defaultPwfTexture?.oglObject.releaseGraphicsResources(
+          model._openGLRenderWindow
+        );
+        model._defaultPwfTexture = {
+          oglObject: model.pwfTexture,
+          hash: pwfHash,
+        };
       }
     } else {
       model.pwfTexture = cachedPwfEntry.oglObject;
@@ -606,6 +645,9 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
         forceFlatten: true,
       });
     }
+
+    // Also mark property or actor only rebuilds, which do not rebuild the
+    // vertices, so the next render does not rebuild again.
     model.VBOBuildTime.modified();
   };
 
@@ -917,49 +959,48 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
 
     if (useProjection) {
       const projectionMode = model.renderable.getProjectionMode();
+      let combineSample;
       switch (projectionMode) {
-        case ProjectionMode.MIN:
-          tcoordFSImpl.push(
-            'const vec4 initialProjectionTextureValue = vec4(1.0);'
-          );
-          break;
         case ProjectionMode.MAX:
+          combineSample = 'max(tvalue, sampledTextureValue)';
+          break;
+        case ProjectionMode.MIN:
+          combineSample = 'min(tvalue, sampledTextureValue)';
+          break;
         case ProjectionMode.AVERAGE:
         default:
-          tcoordFSImpl.push(
-            'const vec4 initialProjectionTextureValue = vec4(0.0);'
-          );
+          combineSample = 'tvalue + sampledTextureValue';
           break;
       }
 
-      // Loop on all the samples of the projection
+      // Combine the samples that are inside the image, starting from the
+      // first one: a constant start value would clip raw (float) values,
+      // and samples outside the image would repeat the edge texel. With no
+      // sample inside, use the value at the center of the slab.
       tcoordFSImpl.push(
         'vec3 projectionScaledDirection = (MCTCMatrix * vec4(projectionDirection, 0.0)).xyz;',
         'vec3 projectionStep = projectionStepLength * projectionScaledDirection;',
         'vec3 projectionStartPosition = volumePosTC + projectionConstantOffset * projectionScaledDirection;',
-        'vec4 tvalue = initialProjectionTextureValue;',
+        'vec4 tvalue = vec4(0.0);',
+        'int insideSampleCount = 0;',
         'for (int projectionSampleIdx = 0; projectionSampleIdx < projectionSlabNumberOfSamples; ++projectionSampleIdx) {',
         '  vec3 projectionSamplePosition = projectionStartPosition + float(projectionSampleIdx) * projectionStep;',
-        '  vec4 sampledTextureValue = texture(volumeTexture, projectionSamplePosition);'
+        '  if (any(lessThan(projectionSamplePosition, vec3(0.0))) || any(greaterThan(projectionSamplePosition, vec3(1.0)))) {',
+        '    continue;',
+        '  }',
+        '  vec4 sampledTextureValue = texture(volumeTexture, projectionSamplePosition);',
+        `  tvalue = insideSampleCount == 0 ? sampledTextureValue : ${combineSample};`,
+        '  ++insideSampleCount;',
+        '}',
+        'if (insideSampleCount == 0) {',
+        '  tvalue = texture(volumeTexture, volumePosTC);',
+        '}'
       );
-      switch (projectionMode) {
-        case ProjectionMode.MAX:
-          tcoordFSImpl.push('  tvalue = max(tvalue, sampledTextureValue);');
-          break;
-        case ProjectionMode.MIN:
-          tcoordFSImpl.push('  tvalue = min(tvalue, sampledTextureValue);');
-          break;
-        case ProjectionMode.AVERAGE:
-        default:
-          tcoordFSImpl.push('  tvalue = tvalue + sampledTextureValue;');
-          break;
-      }
-      tcoordFSImpl.push('}');
-
-      // Process the total if needed
       if (projectionMode === ProjectionMode.AVERAGE) {
         tcoordFSImpl.push(
-          'tvalue = tvalue / float(projectionSlabNumberOfSamples);'
+          'else {',
+          '  tvalue = tvalue / float(insideSampleCount);',
+          '}'
         );
       }
     } else {
@@ -1438,6 +1479,8 @@ const DEFAULT_VALUES = {
   // _scalars: null,
   // _colorTransferFunc: null,
   // _pwFunc: null,
+  // _defaultColorTexture: null,
+  // _defaultPwfTexture: null,
 };
 
 // ----------------------------------------------------------------------------

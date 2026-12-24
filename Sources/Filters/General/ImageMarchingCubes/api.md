@@ -20,5 +20,11 @@ additional computation.
 ### mergePoints
 
 As triangles forming the isosurface are generated, indicate whether
-conincident points are to be merged. Merging produces watertight surfaces
+coincident points are to be merged. Merging produces watertight surfaces
 at the cost of additional memory and computation.
+
+### applyDirection
+
+Enable/disable rotating the points and the normals of the isosurface by the
+direction of the input image. It is off by default: the isosurface is then
+aligned with the image axes (origin + index * spacing).

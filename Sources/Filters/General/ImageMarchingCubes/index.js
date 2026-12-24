@@ -1,12 +1,26 @@
 import macro from 'vtk.js/Sources/macros';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkEdgeLocator from 'vtk.js/Sources/Common/DataModel/EdgeLocator';
+import vtkMatrixBuilder from 'vtk.js/Sources/Common/Core/MatrixBuilder';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
+import vtkReverseSense from 'vtk.js/Sources/Filters/Core/ReverseSense';
+import vtkTransform from 'vtk.js/Sources/Common/Transform/Transform';
 import * as vtkMath from 'vtk.js/Sources/Common/Core/Math';
 
 import vtkCaseTable from './caseTable';
 
 const { vtkErrorMacro, vtkDebugMacro } = macro;
+
+// Matrix that rotates around the origin of the image by its direction
+function buildDirectionMatrix(imageData) {
+  const origin = imageData.getOrigin();
+  return vtkMatrixBuilder
+    .buildFromRadian()
+    .translate(origin[0], origin[1], origin[2])
+    .multiply3x3(imageData.getDirection())
+    .translate(-origin[0], -origin[1], -origin[2])
+    .getMatrix();
+}
 
 // ----------------------------------------------------------------------------
 // vtkImageMarchingCubes methods
@@ -340,8 +354,19 @@ function vtkImageMarchingCubes(publicAPI, model) {
     }
     edgeLocator.initialize();
 
+    // The points and normals above are aligned with the image axes. Rotate
+    // them by the image direction.
+    const direction = input.getDirection();
+    const transform =
+      model.applyDirection && !vtkMath.isIdentity3x3(direction)
+        ? vtkTransform.newInstance({ matrix: buildDirectionMatrix(input) })
+        : null;
+    if (transform) {
+      transform.transformPoints(pBuffer, pBuffer);
+    }
+
     // Update output
-    const polydata = outData[0]?.initialize() || vtkPolyData.newInstance();
+    let polydata = outData[0]?.initialize() || vtkPolyData.newInstance();
     polydata.getPoints().setData(new Float32Array(pBuffer), 3);
     polydata.getPolys().setData(new Uint32Array(tBuffer));
     if (model.computeNormals) {
@@ -351,7 +376,17 @@ function vtkImageMarchingCubes(publicAPI, model) {
         values: nData,
         name: 'Normals',
       });
+      if (transform) {
+        transform.transformNormals(normals, normals);
+      }
       polydata.getPointData().setNormals(normals);
+    }
+    if (transform && vtkMath.determinant3x3(direction) < 0) {
+      // A direction that flips an axis mirrors the triangles. Reverse them, so
+      // that they keep facing the side their normals point to.
+      const reverseSense = vtkReverseSense.newInstance();
+      reverseSense.setInputData(polydata);
+      polydata = reverseSense.getOutputData();
     }
     outData[0] = polydata;
 
@@ -368,6 +403,7 @@ const DEFAULT_VALUES = {
   contourValue: 0,
   computeNormals: false,
   mergePoints: false,
+  applyDirection: false,
 };
 
 // ----------------------------------------------------------------------------
@@ -385,6 +421,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     'contourValue',
     'computeNormals',
     'mergePoints',
+    'applyDirection',
   ]);
 
   // Object specific methods

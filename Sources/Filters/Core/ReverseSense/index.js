@@ -14,7 +14,7 @@ function reverseCellArray(inputCells) {
   const inputData = inputCells.getData();
   const outputData = inputData.slice();
 
-  for (let offset = 0, len = inputData.length; offset < len; ) {
+  for (let offset = 0, len = inputData.length; offset < len;) {
     const cellSize = inputData[offset];
     let left = offset + 1;
     let right = offset + cellSize;
@@ -68,7 +68,9 @@ function vtkReverseSense(publicAPI, model) {
       return;
     }
 
-    const output = outData[0]?.initialize() || vtkPolyData.newInstance();
+    const output =
+      macro.initializeOutputData(outData[0], inData) ||
+      vtkPolyData.newInstance();
 
     output.setPoints(input.getPoints());
 
