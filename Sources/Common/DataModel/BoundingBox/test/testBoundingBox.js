@@ -121,3 +121,15 @@ it('Test vtkBoundingBox cutWithPlane keeps a flat box that lies in the plane', (
     expect(bbox.getBounds()).toEqual(bounds);
   });
 });
+
+it('Test vtkBoundingBox contains', () => {
+  const bounds = [0, 1, 0, 1, 0, 1];
+  const bbox = vtkBoundingBox.newInstance({ bounds });
+  const inside = [0.25, 0.5, 0, 1, 0.5, 0.75];
+  const overlapping = [0.5, 2, 0.5, 2, 0.5, 2];
+
+  expect(bbox.contains(inside)).toBe(true);
+  expect(bbox.contains(overlapping)).toBe(false);
+  expect(vtkBoundingBox.contains(bounds, inside)).toBe(true);
+  expect(vtkBoundingBox.contains(bounds, overlapping)).toBe(false);
+});
