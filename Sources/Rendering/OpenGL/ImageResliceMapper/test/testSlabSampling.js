@@ -134,12 +134,19 @@ for (const { thickness, expected, trapezoidExpected } of [
     expected: [30, 40, 100 / 3, 100],
     trapezoidExpected: [30, 40, 35, 70],
   },
-  // Uniform intervals put the interior samples at +/-0.3 (28), with endpoints
-  // at +/-0.6 (16). The trapezoidal MEAN equals the linear-profile average, 28.
+  // One interval of at least half a voxel fits on either side, so the endpoints
+  // at +/-0.6 (16) are the only samples next to the center. The trapezoidal MEAN
+  // equals the linear-profile average, 28.
   {
     thickness: 1.2,
-    expected: [16, 40, 128 / 5, 128],
-    trapezoidExpected: [16, 40, 28, 112],
+    expected: [16, 40, 72 / 3, 72],
+    trapezoidExpected: [16, 40, 28, 56],
+  },
+  // Three intervals of 0.6 fit on either side: +/-0.6 (16), and 0 further out.
+  {
+    thickness: 3.6,
+    expected: [0, 40, 72 / 7, 72],
+    trapezoidExpected: [0, 40, 12, 72],
   },
 ]) {
   it.skipIf(__VTK_TEST_NO_WEBGL__)(
@@ -215,17 +222,21 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'does not duplicate endpoints when slab thickness and spacing round differently',
+  'keeps the sample count when slab thickness and spacing round differently',
   () => {
     const gc = testUtils.createGarbageCollector();
-    const scene = createSlabScene(gc, Array(21).fill(10), {
-      spacing: [1, 1, 0.01],
-    });
-    // Nine intervals on either side of the center give 19 samples. In Float32,
-    // (0.09 / 2) / (0.01 / 2) is slightly more than 9; rounding it up to 10
-    // intervals would add a pair of samples.
-    scene.expectProjection(SlabTypes.SUM, 0.09, 190);
-    scene.expectProjection(SlabTypes.SUM, 0.09, 180, 1);
+    // The thickness is 9 and 7 times the spacing, but in Float32 the first
+    // ratio is slightly more than 9 and the second slightly less than 7.
+    for (const { spacing, thickness, samples } of [
+      { spacing: 0.01, thickness: 0.09, samples: 19 },
+      { spacing: 0.3, thickness: 2.1, samples: 15 },
+    ]) {
+      const scene = createSlabScene(gc, Array(21).fill(10), {
+        spacing: [1, 1, spacing],
+      });
+      scene.expectProjection(SlabTypes.SUM, thickness, 10 * samples);
+      scene.expectProjection(SlabTypes.SUM, thickness, 10 * (samples - 1), 1);
+    }
     gc.releaseResources();
   }
 );
