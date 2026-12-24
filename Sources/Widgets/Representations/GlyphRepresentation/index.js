@@ -307,7 +307,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     model._pipeline.actor.getProperty().setLighting(initialValues.lighting);
   }
 
-  macro.setGet(publicAPI, model._pipeline, ['defaultScale']);
+  macro.setGet(publicAPI, model, ['defaultScale']);
   macro.get(publicAPI, model._pipeline, ['glyph', 'mapper', 'actor']);
   // Expose the mixin functions to allow overwriting
   macro.setGet(publicAPI, model.applyMixin, Object.keys(model.applyMixin));

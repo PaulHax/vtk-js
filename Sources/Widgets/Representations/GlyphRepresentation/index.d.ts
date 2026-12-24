@@ -75,7 +75,7 @@ export interface vtkGlyphRepresentation
    * Scale applied to the glyphs of the states that do not provide a scale
    * mixin.
    */
-  getDefaultScale(): number | undefined;
+  getDefaultScale(): number;
   setDefaultScale(defaultScale: number): boolean;
 
   /** The source producing the glyph geometry (a vtkSphereSource by default). */
