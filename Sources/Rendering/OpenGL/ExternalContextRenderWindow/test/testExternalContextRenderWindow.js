@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest';
 import testUtils, {
+  centerPixel,
   countDifferingPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
 
@@ -12,6 +13,8 @@ import vtkConeSource from 'vtk.js/Sources/Filters/Sources/ConeSource';
 import vtkPixelSpaceCallbackMapper from 'vtk.js/Sources/Rendering/Core/PixelSpaceCallbackMapper';
 import vtkSphereSource from 'vtk.js/Sources/Filters/Sources/SphereSource';
 import vtkCubeSource from 'vtk.js/Sources/Filters/Sources/CubeSource';
+import vtkConvolution2DPass from 'vtk.js/Sources/Rendering/OpenGL/Convolution2DPass';
+import vtkForwardPass from 'vtk.js/Sources/Rendering/OpenGL/ForwardPass';
 import vtkExternalContextRenderWindow from 'vtk.js/Sources/Rendering/OpenGL/ExternalContextRenderWindow';
 import { GET_UNDERLYING_CONTEXT } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/ContextProxy';
 import createExternalContextWindow, {
@@ -396,6 +399,24 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([[false], [true]])(
       0
     );
     expect(hostRenderRequests).toBe(0);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test external context render window draws a first frame through a post-processing pass',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { gl, externalWindow } = createExternalContextWindow(gc);
+    const picture = paintHost(gl, externalWindow);
+
+    const other = createExternalContextWindow(gc);
+    const pass = gc.registerResource(vtkConvolution2DPass.newInstance());
+    pass.setDelegates([gc.registerResource(vtkForwardPass.newInstance())]);
+    other.externalWindow.setRenderPasses([pass]);
+    const processed = paintHost(other.gl, other.externalWindow);
+    expect(centerPixel(processed)).toEqual(centerPixel(picture));
 
     gc.releaseResources();
   }

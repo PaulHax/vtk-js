@@ -198,6 +198,13 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   const superGet3DContext = publicAPI.get3DContext;
   const superTraverseAllPasses = publicAPI.traverseAllPasses;
 
+  function draw() {
+    // A pass can create its framebuffer before a delegate builds the nodes,
+    // which is when a window initializes itself
+    publicAPI.initialize();
+    superTraverseAllPasses();
+  }
+
   // Every vtk-side render request — interactor forceRender, widget updates,
   // renderWindow.render() — reaches this view as a traverseAllPasses call.
   // Redirecting here (rather than at the interactor RenderEvent) keeps all
@@ -217,7 +224,7 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
       renderCallback();
       return;
     }
-    superTraverseAllPasses();
+    draw();
   };
 
   publicAPI.setRenderCallback = (callback) => {
@@ -232,7 +239,7 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
         model.renderable.preRender?.();
         // What was requested until now, say by a resize, is in this frame
         renderRequestedDuringExternal = false;
-        superTraverseAllPasses();
+        draw();
       }
     } finally {
       inExternalRender = false;
