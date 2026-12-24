@@ -192,6 +192,25 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU headlight drops the transform matrix it had as a scene light',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const light = createLight(WHITE);
+      light.setTransformMatrix(mat4.fromXRotation(mat4.create(), Math.PI / 2));
+      scene.renderer.addLight(light);
+      await expectCenter(scene, BLACK);
+
+      light.setLightTypeToHeadLight();
+      await expectCenter(scene, WHITE);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU positional light keeps its place far from the world origin',
   async () => {
     const gc = testUtils.createGarbageCollector();

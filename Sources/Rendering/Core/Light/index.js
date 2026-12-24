@@ -68,6 +68,21 @@ function vtkLight(publicAPI, model) {
     publicAPI.setPositional(0);
   };
 
+  // As in VTK, a light that changes its type starts without a matrix. The
+  // matrix of a scene light would move a headlight away from the camera.
+  model._onLightTypeChanged = (_publicAPI, light) => {
+    light.transformMatrix = null;
+  };
+
+  // The type goes first, so that a matrix set in the same call is kept
+  // whatever the order of the keys.
+  const superSet = publicAPI.set;
+  publicAPI.set = (map = {}, ...options) =>
+    superSet(
+      map.lightType ? { lightType: map.lightType, ...map } : map,
+      ...options
+    );
+
   publicAPI.setLightTypeToHeadLight = () => {
     publicAPI.setLightType('HeadLight');
   };
