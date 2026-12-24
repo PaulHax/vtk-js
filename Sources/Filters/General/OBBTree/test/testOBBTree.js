@@ -6,6 +6,7 @@ import vtkMath from 'vtk.js/Sources/Common/Core/Math';
 import vtkOBBTree from 'vtk.js/Sources/Filters/General/OBBTree';
 import vtkMatrixBuilder from 'vtk.js/Sources/Common/Core/MatrixBuilder';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
+import vtkSphereSource from 'vtk.js/Sources/Filters/Sources/SphereSource';
 import vtkTriangleFilter from 'vtk.js/Sources/Filters/General/TriangleFilter';
 
 const epsilon = 0.0001;
@@ -134,6 +135,34 @@ it('Test OBB tree deep copy', () => {
   );
 
   gc.releaseResources();
+});
+
+it('Test OBB tree deep copy of a tree with children', () => {
+  const source = vtkOBBTree.newInstance();
+  source.setDataset(
+    vtkSphereSource
+      .newInstance({ thetaResolution: 24, phiResolution: 24 })
+      .getOutputData()
+  );
+  source.setMaxLevel(2);
+  source.setAutomatic(false);
+  source.buildLocator();
+  const target = vtkOBBTree.newInstance();
+
+  target.deepCopy(source);
+
+  function expectCopy(copy, original) {
+    expect(copy).not.toBe(original);
+    expect(copy.getCorner()).toEqual(original.getCorner());
+    expect(copy.getAxes()).toEqual(original.getAxes());
+    expect(copy.getKids()?.length).toBe(original.getKids()?.length);
+    original.getKids()?.forEach((kid, i) => {
+      expect(copy.getKids()[i].getParent()).toBe(copy);
+      expectCopy(copy.getKids()[i], kid);
+    });
+  }
+  expect(source.getTree().getKids()).toHaveLength(2);
+  expectCopy(target.getTree(), source.getTree());
 });
 
 it('Test OBB tree collision', () => {
