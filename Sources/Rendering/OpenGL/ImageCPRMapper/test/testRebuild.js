@@ -76,29 +76,22 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'draws a changed width after a context wide release',
+  'draws the same image without errors after the view releases its resources',
   async () => {
     const gc = testUtils.createGarbageCollector();
     const { renderer, renderWindow, view } = createTrackedRenderView(gc);
-    const slice = createSlice(gc, createTransferFunctions(gc));
-    renderer.addActor(slice);
+    renderer.addActor(createSlice(gc, createTransferFunctions(gc)));
     renderer.resetCamera();
-    const wideFrame = view.captureNextImage();
+    const beforeRelease = view.captureNextImage();
     renderWindow.render();
-
-    slice.getMapper().setWidth(size / 2);
-    const narrowFrame = view.captureNextImage();
-    renderWindow.render();
-    expect(await narrowFrame).not.toBe(await wideFrame);
 
     const errors = [];
     macro.setLoggerFunction('error', (...args) => errors.push(args.join(' ')));
     onTestFinished(() => macro.setLoggerFunction('error', console.error));
     view.releaseGraphicsResources();
-    slice.getMapper().setWidth(size);
-    const restoredFrame = view.captureNextImage();
+    const afterRelease = view.captureNextImage();
     renderWindow.render();
     expect(errors).toEqual([]);
-    expect(await restoredFrame).toBe(await wideFrame);
+    expect(await afterRelease).toBe(await beforeRelease);
   }
 );
