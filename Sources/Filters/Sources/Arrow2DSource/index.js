@@ -141,6 +141,9 @@ function vtkTriangleSource(publicAPI, model, dataset) {
 }
 
 function vtkArrow2DSource(publicAPI, model) {
+  // Set our className
+  model.classHierarchy.push('vtkArrow2DSource');
+
   const shapeToSource = {
     [ShapeType.TRIANGLE]: vtkTriangleSource,
     [ShapeType.STAR]: vtkStarSource,
