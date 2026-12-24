@@ -5,7 +5,8 @@ const { vtkWarningMacro } = macro;
 
 const FEATURE = 'timestamp-query';
 const BYTES_PER_PASS = 16;
-const INITIAL_PASS_CAPACITY = 32;
+// WebGPU allows 4096 queries in a query set, and a pass takes two.
+const MAXIMUM_PASS_COUNT = 2048;
 const UNNAMED_PASS = 'vtkWebGPURenderEncoder';
 
 // A render encoder only sees the GPUCommandEncoder it begins on. This map
@@ -20,22 +21,19 @@ export function getTimestampWrites(commandEncoder, name) {
   return passTimersByCommandEncoder.get(commandEncoder)?.(name);
 }
 
-const nextPowerOfTwo = (value) => 2 ** Math.ceil(Math.log2(value));
-
 /* eslint-disable no-bitwise */
 /* eslint-disable no-undef */
-function createResources(deviceHandle, passCapacity) {
+function createResources(deviceHandle) {
   return {
     deviceHandle,
-    passCapacity,
     querySet: deviceHandle.createQuerySet({
       label: 'renderTimerLogQueries',
       type: 'timestamp',
-      count: 2 * passCapacity,
+      count: 2 * MAXIMUM_PASS_COUNT,
     }),
     resolveBuffer: deviceHandle.createBuffer({
       label: 'renderTimerLogResolve',
-      size: passCapacity * BYTES_PER_PASS,
+      size: MAXIMUM_PASS_COUNT * BYTES_PER_PASS,
       usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
     }),
     readbacks: [],
@@ -43,14 +41,15 @@ function createResources(deviceHandle, passCapacity) {
   };
 }
 
-function getReadback(resources) {
+function getReadback(resources, size) {
   const idle = resources.idleReadbacks.pop();
-  if (idle) {
+  if (idle?.size >= size) {
     return idle;
   }
+  idle?.destroy();
   const readback = resources.deviceHandle.createBuffer({
     label: 'renderTimerLogReadback',
-    size: resources.passCapacity * BYTES_PER_PASS,
+    size,
     usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
   });
   resources.readbacks.push(readback);
@@ -60,16 +59,11 @@ function getReadback(resources) {
 /* eslint-enable no-undef */
 
 // Submitted work that refers to these resources still completes after
-// destroy(). A readback that a frame still waits for is destroyed when its
-// mapping settles, unless the frame is discarded too.
-function destroyResources(resources, { discardPendingFrames }) {
+// destroy().
+function destroyResources(resources) {
   resources.querySet.destroy();
   resources.resolveBuffer.destroy();
-  const destroyed = discardPendingFrames
-    ? resources.readbacks
-    : resources.idleReadbacks;
-  destroyed.forEach((buffer) => buffer.destroy());
-  resources.idleReadbacks = [];
+  resources.readbacks.forEach((buffer) => buffer.destroy());
 }
 
 function toEvents(nodes, timestamps) {
@@ -124,7 +118,7 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
     }
     const pass = frame.passCount;
     frame.passCount += 1;
-    if (pass >= model.resources.passCapacity) {
+    if (pass >= MAXIMUM_PASS_COUNT) {
       return undefined;
     }
     const queryIndex = 2 * pass;
@@ -134,21 +128,6 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
       beginningOfPassWriteIndex: queryIndex,
       endOfPassWriteIndex: queryIndex + 1,
     };
-  }
-
-  function updateResources() {
-    const deviceHandle = model.device.getHandle();
-    const resources = model.resources;
-    if (
-      resources?.deviceHandle === deviceHandle &&
-      resources.passCapacity >= model.passCapacity
-    ) {
-      return;
-    }
-    if (resources) {
-      destroyResources(resources, { discardPendingFrames: false });
-    }
-    model.resources = createResources(deviceHandle, model.passCapacity);
   }
 
   function checkPendingFrames() {
@@ -175,14 +154,6 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
     }
   }
 
-  function recycleReadback(frame) {
-    if (frame.resources === model.resources) {
-      frame.resources.idleReadbacks.push(frame.readback);
-    } else {
-      frame.readback.destroy();
-    }
-  }
-
   function readBack(frame, size) {
     frame.readback
       // eslint-disable-next-line no-undef
@@ -193,7 +164,7 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
             frame.readback.getMappedRange(0, size).slice(0)
           );
           frame.readback.unmap();
-          recycleReadback(frame);
+          frame.resources.idleReadbacks.push(frame.readback);
           if (!frame.discarded) {
             frame.result = { events: toEvents(frame.events, timestamps) };
           }
@@ -221,7 +192,7 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
     }
     model.commandEncoder = commandEncoder;
     if (commandEncoder && doLogging()) {
-      updateResources();
+      model.resources ??= createResources(model.device.getHandle());
       passTimersByCommandEncoder.set(commandEncoder, timePass);
     }
   };
@@ -261,17 +232,14 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
       return;
     }
     const resources = model.resources;
-    if (frame.passCount > resources.passCapacity) {
-      // The passes past the capacity have no times, so the frame is
-      // incomplete. Later frames get enough queries.
-      model.passCapacity = nextPowerOfTwo(frame.passCount);
+    if (frame.passCount > MAXIMUM_PASS_COUNT) {
       return;
     }
     const size = frame.passCount * BYTES_PER_PASS;
     const pending = {
       events: frame.events,
       resources,
-      readback: getReadback(resources),
+      readback: getReadback(resources, size),
       result: null,
       failed: false,
       discarded: false,
@@ -319,7 +287,7 @@ function vtkWebGPURenderTimerLog(publicAPI, model) {
     });
     model.pendingFrames = [];
     if (model.resources) {
-      destroyResources(model.resources, { discardPendingFrames: true });
+      destroyResources(model.resources);
       model.resources = null;
     }
   };
@@ -350,7 +318,6 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.pendingFrames = [];
   model.readyFrames = [];
   model.resources = null;
-  model.passCapacity = INITIAL_PASS_CAPACITY;
 
   macro.get(publicAPI, model, ['device']);
 

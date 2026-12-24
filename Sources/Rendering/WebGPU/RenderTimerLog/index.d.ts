@@ -81,8 +81,8 @@ export function newInstance(
  *
  * The render window ends each frame before it submits the frame's commands,
  * so a frame is ready once the GPU has done that work, without another
- * render. A frame with more passes than the timer has queries for is
- * dropped, and the next frames get enough queries.
+ * render. A frame with more than 2048 passes, the most that a WebGPU query
+ * set has room for, is dropped.
  *
  * Browsers can quantize timestamps. Chrome rounds them to 100 microseconds
  * unless its WebGPU developer features are enabled, so a short pass can

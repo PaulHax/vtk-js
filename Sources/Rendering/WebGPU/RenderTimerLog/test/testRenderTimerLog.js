@@ -200,19 +200,14 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'times every pass of a frame after one with more passes than queries',
+  'times every pass of the first frame of many renderers',
   async (context) => {
-    // Each renderer begins at least two render passes, more than the 32
-    // passes that the first frame has queries for.
     const scene = await createTimedScene(context, { rendererCount: 17 });
 
     await renderChecked(scene);
-    await scene.view.getDevice().onSubmittedWorkDone();
-    expect(scene.timer.frameReady()).toBe(false);
-
-    await renderChecked(scene);
+    // Each renderer begins at least two render passes.
     const passes = expectRenderFrame(await popWhenReady(scene));
-    expect(passes.length).toBeGreaterThan(32);
+    expect(passes.length).toBeGreaterThanOrEqual(34);
   }
 );
 
