@@ -1017,8 +1017,11 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
 
   publicAPI.getNeedToRebuildBufferObjects = () => {
     const poly = model.currentInput;
+    // A filter can return an output it made before, which is older than the
+    // buffers.
     if (
       model.bufferKeys?.context === model.context &&
+      model.bufferKeys.input[0] === poly &&
       model.bufferKeysTime.getMTime() >
         Math.max(poly.getMTime(), model.renderable.getMTime())
     ) {

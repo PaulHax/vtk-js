@@ -1,6 +1,7 @@
 import { it, expect } from 'vitest';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
+import macro from 'vtk.js/Sources/macros';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper';
 import {
@@ -210,6 +211,39 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const image = await capture(scene);
     expect(countLitAlong(image, { column: 10 })).toBe(0);
     expect(countLitAlong(image, { column: 30 })).toBeGreaterThan(0);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'vtkPointGaussianMapper draws an output that its filter made before',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const outputs = [-1, 1].map((x) => createPolyData(gc, [x, 0, 0]));
+    const filter = {};
+    macro.obj(filter);
+    macro.algo(filter, {}, 0, 1);
+    let current = outputs[1];
+    filter.requestData = (inData, outData) => {
+      outData[0] = current;
+    };
+    const scene = createScene(
+      gc,
+      vtkPointGaussianMapper.newInstance({ scaleFactor: 0 }),
+      outputs[1],
+      40
+    );
+    scene.mapper.setInputConnection(filter.getOutputPort());
+    scene.actor.getProperty().setPointSize(4);
+    lookDownZ(scene.renderer, 2);
+    expect(countLitAlong(await capture(scene), { column: 30 })).toBe(4);
+
+    [current] = outputs;
+    filter.modified();
+    const image = await capture(scene);
+    expect(countLitAlong(image, { column: 10 })).toBe(4);
+    expect(countLitAlong(image, { column: 30 })).toBe(0);
 
     gc.releaseResources();
   }
