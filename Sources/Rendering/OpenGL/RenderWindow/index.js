@@ -1127,6 +1127,9 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     publicAPI.setActiveFramebuffer(startingFramebuffer);
   }
 
+  const isSelecting = () =>
+    model.children.some((oglRenderer) => !!oglRenderer.getSelector?.());
+
   publicAPI.traverseAllPasses = () => {
     // null until the first render creates the context
     const gl = publicAPI.getContext();
@@ -1149,7 +1152,8 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       throw error;
     }
     publicAPI.copyParentContent();
-    if (model.notifyStartCaptureImage) {
+    // A selection draws nothing on the canvas
+    if (model.notifyStartCaptureImage && !isSelecting()) {
       getCanvasDataURL();
     }
     // nothing is left to draw once this view or its render window is deleted
@@ -1162,11 +1166,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
 
   publicAPI.copyParentContent = () => {
     const rootParent = model.rootOpenGLRenderWindow;
-    if (
-      !rootParent ||
-      !model.context2D ||
-      model.children.some((oglRenderer) => !!oglRenderer.getSelector?.())
-    ) {
+    if (!rootParent || !model.context2D || isSelecting()) {
       return;
     }
     const parentCanvas = rootParent.getCanvas();
