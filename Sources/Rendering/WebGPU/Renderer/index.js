@@ -30,20 +30,6 @@ function getLightTypeIndex(light) {
   return 1;
 }
 
-// World position of a light and the unit vector from its focal point to
-// that position, both with the transform matrix of the light applied.
-function getLightGeometry(light) {
-  // The transformed getters of the light share one result vector. The copy
-  // is a plain array to keep double precision.
-  const position = [...light.getTransformedPosition()];
-  const direction = vec3.subtract(
-    [],
-    position,
-    light.getTransformedFocalPoint()
-  );
-  return { position, direction: vec3.normalize(direction, direction) };
-}
-
 // ----------------------------------------------------------------------------
 // vtkWebGPURenderer methods
 // ----------------------------------------------------------------------------
@@ -148,16 +134,11 @@ function vtkWebGPURenderer(publicAPI, model) {
     // make sure the data is up to date
     // has the camera changed?
     const utime = model.UBO.getSendTime();
-    const lightCount = model.renderable
-      .getLightsByReference()
-      .filter((light) => light.getSwitch() > 0).length;
     if (
       model._parent.getMTime() > utime ||
       publicAPI.getMTime() > utime ||
       model.camera.getMTime() > utime ||
-      model.renderable.getMTime() > utime ||
-      // switching a light modifies only that light
-      lightCount !== ssboLightCount
+      model.renderable.getMTime() > utime
     ) {
       const keyMats = model.webgpuCamera.getKeyMatrices(publicAPI);
       model.UBO.setArray('WCVCMatrix', keyMats.wcvc);
@@ -166,7 +147,11 @@ function vtkWebGPURenderer(publicAPI, model) {
       model.UBO.setArray('SCVCMatrix', keyMats.scvc);
       model.UBO.setArray('VCPCMatrix', keyMats.vcpc);
       model.UBO.setArray('WCVCNormals', keyMats.normalMatrix);
-      model.UBO.setValue('LightCount', lightCount);
+      model.UBO.setValue(
+        'LightCount',
+        model.renderable.getLights().filter((light) => light.getSwitch() > 0)
+          .length
+      );
       model.UBO.setValue(
         'MaxEnvironmentMipLevel',
         model.renderable.getEnvironmentTexture()?.getMipLevel()
@@ -198,7 +183,7 @@ function vtkWebGPURenderer(publicAPI, model) {
 
   publicAPI.updateSSBO = () => {
     const lights = model.renderable
-      .getLights()
+      .getLightsByReference()
       .filter((light) => light.getSwitch() > 0);
     const keyMats = model.webgpuCamera.getKeyMatrices(publicAPI);
 
@@ -214,20 +199,27 @@ function vtkWebGPURenderer(publicAPI, model) {
       const lightTypeArray = new Float32Array(lights.length * 4);
       const lightAttenuationArray = new Float32Array(lights.length * 4);
 
+      // Shared by the lights. Plain arrays keep double precision.
+      const position = [];
+      const direction = [];
+
       for (let i = 0; i < lights.length; i++) {
         const offset = i * 4;
 
-        // Position
-        const { position, direction } = getLightGeometry(lights[i]);
-        const viewCoordinatePosition = vec3.transformMat4(
-          [],
+        // The transformed getters return the same vector, so copy the first
+        vec3.copy(position, lights[i].getTransformedPosition());
+        vec3.subtract(
+          direction,
           position,
-          keyMats.wcvc
+          lights[i].getTransformedFocalPoint()
         );
-        // viewCoordinatePosition
-        lightPosArray[offset] = viewCoordinatePosition[0];
-        lightPosArray[offset + 1] = viewCoordinatePosition[1];
-        lightPosArray[offset + 2] = viewCoordinatePosition[2];
+        vec3.normalize(direction, direction);
+
+        // View coordinate position
+        vec3.transformMat4(position, position, keyMats.wcvc);
+        lightPosArray[offset] = position[0];
+        lightPosArray[offset + 1] = position[1];
+        lightPosArray[offset + 2] = position[2];
         lightPosArray[offset + 3] = 0;
 
         // World unit vector from the focal point to the light
@@ -237,9 +229,10 @@ function vtkWebGPURenderer(publicAPI, model) {
         lightDirArray[offset + 3] = 0;
 
         // Color
-        lightColorArray[offset] = lights[i].getColor()[0];
-        lightColorArray[offset + 1] = lights[i].getColor()[1];
-        lightColorArray[offset + 2] = lights[i].getColor()[2];
+        const color = lights[i].getColorByReference();
+        lightColorArray[offset] = color[0];
+        lightColorArray[offset + 1] = color[1];
+        lightColorArray[offset + 2] = color[2];
         lightColorArray[offset + 3] = lights[i].getIntensity() * 5; // arbitrary multiplication to fix the dullness of low value PBR lights
 
         // Type
@@ -254,7 +247,7 @@ function vtkWebGPURenderer(publicAPI, model) {
         ); // Outer Phi
         lightTypeArray[offset + 3] = 0;
 
-        const attenuation = lights[i].getAttenuationValues();
+        const attenuation = lights[i].getAttenuationValuesByReference();
         lightAttenuationArray[offset] = attenuation[0];
         lightAttenuationArray[offset + 1] = attenuation[1];
         lightAttenuationArray[offset + 2] = attenuation[2];
@@ -275,6 +268,10 @@ function vtkWebGPURenderer(publicAPI, model) {
         model.SSBO.addEntry('LightData', 'vec4<f32>'); // Other data (type, etc, etc, etc)
         model.SSBO.addEntry('LightAttenuation', 'vec4<f32>');
         ssboLightCount = lights.length;
+
+        // A light switch modifies only the light, so updateUBO misses it
+        model.UBO.setValue('LightCount', lights.length);
+        model.UBO.sendIfNeeded(model._parent.getDevice());
       }
 
       model.SSBO.setAllInstancesFromArray('LightPos', lightPosArray);
