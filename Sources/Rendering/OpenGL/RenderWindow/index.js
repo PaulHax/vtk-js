@@ -1124,7 +1124,9 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     if (model.notifyStartCaptureImage) {
       getCanvasDataURL();
     }
-    const childrenRW = model.renderable.getChildRenderWindowsByReference();
+    // nothing is left to draw once this view or its render window is deleted
+    const childrenRW =
+      model.renderable?.getChildRenderWindowsByReference() ?? [];
     for (let i = 0; i < childrenRW.length; ++i) {
       publicAPI.getViewNodeFor(childrenRW[i])?.traverseAllPasses();
     }
