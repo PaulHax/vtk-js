@@ -4,14 +4,16 @@ function uploadState(gl) {
   const unit = gl.getParameter(gl.ACTIVE_TEXTURE);
   let binding = gl.getParameter(gl.TEXTURE_BINDING_2D);
   const unpackBuffer = gl.getParameter(gl.PIXEL_UNPACK_BUFFER_BINDING);
+  // What an upload needs, and what it leaves behind. Reading the last three
+  // back waits for the GPU process, so they return to their default, which is
+  // also where every frame on the canvas of a host leaves them.
   const unpack = [
-    [gl.UNPACK_ALIGNMENT, 4],
-    [gl.UNPACK_FLIP_Y_WEBGL, false],
-    [gl.UNPACK_ROW_LENGTH, 0],
-    [gl.UNPACK_SKIP_PIXELS, 0],
-    [gl.UNPACK_SKIP_ROWS, 0],
+    [gl.UNPACK_ALIGNMENT, 4, gl.getParameter(gl.UNPACK_ALIGNMENT)],
+    [gl.UNPACK_FLIP_Y_WEBGL, false, gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL)],
+    [gl.UNPACK_ROW_LENGTH, 0, 0],
+    [gl.UNPACK_SKIP_PIXELS, 0, 0],
+    [gl.UNPACK_SKIP_ROWS, 0, 0],
   ];
-  const previousUnpack = unpack.map(([key]) => gl.getParameter(key));
   return {
     bind(handle) {
       gl.activeTexture(unit);
@@ -26,9 +28,7 @@ function uploadState(gl) {
       gl.activeTexture(unit);
       gl.bindTexture(gl.TEXTURE_2D, binding);
       gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, unpackBuffer);
-      unpack.forEach(([key], index) =>
-        gl.pixelStorei(key, previousUnpack[index])
-      );
+      unpack.forEach(([key, , previous]) => gl.pixelStorei(key, previous));
     },
   };
 }

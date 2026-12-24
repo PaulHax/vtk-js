@@ -165,9 +165,14 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const buffers = vi.spyOn(gl, 'bufferData');
     const allocate = vi.spyOn(gl, 'texImage2D');
     const uploads = vi.spyOn(gl, 'texSubImage2D');
+    const reads = vi.spyOn(WebGL2RenderingContext.prototype, 'getParameter');
     try {
       order.setData(Uint32Array.of(1, 0));
       const reversed = await capture(scene);
+      expect(
+        reads.mock.calls.flat(),
+        'a read that waits for the GPU process'
+      ).not.toContain(gl.UNPACK_ROW_LENGTH);
       const before = rgbaAt(ordered, 30, 30);
       const after = rgbaAt(reversed, 30, 30);
       expect(after[0], 'red splat now blends last').toBeGreaterThan(before[0]);
@@ -196,6 +201,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       buffers.mockRestore();
       allocate.mockRestore();
       uploads.mockRestore();
+      reads.mockRestore();
       gc.releaseResources();
     }
   }
