@@ -1,8 +1,12 @@
 import macro from 'vtk.js/Sources/macros';
+import DataAccessHelper from 'vtk.js/Sources/IO/Core/DataAccessHelper';
 import ImageHelper from 'vtk.js/Sources/Common/Core/ImageHelper';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 
 import { strFromU8, unzipSync } from 'fflate';
+
+// Register the http data source of DataAccessHelper
+import 'vtk.js/Sources/IO/Core/DataAccessHelper/LiteHttpDataAccessHelper';
 
 // ----------------------------------------------------------------------------
 // vtkSkyboxReader methods
@@ -11,6 +15,11 @@ import { strFromU8, unzipSync } from 'fflate';
 function vtkSkyboxReader(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkSkyboxReader');
+
+  // Create default dataAccessHelper if not available
+  if (!model.dataAccessHelper) {
+    model.dataAccessHelper = DataAccessHelper.get('http');
+  }
 
   // Internal method to fetch Array
   function fetchData(url, option = {}) {
