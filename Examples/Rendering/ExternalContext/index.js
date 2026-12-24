@@ -350,7 +350,7 @@ async function init() {
       renderWindow.addView(openglRenderWindow);
     },
 
-    render(renderGl, args) {
+    render(gl, args) {
       if (!openglRenderWindow || !scenePlaced) return;
       const camera = renderer.getActiveCamera();
       const transform = map.transform;
@@ -386,14 +386,9 @@ async function init() {
       camera.setProjectionMatrix(projectionMatrix);
       camera.modified();
 
-      // vtk.js renders with its own winding (CCW front faces) and does not
-      // preserve host GL state, so restore MapLibre's winding afterward.
-      const previousFrontFace = renderGl.getParameter(renderGl.FRONT_FACE);
-      try {
-        openglRenderWindow.renderExternal();
-      } finally {
-        renderGl.frontFace(previousFrontFace);
-      }
+      // MapLibre sets its own GL state again after a custom layer and draws
+      // these layers into the default framebuffer.
+      openglRenderWindow.renderExternal({ framebuffer: null });
     },
   };
 
