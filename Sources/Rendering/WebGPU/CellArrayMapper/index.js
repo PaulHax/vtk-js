@@ -983,6 +983,12 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       return;
     }
     superUpdatePipeline();
+    // A pipeline that still compiles has no handle. It is not reused, because
+    // a synchronous frame has to create the handle.
+    if (!model.pipeline.getHandle()) {
+      model.pipelines.delete(model.renderEncoder);
+      return;
+    }
     model.pipelines.set(model.renderEncoder, {
       inputs: inputs.slice(),
       pipelineHash: model.pipelineHash,

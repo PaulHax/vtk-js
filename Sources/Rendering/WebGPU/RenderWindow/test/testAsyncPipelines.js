@@ -233,6 +233,34 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each(Object.keys(objects))(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__).each(Object.keys(objects))(
+  'draws %s in the first frame after a change to sync mode',
+  async (name) => {
+    const gc = testUtils.createGarbageCollector();
+    onTestFinished(() => gc.releaseResources());
+    const build = objects[name];
+    const reference = await syncPictures(gc, build, {
+      without: ({ actor }) => actor.setVisibility(false),
+      changed: ({ actor, change }) => {
+        actor.setVisibility(true);
+        change();
+      },
+    });
+
+    const scene = await createScene(gc, 'async');
+    const object = build(gc, scene.renderer);
+    await settle(scene);
+
+    object.change();
+    scene.renderWindow.render();
+    expect(scene.view.getDevice().hasPendingPipelines()).toBe(true);
+    scene.view.setPipelineCompileMode('sync');
+
+    expect(reference.changed).not.toBe(reference.without);
+    expect(await capture(scene)).toBe(reference.changed);
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'compiles a pipeline once when a second object needs it while it compiles',
   async () => {
