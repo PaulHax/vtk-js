@@ -208,6 +208,36 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'vtkPointGaussianMapper keeps its shaders when only the order changes',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const scene = makeScene(gc);
+    const { mapper, renderWindow } = scene;
+    const order = gc.registerResource(orderArray([0, 1]));
+    mapper.setPointOrder(order);
+    // Read whenever the shaders are built
+    let builds = 0;
+    mapper.getViewSpecificProperties().OpenGL = {
+      get ShaderReplacements() {
+        builds += 1;
+        return [];
+      },
+    };
+    renderWindow.render();
+    expect(builds).toBeGreaterThan(0);
+
+    builds = 0;
+    order.setData(Uint32Array.of(1, 0));
+    renderWindow.render();
+    expect(builds).toBe(0);
+    mapper.setSplatShaderCode(DISC);
+    renderWindow.render();
+    expect(builds).toBeGreaterThan(0);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'vtkPointGaussianMapper ordered textures preserve shifted positions across texture rows',
   async () => {
     const gc = testUtils.createGarbageCollector();

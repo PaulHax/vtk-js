@@ -427,7 +427,9 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
       needRebuild ||
       renderPassReplacement !== model.lastRenderPassShaderReplacement ||
       model.lastHaveSeenDepthRequest !== model.haveSeenDepthRequest ||
-      shaderTime < model.renderable.getMTime() ||
+      // The mapper's own time: an edit of its order, functions or lookup table
+      // changes buffers only.
+      shaderTime < model.renderable.getReferenceByName('mtime') ||
       shaderTime < model.selectionStateChanged.getMTime()
     ) {
       model.lastHaveSeenDepthRequest = model.haveSeenDepthRequest;
