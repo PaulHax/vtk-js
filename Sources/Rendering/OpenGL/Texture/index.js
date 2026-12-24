@@ -31,6 +31,8 @@ const SAMPLER_WRAPS = new Map([
   ['mirrored-repeat', Wrap.MIRRORED_REPEAT],
   ['repeat', Wrap.REPEAT],
 ]);
+// WebGL takes these formats only for a base level of whole 4 x 4 blocks
+const WHOLE_BLOCK_FORMATS = new Set(['bc7', 's3tc-dxt5']);
 const samplerUsesMipmaps = (sampler) =>
   sampler?.minFilter.includes('mipmap') ?? false;
 const samplerBaseFilter = (filter) =>
@@ -1108,6 +1110,15 @@ function vtkOpenGLTexture(publicAPI, model) {
       !validLevels
     ) {
       vtkErrorMacro('Invalid compressed texture mip levels.');
+      return false;
+    }
+    if (
+      WHOLE_BLOCK_FORMATS.has(payload.format) &&
+      (payload.width % 4 || payload.height % 4)
+    ) {
+      vtkErrorMacro(
+        `The size of a ${payload.format} texture must be a multiple of 4, got ${payload.width} x ${payload.height}.`
+      );
       return false;
     }
 

@@ -115,6 +115,10 @@ export interface vtkTexture extends vtkTextureBase {
    * Sets an ordered compressed mip prefix. The first level must match the base
    * dimensions and each following level must halve both logical dimensions.
    * This source is mutually exclusive with image, canvas, and pipeline inputs.
+   * WebGL only: a WebGPU view draws the mesh without the texture. So does a
+   * WebGL view, which reports an error, when its context does not support the
+   * format, or `bc7` and `s3tc-dxt5` with a width or height that is not a
+   * multiple of 4.
    */
   setCompressedData(data: Nullable<CompressedTextureData>): boolean;
 

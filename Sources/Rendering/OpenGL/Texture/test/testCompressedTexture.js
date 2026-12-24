@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import * as macro from 'vtk.js/Sources/macros';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
@@ -267,6 +267,27 @@ describe('vtkOpenGLTexture compressed uploads', () => {
       texture.create2DFromCompressed({ ...makePayload(), srgb: 'yes' })
     ).toBe(false);
     expect(unsupportedContext.createTexture).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['astc-4x4', true],
+    ['bc7', false],
+    ['etc2-rgba8', true],
+    ['s3tc-dxt5', false],
+  ])('takes a %s base level of partial blocks: %s', (format, taken) => {
+    const reported = vi.fn();
+    macro.setLoggerFunction('error', reported);
+    onTestFinished(() => macro.setLoggerFunction('error', console.error));
+    const payload = {
+      format,
+      width: 8,
+      height: 6,
+      srgb: false,
+      levels: [{ width: 8, height: 6, data: new Uint8Array(64) }],
+    };
+    expect(openGLTexture.create2DFromCompressed(payload)).toBe(taken);
+    expect(context.compressedTexImage2D).toHaveBeenCalledTimes(taken ? 1 : 0);
+    expect(reported).toHaveBeenCalledTimes(taken ? 0 : 1);
   });
 
   it('uses supplied mips and normal interpolation/repeat sampler state', () => {
