@@ -32,7 +32,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(configuration.isInitialized()).toBe(true);
       expect(secondWindow.getDevice().getHandle()).toBe(nativeDevice);
 
-      allowLogs('warn');
+      allowLogs('warn', /WebGPU device lost/);
       const deviceLost = new Promise((resolve) => {
         secondWindow.onDeviceLost(resolve);
       });

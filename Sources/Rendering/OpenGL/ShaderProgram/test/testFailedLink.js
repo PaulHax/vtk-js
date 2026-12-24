@@ -30,7 +30,8 @@ it('deletes the program when its link fails so a retry starts clean', () => {
   program.getVertexShader().setSource('void main() {}');
   program.getFragmentShader().setSource('void main() {}');
 
-  allowLogs('error', 2);
+  allowLogs('error', /Error linking shader/);
+  allowLogs('error', /Links failed/);
   gl.getProgramParameter.mockReturnValueOnce(false);
   expect(program.compileShader()).toBe(0);
   const failedHandle = gl.deleteProgram.mock.calls[0]?.[0];

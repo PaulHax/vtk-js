@@ -397,7 +397,7 @@ it('Macro methods enum tests', () => {
     'Setting idempotent value should return false'
   ).toBeFalsy();
 
-  allowLogs('error', 3);
+  allowLogs('error', /^Set Enum /, 3);
   expect(
     () => myTestClass.setMyProp7(42),
     'Invalid enum index should throw'
@@ -500,7 +500,7 @@ it('Macro methods object tests', () => {
     myTestClass.getMyProp1 = () => '42';
   }, 'Object should be frozen').toThrow(TypeError);
 
-  allowLogs('warn', 3);
+  allowLogs('warn', /Set value to model directly changeWhenModified/, 3);
   expect(myTestClass.set({ changeWhenModified: 'foo' })).toBeTruthy();
   const off = myTestClass.onModified((publicAPI) => {
     publicAPI.set({ changeWhenModified: 'bar' });

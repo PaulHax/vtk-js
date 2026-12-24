@@ -37,7 +37,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)('Test ColorTransferFunction Presets', () => {
   // renderer.addActor(createScalarMap(0, 0));
 
   let count = 0;
-  allowLogs('error');
+  allowLogs('error', /ColorSpace CIELAB not supported/);
   colorMaps.forEach((preset) => {
     if (preset.RGBPoints && count < MAX_NUMBER_OF_PRESETS) {
       const i = count % NUMBER_PER_LINE;

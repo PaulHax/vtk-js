@@ -130,7 +130,7 @@ it('Caching capabilities of vtkHttpDataSetReader with limited cache.', async () 
 
   // const timeout = setTimeout(t.end, maxTestDurationMS);
 
-  allowLogs('warn');
+  allowLogs('warn', /Cache size is too small/);
   await runTests([
     // set cache to 30 MiB -> Forces to dispose items accessed furthest in the past
     (resolve, _) => {

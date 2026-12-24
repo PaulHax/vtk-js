@@ -5,6 +5,6 @@ import vtkImageArrayMapper from 'vtk.js/Sources/Rendering/Core/ImageArrayMapper'
 it('Test vtkAbstractImageMapper publicAPI', () => {
   const mapper = vtkImageArrayMapper.newInstance();
   expect(mapper.getIsOpaque()).toBe(true);
-  allowLogs('warn');
+  allowLogs('warn', /No input set/);
   expect(mapper.getCurrentImage()).toBe(null);
 });

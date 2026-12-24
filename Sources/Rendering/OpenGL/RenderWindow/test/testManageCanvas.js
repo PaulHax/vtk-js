@@ -34,7 +34,7 @@ it('does not manage externally owned canvases', () => {
 });
 
 it('captures at the current size when a resize would be needed', async () => {
-  allowLogs('warn', 2);
+  allowLogs('warn', /Ignoring the requested screenshot size/, 2);
   const glWindow = vtkOpenGLRenderWindow.newInstance({ manageCanvas: false });
 
   // the size/scale request is dropped, so the capture takes the single-pass

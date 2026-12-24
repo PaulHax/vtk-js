@@ -7,17 +7,24 @@ let allowances;
 aroundEach(async (runTest) => {
   const original = {};
   let unexpected;
-  allowances = { warn: 0, error: 0 };
+  allowances = [];
 
   levels.forEach((level) => {
     original[level] = console[level];
     const log = (...args) => {
-      if (allowances[level] > 0) {
-        allowances[level] -= 1;
+      const message = args.map(String).join(' ');
+      const allowance = allowances.find(
+        (item) =>
+          item.level === level && item.count > 0 && item.pattern.test(message)
+      );
+      if (allowance) {
+        allowance.count -= 1;
         return;
       }
       unexpected ??= new Error(
-        `Unexpected console.${level}: ${args.map(String).join(' ')}`
+        `Unexpected console.${level}: ${message}\n\n` +
+          `If the test causes this on purpose, call allowLogs('${level}', /part of the message/) ` +
+          `from vtk.js/Sources/Testing/logging first. Otherwise fix the cause.`
       );
       original[level](...args);
     };
@@ -37,6 +44,14 @@ aroundEach(async (runTest) => {
   if (unexpected) throw unexpected;
 }, 0); // The test body retains its configured timeout.
 
-export function allowLogs(level, count = 1) {
-  allowances[level] += count;
+/**
+ * Let the current test log a message that it causes on purpose. Any other
+ * warning or error, and any message beyond `count`, still fails the test.
+ *
+ * @param {'warn'|'error'} level
+ * @param {RegExp} pattern matches the text of the message
+ * @param {number} [count] how many times the message may appear
+ */
+export function allowLogs(level, pattern, count = 1) {
+  allowances.push({ level, pattern, count });
 }

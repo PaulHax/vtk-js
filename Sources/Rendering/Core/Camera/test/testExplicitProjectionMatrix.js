@@ -108,7 +108,7 @@ describe('Camera Explicit Projection Matrix', () => {
 
   describe('setProjectionMatrix alias', () => {
     it('sets and clears the explicit projection matrix', () => {
-      allowLogs('warn');
+      allowLogs('warn', /setProjectionMatrix\(\) is deprecated/);
       const explicit = mat4.perspective(mat4.create(), 1, 1, 1, 20);
       camera.setProjectionMatrix(explicit);
 
