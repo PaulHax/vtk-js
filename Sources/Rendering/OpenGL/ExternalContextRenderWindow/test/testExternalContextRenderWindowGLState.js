@@ -1,8 +1,10 @@
 import { it, expect } from 'vitest';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  countDifferingPixels,
+} from 'vtk.js/Sources/Testing/testUtils';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
-import createExternalContextWindow from './helpers';
+import createExternalContextWindow, { paintHost } from './helpers';
 
 function createDirtyHostResources(gl) {
   return {
@@ -333,6 +335,22 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       outside[2] > 200 && outside[0] < 30,
       `Host clear reaches outside the vtk viewport, got rgba(${outside.join(',')})`
     ).toBeTruthy();
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test renderExternal culls the same faces in every frame',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { gl, externalWindow, renderer } = createExternalContextWindow(gc);
+    renderer.getActors()[0].getProperty().setFrontfaceCulling(true);
+
+    const picture = paintHost(gl, externalWindow);
+    expect(countDifferingPixels(paintHost(gl, externalWindow), picture)).toBe(
+      0
+    );
 
     gc.releaseResources();
   }

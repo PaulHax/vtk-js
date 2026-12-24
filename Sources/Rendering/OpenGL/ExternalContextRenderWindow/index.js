@@ -271,6 +271,9 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
     const gl = model.context;
     if (!gl) return;
     resetGLState(gl, publicAPI.getShaderCache(), hostState);
+    // vtkOpenGLRenderWindow skips calls that would not change this state
+    model.cullFaceEnabled = false;
+    model.cullFaceMode = gl.BACK;
   };
 
   publicAPI.delete = macro.chain(() => {
