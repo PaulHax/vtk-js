@@ -103,11 +103,16 @@ function vtkOpenGLTexture(publicAPI, model) {
       publicAPI.setMinificationFilter(Filter.NEAREST);
       publicAPI.setMagnificationFilter(Filter.NEAREST);
     }
-    if (!sampler && model.renderable.getRepeat()) {
-      publicAPI.setWrapR(Wrap.REPEAT);
-      publicAPI.setWrapS(Wrap.REPEAT);
-      publicAPI.setWrapT(Wrap.REPEAT);
+    const repeat = !sampler && model.renderable.getRepeat();
+    if (repeat || (!sampler && model._wrapFromRenderable)) {
+      const wrap = repeat ? Wrap.REPEAT : Wrap.CLAMP_TO_EDGE;
+      publicAPI.setWrapR(wrap);
+      publicAPI.setWrapS(wrap);
+      publicAPI.setWrapT(wrap);
     }
+    // Only a mode that came from the renderable is taken back: an application
+    // may have set the wrap modes of this node itself.
+    model._wrapFromRenderable = repeat || sampler !== null;
     // clear image if input data is set
     if (model.renderable.getInputData()) {
       model.renderable.setImage(null);
@@ -2049,6 +2054,7 @@ const DEFAULT_VALUES = {
   allocatedGPUMemoryInBytes: 0,
   compressed: false,
   _compressedUploadContext: null,
+  _wrapFromRenderable: false,
   // by default it is enabled
   enableUseHalfFloat: true,
   // but by default we don't know if we can use half float base on the data range
