@@ -97,12 +97,10 @@ function vtkWidgetManager(publicAPI, model) {
   }
 
   function getViewWidget(widget) {
-    return (
-      widget &&
-      (widget.isA('vtkAbstractWidget')
-        ? widget
-        : widget.getWidgetForView({ viewId: model.viewId }))
-    );
+    // a deleted factory still knows its view widgets, but not its own class
+    return widget?.getWidgetForView
+      ? widget.getWidgetForView({ viewId: model.viewId })
+      : widget;
   }
 
   // --------------------------------------------------------------------------

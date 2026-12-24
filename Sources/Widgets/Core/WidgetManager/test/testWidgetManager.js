@@ -532,3 +532,24 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each(Object.keys(CaptureOn))(
     gc.releaseResources();
   }
 );
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'removes a widget whose factory was deleted first',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { interactor, widgetManager, addHandle, hover, interactions } =
+      createWidgetView(gc);
+    const removed = addHandle([-0.5, 0, 0]);
+    const other = addHandle([0.5, 0, 0]);
+    await interactions.dragged(removed);
+
+    removed.widget.delete();
+    widgetManager.removeWidget(removed.widget);
+
+    expect(removed.viewWidget.isDeleted()).toBe(true);
+    expect(interactor.isAnimating()).toBe(false);
+    await hover(other);
+    widgetManager.delete();
+    gc.releaseResources();
+  }
+);
