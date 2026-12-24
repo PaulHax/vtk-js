@@ -563,17 +563,29 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     }
   }
 
-  // A partial write keeps the texels outside of the updated extents, so the
-  // target must already hold this data array. The texture of a different
-  // array can have the same size and format.
-  function _isLiveTexture(scalars, texture) {
-    if (!texture) {
-      return false;
+  // Return the texture that the updated extents of a request can patch, or null
+  // if there is none.
+  function _getPatchTarget(scalars, options) {
+    if (!options.updatedExtents?.length) {
+      return null;
     }
+    // The extents are the changes since the last request of the owner. The
+    // texture that the caller has bound can come from a different owner,
+    // because one pass draws the volumes of all renderers.
+    const texture = options.owner
+      ? model.textureOwners.get(options.owner)
+      : options.existingTexture;
+    if (!texture) {
+      return null;
+    }
+    // A partial write keeps the texels outside of the extents, so the target
+    // must already hold this data array. The texture of a different array can
+    // have the same size and format.
     const liveTextures = _getScalarState(scalars).liveTextures;
-    return [...liveTextures.values()].some(
+    const isLive = [...liveTextures.values()].some(
       (liveTexture) => liveTexture.deref() === texture
     );
+    return isLive ? texture : null;
   }
 
   // get a texture or create it if not cached.
@@ -594,9 +606,7 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     treq.imageData = imgData;
     treq.preferSizeOverAccuracy = !!options.preferSizeOverAccuracy;
     const scalars = imgData.getPointData().getScalars();
-    const existingTexture = _isLiveTexture(scalars, options.existingTexture)
-      ? options.existingTexture
-      : undefined;
+    const existingTexture = _getPatchTarget(scalars, options);
     const { previousContentFitsHalfFloat, version } = _updateContentState(
       scalars,
       imgData.getMTime()
@@ -714,10 +724,11 @@ function vtkWebGPUTextureManager(publicAPI, model) {
   }
 
   /**
-   * Return a texture for an image. Patch `existingTexture` when
-   * `updatedExtents` contains all modified regions and `existingTexture` is a
-   * texture that this manager created or last wrote for the scalars of the
-   * image. If it is not, upload the full image.
+   * Return a texture for an image. When `updatedExtents` contains all regions
+   * that changed since the last request of `owner`, patch the texture from that
+   * request if it holds the scalars of the image. If it does not, upload the
+   * full image. A caller without an owner gives the texture to patch as
+   * `existingTexture`.
    *
    * `preferSizeOverAccuracy` permits binary16 storage when the scalar range is
    * not exact in that format.
