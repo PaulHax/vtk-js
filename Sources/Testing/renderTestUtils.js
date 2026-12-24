@@ -11,6 +11,7 @@ import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
+import supportsNorm16Linear from 'vtk.js/Sources/Rendering/OpenGL/Texture/supportsNorm16Linear';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 // A pass-through filter that throws while failing, the way a pipeline stage
@@ -119,6 +120,9 @@ export async function expectSameImageAfterRenderThrows(
 // A tracked view that has rendered an empty scene: any count beyond
 // emptySceneObjects belongs to the code under test.
 export function createTrackedRenderView(gc, initialValues = {}) {
+  // The first scalar texture in a page runs this probe, which leaves a texture
+  // on a context of its own. Run it before that texture can be counted.
+  supportsNorm16Linear();
   const tracker = testUtils.trackWebGLObjects();
   const genericRenderWindow = gc.registerResource(
     vtkGenericRenderWindow.newInstance({
