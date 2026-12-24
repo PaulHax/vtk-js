@@ -68,7 +68,7 @@ function defaultValues(initialValues) {
     ...initialValues,
     _pipeline: {
       glyph:
-        initialValues?.pipeline?.glyph ??
+        initialValues?._pipeline?.glyph ??
         vtkCircleSource.newInstance({
           resolution: initialValues.glyphResolution ?? 32,
           radius: 1,
@@ -76,7 +76,7 @@ function defaultValues(initialValues) {
           face: initialValues.drawFace ?? true,
           direction: [0, 0, 1],
         }),
-      ...initialValues?.pipeline,
+      ...initialValues?._pipeline,
     },
   };
 }
