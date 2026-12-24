@@ -395,7 +395,7 @@ function vtkTransform(publicAPI, model) {
           outData[ptId * 3 + 1] = point[1];
           outData[ptId * 3 + 2] = point[2];
           if (
-            !vtkMath.arrayEqual(oldVector, point) &&
+            !vtkMath.areEquals(oldVector, point) &&
             !modifiedVectorsArr.includes(iArr)
           ) {
             modifiedVectorsArr.push(iArr);
