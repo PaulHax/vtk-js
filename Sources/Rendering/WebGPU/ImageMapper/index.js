@@ -661,18 +661,16 @@ function vtkWebGPUImageMapper(publicAPI, model) {
     superClassUpdateBuffers();
     const tViews = model.textureViews;
 
-    // Updated extents are valid for one upload. Reuse the current texture and
-    // then clear the extents to prevent repeated writes.
+    // Updated extents are valid for one upload. Clear them after the request to
+    // prevent repeated writes.
     const imageProperty = model.WebGPUImageSlice.getRenderable().getProperty();
     const updatedExtents = imageProperty?.getUpdatedExtents?.() ?? [];
-    const existingTexture = tViews[TextureSlot.IMAGE]?.getTexture();
     const preferSizeOverAccuracy =
       !!model.renderable.getPreferSizeOverAccuracy?.();
     const newTex = model.device
       .getTextureManager()
       .getTextureForImageData(model.currentInput, {
         updatedExtents,
-        existingTexture,
         preferSizeOverAccuracy,
         generateMipmaps: publicAPI.useImageMipmaps(),
         owner: model.imageTextureOwner,

@@ -2984,17 +2984,15 @@ function vtkWebGPUVolumePassFSQ(publicAPI, model) {
       const volMapr = actor.getMapper();
       const image = volMapr.getInputData();
 
-      // Updated extents are valid for one upload. Reuse the current texture and
-      // then clear the extents to prevent repeated writes.
+      // Updated extents are valid for one upload. Clear them after the request
+      // to prevent repeated writes.
       const vprop = actor.getProperty();
       const updatedExtents = vprop?.getUpdatedExtents?.() ?? [];
-      const existingTexture = model.textureViews[vidx + 4]?.getTexture();
       const preferSizeOverAccuracy = !!vprop?.getPreferSizeOverAccuracy?.();
       const newTex = model.device
         .getTextureManager()
         .getTextureForImageData(image, {
           updatedExtents,
-          existingTexture,
           preferSizeOverAccuracy,
           owner: webgpuvol,
         });

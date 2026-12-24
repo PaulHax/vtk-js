@@ -1,25 +1,30 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, { pixelAt } from 'vtk.js/Sources/Testing/testUtils';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
+import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkImageMapper from 'vtk.js/Sources/Rendering/Core/ImageMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
+import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
+import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 
 const DIMS = 16;
 const BLOCK_EXTENT = [4, 11, 4, 11, 0, 0];
+const VIEW_SIZE = 128;
 
-function createImage(gc, value) {
+function createImage(gc, value, depth = 1) {
   const scalars = vtkDataArray.newInstance({
     name: 'Scalars',
-    values: new Uint8Array(DIMS * DIMS).fill(value),
+    values: new Uint8Array(DIMS * DIMS * depth).fill(value),
     numberOfComponents: 1,
   });
   const imageData = gc.registerResource(vtkImageData.newInstance());
-  imageData.setDimensions(DIMS, DIMS, 1);
+  imageData.setDimensions(DIMS, DIMS, depth);
   imageData.getPointData().setScalars(scalars);
   return imageData;
 }
@@ -32,11 +37,26 @@ function writeBlock(imageData, value) {
   }
 }
 
-function createScene(gc, imageData) {
+function createWindow(gc, width) {
   const container = gc.registerDOMElement(document.createElement('div'));
   document.querySelector('body').appendChild(container);
 
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const view = gc.registerResource(renderWindow.newAPISpecificView('WebGPU'));
+  view.setContainer(container);
+  renderWindow.addView(view);
+  view.setSize(width, VIEW_SIZE);
+
+  const capture = async () => {
+    const promise = view.captureNextImage();
+    renderWindow.render();
+    return testUtils.getImageDataFromURI(await promise);
+  };
+  return { capture, renderWindow, view };
+}
+
+function createScene(gc, imageData) {
+  const { capture, renderWindow } = createWindow(gc, VIEW_SIZE);
   const renderer = gc.registerResource(vtkRenderer.newInstance());
   renderWindow.addRenderer(renderer);
   renderer.setBackground(0, 0, 0);
@@ -57,18 +77,78 @@ function createScene(gc, imageData) {
   camera.setViewUp(0, -1, 0);
   camera.setParallelScale(DIMS / 2);
   camera.setClippingRange(0.01, 1000.01);
-
-  const view = gc.registerResource(renderWindow.newAPISpecificView('WebGPU'));
-  view.setContainer(container);
-  renderWindow.addView(view);
-  view.setSize(128, 128);
-
-  const capture = async () => {
-    const promise = view.captureNextImage();
-    renderWindow.render();
-    return testUtils.getImageDataFromURI(await promise);
-  };
   return { actor, capture, mapper };
+}
+
+// Show each image as a volume in its own renderer, from left to right. The
+// camera looks along x, so that each z slice is a stripe.
+function createVolumeScene(gc, images) {
+  const { capture, renderWindow, view } = createWindow(
+    gc,
+    images.length * VIEW_SIZE
+  );
+  const interactor = gc.registerResource(
+    vtkRenderWindowInteractor.newInstance()
+  );
+  interactor.setView(view);
+  interactor.enable();
+
+  const volumes = images.map((imageData, index) => {
+    const renderer = gc.registerResource(vtkRenderer.newInstance());
+    renderer.setViewport(
+      index / images.length,
+      0,
+      (index + 1) / images.length,
+      1
+    );
+    renderWindow.addRenderer(renderer);
+
+    const mapper = gc.registerResource(vtkVolumeMapper.newInstance());
+    mapper.setInputData(imageData);
+    mapper.setBlendModeToMaximumIntensity();
+    const color = vtkColorTransferFunction.newInstance();
+    color.addRGBPoint(0, 0, 0, 0);
+    color.addRGBPoint(255, 1, 1, 1);
+    const volume = gc.registerResource(vtkVolume.newInstance());
+    volume.getProperty().setRGBTransferFunction(0, color);
+    volume.getProperty().setInterpolationTypeToNearest();
+    volume.setMapper(mapper);
+    renderer.addVolume(volume);
+
+    const center = (DIMS - 1) / 2;
+    const camera = renderer.getActiveCamera();
+    camera.setParallelProjection(true);
+    camera.setFocalPoint(center, center, center);
+    camera.setPosition(center - 2 * DIMS, center, center);
+    camera.setViewUp(0, 1, 0);
+    camera.setParallelScale(DIMS / 2);
+    renderer.resetCameraClippingRange();
+    return volume;
+  });
+  return { capture, view, volumes };
+}
+
+// Edit one slice in place and declare it as a streamed update of the volume
+function streamSlice(volume, slice, value) {
+  const scalars = volume.getMapper().getInputData().getPointData().getScalars();
+  const sliceSize = DIMS * DIMS;
+  scalars.getData().fill(value, slice * sliceSize, (slice + 1) * sliceSize);
+  scalars.modified();
+  volume
+    .getProperty()
+    .setUpdatedExtents([[0, DIMS - 1, 0, DIMS - 1, slice, slice]]);
+}
+
+function expectVolumeSlices(image, rendererIndex, imageData) {
+  const values = imageData.getPointData().getScalars().getData();
+  const shown = [];
+  const expected = [];
+  for (let slice = 0; slice < DIMS; slice++) {
+    const x = (rendererIndex + (slice + 0.5) / DIMS) * VIEW_SIZE;
+    shown.push(pixelAt(image, x, VIEW_SIZE / 2)[0]);
+    expected.push(expect.closeTo(values[slice * DIMS * DIMS], -1));
+  }
+  expect(shown, `slices in renderer ${rendererIndex}`).toEqual(expected);
 }
 
 function countDifferentPixels(image, reference) {
@@ -112,6 +192,57 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         countDifferentPixels(streamed, reference),
         'pixels that differ from a new render of the final image'
       ).toBe(0);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU streamed extents upload one slice when the renderers show different volumes',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const images = [createImage(gc, 20, DIMS), createImage(gc, 60, DIMS)];
+      const { capture, view, volumes } = createVolumeScene(gc, images);
+      await capture();
+
+      streamSlice(volumes[0], 3, 200);
+      // VTK.js objects are frozen, so watch the uploads on the GPU queue.
+      const { queue } = view.getDevice().getHandle();
+      const writeTexture = vi.spyOn(queue, 'writeTexture');
+      const streamed = await capture();
+      const uploadedSlices = writeTexture.mock.calls
+        .filter(([destination]) => destination.texture.dimension === '3d')
+        .map(([, , , size]) => size.depthOrArrayLayers);
+      writeTexture.mockRestore();
+
+      expectVolumeSlices(streamed, 0, images[0]);
+      expectVolumeSlices(streamed, 1, images[1]);
+      expect(uploadedSlices).toEqual([1]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU volume shows all changes of the image that it takes from a hidden volume',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const images = [createImage(gc, 20, DIMS), createImage(gc, 60, DIMS)];
+      const { capture, volumes } = createVolumeScene(gc, images);
+      await capture();
+
+      // The hidden volume does not upload its update. The other volume takes
+      // the image and declares only the update that follows.
+      volumes[1].setVisibility(false);
+      streamSlice(volumes[1], 3, 200);
+      volumes[0].getMapper().setInputData(images[1]);
+      streamSlice(volumes[0], 9, 120);
+
+      expectVolumeSlices(await capture(), 0, images[1]);
     } finally {
       gc.releaseResources();
     }
