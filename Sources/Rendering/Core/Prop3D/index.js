@@ -281,6 +281,7 @@ function vtkProp3D(publicAPI, model) {
       return false;
     }
     model.properties[mapperInputPort] = property;
+    publicAPI.modified();
     return true;
   };
 
