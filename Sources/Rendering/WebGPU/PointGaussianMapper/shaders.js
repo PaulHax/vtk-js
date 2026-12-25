@@ -178,6 +178,7 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
     let imageScale = max(rendererUBO.imageSize, vec2f(1.0)) / viewport;
     let renderScale = min(imageScale.x, imageScale.y);
     if (pointSize > 0.0) { pointSize = max(pointSize, 1.0 / renderScale); }
+    //VTK::PointCoord::Impl
     quadOffset = corner * pointSize / viewport;
   } else {
     // Derivative of the perspective divide, including off-axis and explicit

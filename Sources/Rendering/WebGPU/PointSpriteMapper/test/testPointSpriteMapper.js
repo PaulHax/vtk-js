@@ -444,6 +444,29 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 2])(
+  'WebGPU small round sprites stay visible in an image reduced by %s',
+  async (factor) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc, GRID_COORDINATES, { circle: true });
+      setPixelCamera(scene.camera);
+      scene.view.setMultiSample(1);
+      const forwardPass = gc.registerResource(
+        vtkWebGPUForwardPass.newInstance()
+      );
+      forwardPass.setImageReductionFactor(factor);
+      scene.view.setRenderPasses([forwardPass]);
+      for (const pointSize of [1, 1.4, 1.6, 2.8, 3.2]) {
+        scene.actor.getProperty().setPointSize(pointSize);
+        expect(litGridPoints(await capture(scene))).toBe(GRID.length);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__).each([
   ['sprites', 0],
   ['splats', 0.1],

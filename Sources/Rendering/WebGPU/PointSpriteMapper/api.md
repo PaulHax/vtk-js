@@ -7,9 +7,11 @@ the point size by `pointSizeScale`, discards the corners of round points when
 active viewport and projection, including explicit projection matrices. The
 scaled actor point size is the smallest drawn diameter. A point with a size
 above zero is at least one rendered pixel wide, so distant points stay
-visible, also when the forward pass renders a reduced image. Opaque points
-write depth. Every draw, of points or splats, is limited to
-`maximumPointCount`: a negative count draws every point and zero draws none.
+visible, also when the forward pass renders a reduced image. Without
+multisampling, a round point below 1.5 rendered pixels is drawn as a square,
+because its disc can miss every pixel center. Opaque points write depth. Every
+draw, of points or splats, is limited to `maximumPointCount`: a negative count
+draws every point and zero draws none.
 
 Opaque sprites skip blending and fragment discards. A sprite draw is opaque
 when it is in the opaque pass, is not emissive, uses the compact sprite

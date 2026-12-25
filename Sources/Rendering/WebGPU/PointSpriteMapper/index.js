@@ -190,8 +190,20 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
           '      let pixelsPerUnit = 0.5 * rendererUBO.viewportSize.y * abs(projection[1].y);',
           '      pointSize = max(worldSize * splatUBO.PointSizeScale * actorScale * pixelsPerUnit / center.w, pointSize);',
           '    }',
-          '    output.pointCoord = corner * f32(splatUBO.Circle);',
         ]
+      ).result
+    );
+    // A disc of less than about 1.5 rendered pixels can hold no pixel center.
+    // Such a point fills its square, unless a mask tests samples instead.
+    vertex.setCode(
+      vtkWebGPUShaderCache.substitute(
+        vertex.getCode(),
+        '//VTK::PointCoord::Impl',
+        usesDiscMask()
+          ? ['output.pointCoord = corner;']
+          : [
+              'output.pointCoord = select(vec2f(0.0), corner, splatUBO.Circle != 0u && pointSize * renderScale >= 1.5);',
+            ]
       ).result
     );
   });
