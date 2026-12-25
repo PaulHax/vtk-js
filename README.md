@@ -1,12 +1,35 @@
 # Finish the vtk.js checks on a machine with a GPU
 
-The review and the fixes were done on a machine without a GPU. Everything below is on the fork `PaulHax/vtk-js`. Nothing was sent to `Kitware/vtk-js`.
+> **Snapshot of 24 December 2026, 20:40 Pacific.** The cloud session that wrote these notes has handed over and pushes nothing more. The local session owns the work now.
 
-| Branch | Commit | Contents |
+## Are these notes still current?
+
+```sh
+git ls-remote https://github.com/PaulHax/vtk-js.git upstream-candidates renderer-features-next renderer-features-38-3
+```
+
+| Branch | Commit of this snapshot | Contents |
 | --- | --- | --- |
 | `upstream-candidates` | 1ff8ac355a | Kitware master 9377642b50 (22 December) plus 139 commits, one per change. The first 15 are the pull requests that are already open upstream. |
 | `renderer-features-next` | c98cfb4d7e | `upstream-candidates` plus the WebGPU stack as 15 commits. **Test this one.** |
 | `renderer-features-38-3` | 8451d78eec | The old stack with the fixes as new commits on top. Its features are the same as in `renderer-features-next`. |
+
+- **All three commits are the same:** the notes are current.
+- **Any commit differs, or the local session has results of its own:** the notes are out of date. Trust the branches, their `git log` and the newer results. The tests, times and pictures below hold only for the commits in this table. The commit ids in `UPSTREAM.md` stay valid, because nobody force-pushes, but later fixes are missing there.
+
+An earlier message named c76dc538c8 for `renderer-features-next`. That commit lacks one fix, so fetch again.
+
+Whoever pushes to one of these branches updates this table and the date in the same go.
+
+## Where the work stands
+
+The review and the fixes are done. They were made on a machine without a GPU, so the checks below are left. Everything is on the fork `PaulHax/vtk-js`, and nothing was sent to `Kitware/vtk-js`.
+
+Waiting for Paul, and not done:
+
+- The nine decisions in `UPSTREAM.md`.
+- Closing the 16 fork pull requests that are replaced or experimental: #9, #12, #14, #16 to #22, #24 to #26, #42, #43 and #60.
+- New descriptions for the 15 fork pull requests listed in `UPSTREAM.md`. `pr-texts/` has a finished text for #31, #56, #82 and #89. #88 has to say that the texture manager now patches the texture of the same owner's last request, and that the mappers no longer pass `existingTexture`.
 
 `UPSTREAM.md` has the order in which to send the changes, what depends on what, and the open decisions.
 
