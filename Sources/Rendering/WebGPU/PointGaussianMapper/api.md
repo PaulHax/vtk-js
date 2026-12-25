@@ -206,7 +206,8 @@ from `depthSorter.js` and prepares it with the counts and `keyBits` it will
 publish. A sorter holds one order, so prepare one per actor and renderer. When
 several use the same sorter in a frame, only the first one gets it. The others
 create a workspace of their own, bounded by the same `maxScratchBytes`, and
-draw the CPU `order` or nothing until it is ready. The exported
+draw the CPU `order` or nothing until it is ready. To release a sorter,
+publish another `gpuSort` first. The exported
 `getDepthSortScratchBytes(device, count, rangeCount, pageCount, keyBits)` from
 the same module returns the bytes such a workspace needs without allocating
 anything, so the host can choose `maxScratchBytes` or check whether a set of

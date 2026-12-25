@@ -390,71 +390,76 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+// Two renderers, in the left and right half of the view, that draw one mapper
+// from opposite sides with one caller-owned sorter. Red is nearer to the first
+// eye and blue to the second.
+async function setupSharedSorter(gc) {
+  const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+  const { storage, mapper, view, renderWindow, renderer } = scene;
+  storage.allocatePage();
+  storage.writeTuples(
+    0,
+    0,
+    packGaussianTuples({
+      count: 2,
+      positions: [0, 0, 0.25, 0, 0, -0.25],
+      scales: [0.3, 0.3, 0.3, 0.3, 0.3, 0.3],
+      opacities: [0.5, 0.5],
+      colors: [1, 0, 0, 1, 0, 0, 1, 1],
+    })
+  );
+  const behind = gc.registerResource(
+    vtkRenderer.newInstance({ background: [0, 0, 0] })
+  );
+  renderWindow.addRenderer(behind);
+  behind.addActor(scene.actor);
+  lookDownZ(behind, 1).setPosition(0, 0, -10);
+  renderer.setViewport(0, 0, 0.5, 1);
+  behind.setViewport(0.5, 0, 1, 1);
+
+  const maxScratchBytes = 16 * 1024;
+  const sorter = await createReadySorter(
+    view,
+    storage,
+    [2, 1, 1],
+    maxScratchBytes
+  );
+  mapper.setPreparedPointPages({
+    storage,
+    ranges: Uint32Array.of(0, 0, 2),
+    gpuSort: { preparedSorter: sorter, maxScratchBytes },
+  });
+  // For each renderer 1 if red is in front, -1 if blue is, and 0 if nothing
+  // is drawn.
+  const orders = async () => {
+    renderWindow.render();
+    const { colorValues: data, width, height } = await view.getPixelsAsync();
+    return [16, 48].map((x) => {
+      const [red, , blue] = rgbaAt({ data, width, height }, x, 32);
+      return Math.sign(red - blue);
+    });
+  };
+  const secondOrder = async () => {
+    const node = view.getViewNodeFor(behind).getViewNodeFor(mapper);
+    while (!node.getDepthSortResult()) {
+      await new Promise(requestAnimationFrame);
+    }
+  };
+  return { ...scene, behind, sorter, orders, secondOrder };
+}
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'orders two renderers that share a caller-owned workspace',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
-      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
-      const { storage, mapper, view, renderWindow, renderer, camera } = scene;
-      storage.allocatePage();
-      // Red is nearer to the first eye, blue to the second.
-      storage.writeTuples(
-        0,
-        0,
-        packGaussianTuples({
-          count: 2,
-          positions: [0, 0, 0.25, 0, 0, -0.25],
-          scales: [0.3, 0.3, 0.3, 0.3, 0.3, 0.3],
-          opacities: [0.5, 0.5],
-          colors: [1, 0, 0, 1, 0, 0, 1, 1],
-        })
-      );
-      const behind = gc.registerResource(
-        vtkRenderer.newInstance({ background: [0, 0, 0] })
-      );
-      renderWindow.addRenderer(behind);
-      behind.addActor(scene.actor);
-      lookDownZ(behind, 1).setPosition(0, 0, -10);
-      renderer.setViewport(0, 0, 0.5, 1);
-      behind.setViewport(0.5, 0, 1, 1);
-
-      const maxScratchBytes = 16 * 1024;
-      const sorter = await createReadySorter(
-        view,
-        storage,
-        [2, 1, 1],
-        maxScratchBytes
-      );
-      const orders = async () => {
-        renderWindow.render();
-        const {
-          colorValues: data,
-          width,
-          height,
-        } = await view.getPixelsAsync();
-        return [16, 48].map((x) => {
-          const [red, , blue] = rgbaAt({ data, width, height }, x, 32);
-          return Math.sign(red - blue);
-        });
-      };
+      const { renderer, camera, behind, sorter, orders, secondOrder } =
+        await setupSharedSorter(gc);
       try {
-        mapper.setPreparedPointPages({
-          storage,
-          ranges: Uint32Array.of(0, 0, 2),
-          gpuSort: { preparedSorter: sorter, maxScratchBytes },
-        });
         // The first renderer has the prepared workspace from the first frame
         // on, the second one waits for its own.
         expect((await orders())[0]).toBe(1);
-        const second = () =>
-          view
-            .getViewNodeFor(behind)
-            .getViewNodeFor(mapper)
-            .getDepthSortResult();
-        while (!second()) {
-          await new Promise(requestAnimationFrame);
-        }
+        await secondOrder();
         expect(await orders()).toEqual([1, -1]);
         expect(await orders()).toEqual([1, -1]);
 
@@ -469,6 +474,72 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       } finally {
         sorter.release();
       }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'never draws the order another renderer wrote to a shared workspace',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderer, sorter, orders, secondOrder } =
+        await setupSharedSorter(gc);
+      try {
+        renderer.setDraw(false);
+        expect((await orders())[1]).toBe(-1);
+        // The first renderer takes the workspace, and the second one has
+        // none of its own yet.
+        renderer.setDraw(true);
+        expect(await orders()).toEqual([1, 0]);
+        await secondOrder();
+        expect(await orders()).toEqual([1, -1]);
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'draws nothing of a caller-owned workspace after its release',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+      const { storage, mapper, view, renderWindow } = scene;
+      storage.allocatePage();
+      storage.writeTuples(
+        0,
+        0,
+        packGaussianTuples({ count: 2, positions: [0, 0, 0.25, 0, 0, -0.25] })
+      );
+      const ranges = Uint32Array.of(0, 0, 2);
+      const maxScratchBytes = 16 * 1024;
+      const sorter = await createReadySorter(
+        view,
+        storage,
+        [2, 1, 1],
+        maxScratchBytes
+      );
+      mapper.setPreparedPointPages({
+        storage,
+        ranges,
+        gpuSort: { preparedSorter: sorter, maxScratchBytes },
+      });
+      expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
+
+      mapper.setPreparedPointPages({ storage, ranges, gpuSort: {} });
+      sorter.release();
+      const device = view.getDevice().getHandle();
+      device.pushErrorScope('validation');
+      renderWindow.render();
+      expect(await device.popErrorScope()).toBeNull();
+      expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
     } finally {
       gc.releaseResources();
     }

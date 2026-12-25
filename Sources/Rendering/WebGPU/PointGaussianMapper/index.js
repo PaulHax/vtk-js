@@ -876,8 +876,11 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           throw new Error('Published Gaussian sort is not ready.');
         // While the workspace grows, keep drawing the last order if all of
         // its slots are still in the current ranges. An empty order is not
-        // kept, so that the caller's CPU order draws meanwhile.
+        // kept, so that the caller's CPU order draws meanwhile. Neither is an
+        // order in a caller's sorter, which another node or the caller may
+        // have overwritten or released.
         if (
+          resultSorter === depthSorter &&
           sortResult?.count &&
           sortPrepared?.storage === storage &&
           slotsWithin(sortedSlots, compactRanges.resolved)
