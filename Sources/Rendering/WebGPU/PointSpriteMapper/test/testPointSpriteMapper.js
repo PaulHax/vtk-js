@@ -362,6 +362,50 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  ['sprites', 0],
+  ['splats', 0.1],
+])(
+  'WebGPU %s take one color tuple for all points and no color from too few',
+  async (name, scaleFactor) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc, [-0.5, 0, 0, 0, 0, 0, 0.5, 0, 0], {
+        emissive: false,
+        scaleFactor,
+      });
+      const { actor, mapper, polyData } = scene;
+      actor.getProperty().setPointSize(6);
+      actor.getProperty().setColor(0, 0, 1);
+      const scalars = vtkDataArray.newInstance({
+        name: 'mapped',
+        numberOfComponents: 3,
+        values: Uint8Array.of(0, 255, 0),
+      });
+      polyData.getFieldData().addArray(scalars);
+      mapper.setScalarModeToUseFieldData();
+      mapper.setColorByArrayName('mapped');
+      const colors = async () => {
+        const image = await capture(scene);
+        return [-18, 0, 18].map((x) =>
+          rgbaAt(image, CENTER + x, CENTER)
+            .slice(0, 3)
+            .map((value) => value > 128)
+        );
+      };
+      const green = [false, true, false];
+      expect(await colors()).toEqual([green, green, green]);
+
+      scalars.setData(Uint8Array.of(0, 255, 0, 0, 255, 0), 3);
+      polyData.modified();
+      const blue = [false, false, true];
+      expect(await colors()).toEqual([blue, blue, blue]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU opaque square sprites cover whole pixels and respect opaque depth',
   async () => {

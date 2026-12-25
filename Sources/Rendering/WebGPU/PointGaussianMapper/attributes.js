@@ -123,25 +123,33 @@ function coordinateShift(attributes) {
   return shift;
 }
 
-function mapColors(mapper, poly, color) {
-  if (!color.mapped) return color.direct;
-  mapper.mapScalars(poly, 1.0);
-  return mapper.getColorMapColors();
+// The colors, and the number of values from one point to the next. That is zero
+// for a single mapped tuple, which colors every point. Any other number of
+// mapped tuples below the number of points colors none.
+function mapColors(mapper, poly, { count, color }) {
+  if (color.direct) return { colors: color.direct, stride: 4 };
+  if (color.mapped) {
+    mapper.mapScalars(poly, 1.0);
+    const colors = mapper.getColorMapColors();
+    const tuples = colors?.getNumberOfTuples() ?? 0;
+    if (tuples >= count) return { colors, stride: 4 };
+    if (tuples === 1) return { colors, stride: 0 };
+  }
+  return { colors: null, stride: 0 };
 }
 
 // Simple sprites never read Gaussian scale or rotation. The mapper's scalar
 // color path produces byte RGBA, so it can share the fourth position word.
 export function packCompactSprites(mapper, poly, attributes) {
-  const { count, points, color } = attributes;
+  const { count, points } = attributes;
   const shift = coordinateShift(attributes);
   const position = points.getData();
-  const colors = mapColors(mapper, poly, color);
+  const { colors, stride } = mapColors(mapper, poly, attributes);
   const rgba = colors?.getData();
   if (
     colors &&
     (!(rgba instanceof Uint8Array || rgba instanceof Uint8ClampedArray) ||
-      colors.getNumberOfComponents() !== 4 ||
-      rgba.length < count * 4)
+      colors.getNumberOfComponents() !== 4)
   ) {
     return null;
   }
@@ -150,20 +158,20 @@ export function packCompactSprites(mapper, poly, attributes) {
   // Bitwise AND of all alphas: 255 when every color is opaque.
   let alphas = 255;
   for (
-    let id = 0, point = 0, offset = 0;
+    let id = 0, point = 0, tuple = 0, offset = 0;
     id < count;
-    id++, point += 3, offset += 4
+    id++, point += 3, tuple += stride, offset += 4
   ) {
     xyz[offset] = position[point] - shift[0];
     xyz[offset + 1] = position[point + 1] - shift[1];
     xyz[offset + 2] = position[point + 2] - shift[2];
     if (rgba) {
       data[offset + 3] =
-        rgba[offset] |
-        (rgba[offset + 1] << 8) |
-        (rgba[offset + 2] << 16) |
-        (rgba[offset + 3] << 24);
-      alphas &= rgba[offset + 3];
+        rgba[tuple] |
+        (rgba[tuple + 1] << 8) |
+        (rgba[tuple + 2] << 16) |
+        (rgba[tuple + 3] << 24);
+      alphas &= rgba[tuple + 3];
     }
   }
   return {
@@ -186,7 +194,7 @@ export function packAttributes(mapper, poly, attributes) {
   const scales = anisotropic ? scale?.getData() : null;
   const readScale = reader(anisotropic ? null : scale, attributes.scaleLookup);
   const readOpacity = reader(opacity, attributes.opacityLookup);
-  const colors = mapColors(mapper, poly, color);
+  const { colors, stride } = mapColors(mapper, poly, attributes);
   const rgba = colors?.getData();
   const normalizedColor = color.direct ? 1 : 1 / 255;
   const data = new Float32Array(count * TUPLE_LENGTH);
@@ -217,10 +225,11 @@ export function packAttributes(mapper, poly, attributes) {
       data[offset + 8] = 1;
     }
     if (rgba) {
-      data[offset + 12] = rgba[id * 4] * normalizedColor;
-      data[offset + 13] = rgba[id * 4 + 1] * normalizedColor;
-      data[offset + 14] = rgba[id * 4 + 2] * normalizedColor;
-      data[offset + 15] = rgba[id * 4 + 3] * normalizedColor;
+      const tuple = id * stride;
+      data[offset + 12] = rgba[tuple] * normalizedColor;
+      data[offset + 13] = rgba[tuple + 1] * normalizedColor;
+      data[offset + 14] = rgba[tuple + 2] * normalizedColor;
+      data[offset + 15] = rgba[tuple + 3] * normalizedColor;
     } else {
       data[offset + 12] = 1;
       data[offset + 13] = 1;
