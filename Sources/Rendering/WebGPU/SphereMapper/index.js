@@ -1,6 +1,10 @@
 import * as macro from 'vtk.js/Sources/macros';
 import * as vtkMath from 'vtk.js/Sources/Common/Core/Math';
 import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper';
+import {
+  haveInputsChanged,
+  keepInputs,
+} from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 
@@ -166,20 +170,45 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
     model.pipelineHash += model.renderEncoder.getPipelineHash();
   };
 
-  // Bind the cached buffer on every update, not only after packing it: another
-  // mapper or view can have packed it, and the vertex input can still hold an
-  // older buffer, even one of a released device. The hash must thus cover all
-  // that goes into the buffer.
+  // Bind the cached buffer also when it was not packed here: another mapper or
+  // view can have packed it, and the vertex input can still hold an older
+  // buffer, even one of a released device. The hash must thus cover all that
+  // goes into the buffer.
   function addCachedBuffer(hash, name) {
     const buff = model.device.getBufferManager().getBuffer({ hash });
     model.vertexInput.addBuffer(buff, [name]);
   }
 
+  // All that the vertex buffers are packed from. The time of the mapper covers
+  // the sizes, the names of the arrays and the scalar visibility.
+  function readBufferInputs(inputs) {
+    const mapper = model.renderable;
+    const pointData = model.currentInput.getPointData();
+    const shift = model.WebGPUActor.getBufferShift(model.WebGPURenderer);
+    let n = 0;
+    inputs[n++] = model.device;
+    inputs[n++] = mapper.getMTime();
+    inputs[n++] = mapper.getColorMapColors()?.getMTime();
+    inputs[n++] = model.currentInput.getPoints().getMTime();
+    inputs[n++] = pointData.getArray(mapper.getScaleArray())?.getMTime();
+    inputs[n++] = shift[0];
+    inputs[n++] = shift[1];
+    inputs[n++] = shift[2];
+  }
+
   publicAPI.updateBuffers = () => {
+    model.renderable.mapScalars(model.currentInput, 1.0);
+    readBufferInputs(model.vertexInputs.next);
+    if (haveInputsChanged(model.vertexInputs)) {
+      bindBuffers();
+      keepInputs(model.vertexInputs);
+    }
+    publicAPI.setTopology('triangle-list');
+    publicAPI.updateUBO();
+  };
+
+  function bindBuffers() {
     const poly = model.currentInput;
-
-    model.renderable.mapScalars(poly, 1.0);
-
     const points = poly.getPoints();
     const numPoints = points.getNumberOfPoints();
     const pointArray = points.getData();
@@ -302,10 +331,7 @@ function vtkWebGPUSphereMapper(publicAPI, model) {
     if (!haveColors) {
       vertexInput.removeBufferIfPresent('colorVI');
     }
-
-    publicAPI.setTopology('triangle-list');
-    publicAPI.updateUBO();
-  };
+  }
 }
 
 // ----------------------------------------------------------------------------

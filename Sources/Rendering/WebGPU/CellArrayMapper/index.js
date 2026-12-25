@@ -15,7 +15,12 @@ import vtkWebGPUTypes from 'vtk.js/Sources/Rendering/WebGPU/Types';
 import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
 import { getSkinningData } from 'vtk.js/Sources/Common/Core/AnimationMixer';
 import { UV_TRANSFORM_KEYS } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Constants';
-import { getMaterialFeatureFlags } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
+import {
+  getMaterialFeatureFlags,
+  haveInputsChanged,
+  keepInputs,
+  sameValues,
+} from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import {
   vtkWebGPUPolyDataVS,
   vtkWebGPUPolyDataFS,
@@ -972,21 +977,6 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     model.pipelineHash = pipelineHash;
   };
 
-  // What is reused is kept with the inputs that it was made from. The inputs
-  // are read into the next list of a record, compared with the current list,
-  // and kept once the work is done again. The two lists take turns, so that
-  // none is copied.
-  function haveInputsChanged({ current, next }) {
-    return !sameValues(current, next);
-  }
-
-  function keepInputs(record) {
-    const { current, next } = record;
-    record.current = next;
-    // Replaced data must not stay alive in this list.
-    record.next = current.fill(undefined);
-  }
-
   // A mapper draws with one encoder per pass. What it prepared for each of them
   // is kept until its inputs change. New textures or vertex buffers drop it for
   // all encoders, also for one that is no longer drawn with.
@@ -1361,18 +1351,6 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       );
     }
   };
-
-  function sameValues(a, b) {
-    if (a.length !== b.length) {
-      return false;
-    }
-    for (let i = 0; i < a.length; i++) {
-      if (a[i] !== b[i]) {
-        return false;
-      }
-    }
-    return true;
-  }
 
   publicAPI.updateBuffers = () => {
     refreshBuffers();

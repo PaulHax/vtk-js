@@ -253,21 +253,24 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     const gc = testUtils.createGarbageCollector();
     try {
       const scene = await createView(gc);
-      const addPoint = (mapper, [x, y], color) => {
+      const xs = [3, 1e7];
+      const addPoints = (mapper, y, color) => {
         const polyData = gc.registerResource(vtkPolyData.newInstance());
-        polyData.getPoints().setData(Float64Array.of(x, y, 0), 3);
+        polyData
+          .getPoints()
+          .setData(Float64Array.from(xs.flatMap((x) => [x, y, 0])), 3);
         polyData.getPointData().addArray(
           vtkDataArray.newInstance({
             name: 'orientation',
             numberOfComponents: 3,
-            values: Float32Array.of(1, 0, 0),
+            values: Float32Array.from(xs.flatMap(() => [1, 0, 0])),
           })
         );
         polyData.getPointData().addArray(
           vtkDataArray.newInstance({
             name: 'scales',
             numberOfComponents: 2,
-            values: Float32Array.of(1, 0.25),
+            values: Float32Array.from(xs.flatMap(() => [1, 0.25])),
           })
         );
         mapper.setInputData(polyData);
@@ -279,23 +282,25 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         actor.getProperty().setDiffuse(0);
         scene.renderer.addActor(actor);
       };
-      addPoint(vtkSphereMapper.newInstance({ radius: 0.5 }), [3, 0], [1, 0, 0]);
+      addPoints(vtkSphereMapper.newInstance({ radius: 0.5 }), 0, [1, 0, 0]);
       const stick = vtkStickMapper.newInstance();
       stick.setOrientationArray('orientation');
       stick.setScaleArray('scales');
-      addPoint(stick, [3, 1.5], [0, 0, 1]);
+      addPoints(stick, 1.5, [0, 0, 1]);
 
-      // A parallel scale of 2 shows 16 px per unit around (3, 0.75).
-      const camera = scene.renderer.getActiveCamera();
-      camera.setParallelProjection(true);
-      camera.setParallelScale(2);
-      camera.setFocalPoint(3, 0.75, 0);
-      camera.setPosition(3, 0.75, 10);
-      camera.setClippingRange(1, 20);
-      const image = await capture(scene);
-      expect(rgbaAt(image, CENTER, CENTER - 12)).toSatisfy(isRed);
-      expect(rgbaAt(image, CENTER, CENTER + 12)).toSatisfy(isBlue);
-      expect(rgbaAt(image, CENTER, CENTER).slice(0, 3)).toEqual([0, 0, 0]);
+      // The buffers get a new center on the way to the second point and back.
+      // The points are 16 px to the right of the view center: a point at the
+      // center of a stale buffer would be drawn in the place of the other.
+      for (const x of [...xs, xs[0]]) {
+        lookAt(scene.camera, x - 1, 0.75);
+        const image = await capture(scene);
+        const column = [-12, 0, 12].map((i) =>
+          rgbaAt(image, CENTER + 16, CENTER + i)
+        );
+        expect(column[0], `sphere at ${x}`).toSatisfy(isRed);
+        expect(column[1].slice(0, 3), `gap at ${x}`).toEqual([0, 0, 0]);
+        expect(column[2], `stick at ${x}`).toSatisfy(isBlue);
+      }
     } finally {
       gc.releaseResources();
     }

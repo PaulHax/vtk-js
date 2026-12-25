@@ -91,6 +91,35 @@ export function getTCoordDimension(components) {
   return { 1: '2d', 2: '2d', 3: '3d' }[components];
 }
 
+export function sameValues(a, b) {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * What a mapper reuses is kept with the inputs that it was made from. The
+ * inputs are read into the next list of a record, compared with the current
+ * list, and kept once the work is done again. The two lists take turns, so
+ * that none is copied.
+ */
+export function haveInputsChanged({ current, next }) {
+  return !sameValues(current, next);
+}
+
+export function keepInputs(record) {
+  const { current, next } = record;
+  record.current = next;
+  // Replaced data must not stay alive in this list.
+  record.next = current.fill(undefined);
+}
+
 export default {
   getMaterialFeatureFlags,
   getUV,
