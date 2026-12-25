@@ -297,6 +297,17 @@ function createRenderContainer(gc, size = 200) {
   return container;
 }
 
+// SwiftShader loses the device on the volume ray cast shader.
+export function skipVolumesOnSoftware(testContext, webGPUView) {
+  const { vendor, architecture, description } = webGPUView
+    .getDevice()
+    .getHandle().adapterInfo;
+  testContext.skip(
+    /swiftshader/i.test(`${vendor} ${architecture} ${description}`),
+    'The volume ray cast needs a hardware adapter.'
+  );
+}
+
 async function createWebGPUTestDevice() {
   const adapter = await navigator.gpu.requestAdapter({
     powerPreference: 'high-performance',

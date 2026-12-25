@@ -1,0 +1,175 @@
+import { expect, it } from 'vitest';
+
+import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
+import 'vtk.js/Sources/Rendering/Profiles/Volume';
+import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
+import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
+import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
+import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
+import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
+import { createVolume } from 'vtk.js/Sources/Testing/renderTestUtils';
+import testUtils, {
+  countDifferingPixels,
+  pixelAt,
+  skipVolumesOnSoftware,
+} from 'vtk.js/Sources/Testing/testUtils';
+
+const SIZE = 200;
+const HALF = SIZE / 2;
+
+async function createScene(gc, context) {
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const view = gc.registerResource(renderWindow.newAPISpecificView('WebGPU'));
+  view.setContainer(testUtils.createRenderContainer(gc, SIZE));
+  renderWindow.addView(view);
+  view.setSize(SIZE, SIZE);
+  const interactor = gc.registerResource(
+    vtkRenderWindowInteractor.newInstance()
+  );
+  interactor.setView(view);
+  interactor.initialize();
+  await view.initialize();
+  skipVolumesOnSoftware(context, view);
+
+  const addRenderer = (options) => {
+    const renderer = gc.registerResource(vtkRenderer.newInstance(options));
+    renderWindow.addRenderer(renderer);
+    return renderer;
+  };
+  const capture = async () => {
+    const image = view.captureNextImage();
+    renderWindow.render();
+    return testUtils.getImageDataFromURI(await image);
+  };
+  return { view, addRenderer, capture };
+}
+
+// Shows a square of `height` world units around the origin.
+function lookAtOrigin(renderer, height) {
+  const camera = renderer.getActiveCamera();
+  camera.setParallelProjection(true);
+  camera.setParallelScale(height / 2);
+  camera.setFocalPoint(0, 0, 0);
+  camera.setPosition(0, 0, 100);
+  camera.setClippingRange(1, 200);
+}
+
+// An opaque cube of one color, 7 units wide.
+function createSolidVolume(gc, rgb) {
+  const image = gc.registerResource(vtkImageData.newInstance());
+  image.setDimensions(8, 8, 8);
+  image.setOrigin(-3.5, -3.5, -3.5);
+  image.getPointData().setScalars(
+    vtkDataArray.newInstance({
+      values: new Uint8Array(8 ** 3).fill(255),
+      numberOfComponents: 1,
+    })
+  );
+  const mapper = gc.registerResource(vtkVolumeMapper.newInstance());
+  mapper.setInputData(image);
+  mapper.setSampleDistance(0.2);
+  const volume = gc.registerResource(vtkVolume.newInstance());
+  volume.setMapper(mapper);
+  const color = gc.registerResource(vtkColorTransferFunction.newInstance());
+  color.addRGBPoint(0, ...rgb);
+  color.addRGBPoint(255, ...rgb);
+  const opacity = gc.registerResource(vtkPiecewiseFunction.newInstance());
+  opacity.addPoint(0, 1);
+  opacity.addPoint(255, 1);
+  volume.getProperty().setRGBTransferFunction(0, color);
+  volume.getProperty().setScalarOpacity(0, opacity);
+  return volume;
+}
+
+function cropColumns({ data }, x, width) {
+  const canvas = document.createElement('canvas');
+  canvas.width = SIZE;
+  canvas.height = SIZE;
+  const context = canvas.getContext('2d');
+  context.putImageData(new ImageData(data, SIZE, SIZE), 0, 0);
+  return context.getImageData(x, 0, width, SIZE);
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'renderers side by side show the volumes they show alone',
+  async (context) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { addRenderer, capture } = await createScene(gc, context);
+      const renderers = [0, 0.5].map((left, i) => {
+        const renderer = addRenderer({
+          viewport: [left, 0, left + 0.5, 1],
+          background: [0, 0, 0.5],
+        });
+        const volume = createVolume(gc);
+        volume.setScale(1, 1 + i, 1);
+        renderer.addVolume(volume);
+        renderer.getActiveCamera().azimuth(30);
+        renderer.resetCamera();
+        return renderer;
+      });
+      const together = await capture();
+
+      for (let i = 0; i < 2; i++) {
+        const other = renderers[1 - i];
+        other.setDraw(false);
+        const alone = cropColumns(await capture(), i * HALF, HALF);
+        other.setDraw(true);
+        expect(pixelAt(alone, HALF / 2, HALF)).not.toEqual(
+          pixelAt(alone, 1, 1)
+        );
+        expect(
+          countDifferingPixels(cropColumns(together, i * HALF, HALF), alone)
+        ).toBe(0);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+// Makes the pass draw one volume at a time. It reserves five textures and
+// samples one per volume.
+function limitDrawsToOneVolume(view) {
+  const device = view.getDevice().getHandle();
+  Object.defineProperty(device, 'limits', {
+    value: { maxSampledTexturesPerShaderStage: 6 },
+  });
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'every volume shows when one draw cannot sample them all',
+  async (context) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { view, addRenderer, capture } = await createScene(gc, context);
+      limitDrawsToOneVolume(view);
+      const renderer = addRenderer({ background: [0, 0, 0] });
+      lookAtOrigin(renderer, 24);
+      const colors = [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ];
+      colors.forEach((rgb, i) => {
+        const volume = createSolidVolume(gc, rgb);
+        volume.setPosition(8 * (i - 1), 0, 0);
+        renderer.addVolume(volume);
+      });
+
+      const image = await capture();
+      const shown = colors.map((_, i) =>
+        pixelAt(image, Math.floor(((i + 0.5) * SIZE) / 3), HALF)
+      );
+      expect(shown).toEqual(
+        colors.map((rgb) => [...rgb, 1].map((v) => 255 * v))
+      );
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
