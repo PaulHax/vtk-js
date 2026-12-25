@@ -840,18 +840,8 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       vtkErrorMacro(msg);
       return;
     }
-    if (
-      model.inputConnection[port] !== outputPort ||
-      (!outputPort && model.inputData[port] != null)
-    ) {
-      model.inputData[port] = null;
-      model.inputConnection[port] = outputPort;
-      // Only algorithms with outputs need to invalidate computed data.
-      // Sinks such as mappers manage their own modification times.
-      if (numberOfOutputs) {
-        publicAPI.modified?.();
-      }
-    }
+    model.inputData[port] = null;
+    model.inputConnection[port] = outputPort;
   }
 
   function getInputConnection(port = 0) {
@@ -911,6 +901,10 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
     // output that is being computed.
     if (isRequesting) {
       return false;
+    }
+    // A request that threw can leave an output without its data
+    if (requestTime > dataComputeTime) {
+      return true;
     }
     const localMTime = publicAPI.getMTime();
     let minOutputMTime = Infinity;
