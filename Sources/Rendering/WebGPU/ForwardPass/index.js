@@ -341,7 +341,7 @@ function vtkForwardPass(publicAPI, model) {
             format: viewNode.getPresentationFormat(),
             blend: {
               color: {
-                srcFactor: 'src-alpha',
+                srcFactor: 'one',
                 dstFactor: 'one-minus-src-alpha',
               },
               alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
