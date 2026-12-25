@@ -13,6 +13,7 @@ import {
   attributeIds,
   DISC,
   capture,
+  countLitAlong,
   createPointSelector,
   createPolyData,
   createScene,
@@ -467,6 +468,38 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     mapper.setPreparedPointTextures(null);
     renderWindow.render();
     expect(tracker.count()).toBe(withBoth);
+    bank.release();
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'point texture uploads keep their values when a host premultiplies its images',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const scene = makePreparedScene(gc);
+    const { mapper, bank, prepared, view } = scene;
+    mapper.setPreparedPointTextures(prepared);
+    // Long along z, then turned to stand upright in the view.
+    const write = () =>
+      [
+        ['pointRadius', [1, 1, 5]],
+        ['pointRotation', [Math.SQRT1_2, Math.SQRT1_2, 0, 0]],
+      ].forEach(([name, values]) =>
+        bank.write(name, Float32Array.from(values), values.length, 1, 0, 1)
+      );
+    write();
+    const expected = await capture(scene);
+    expect(countLitAlong(expected, { column: 30 })).toBeGreaterThan(
+      2 * countLitAlong(expected, { row: 30 })
+    );
+
+    const gl = view.getContext();
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    write();
+    expect(gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL)).toBe(true);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    expect((await capture(scene)).data).toEqual(expected.data);
     bank.release();
     gc.releaseResources();
   }

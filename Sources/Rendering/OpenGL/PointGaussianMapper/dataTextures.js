@@ -10,6 +10,11 @@ function uploadState(gl) {
   const unpack = [
     [gl.UNPACK_ALIGNMENT, 4, gl.getParameter(gl.UNPACK_ALIGNMENT)],
     [gl.UNPACK_FLIP_Y_WEBGL, false, gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL)],
+    [
+      gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,
+      false,
+      gl.getParameter(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL),
+    ],
     [gl.UNPACK_ROW_LENGTH, 0, 0],
     [gl.UNPACK_SKIP_PIXELS, 0, 0],
     [gl.UNPACK_SKIP_ROWS, 0, 0],
