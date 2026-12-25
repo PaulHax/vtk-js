@@ -1,6 +1,7 @@
 import { it, expect } from 'vitest';
 import testUtils, {
   centerPixel,
+  countChangedPixels,
   countDifferingPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
 
@@ -285,9 +286,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     renderer.getActors()[0].getProperty().setFrontfaceCulling(true);
 
     const picture = paintHost(gl, externalWindow);
-    expect(countDifferingPixels(paintHost(gl, externalWindow), picture)).toBe(
-      0
-    );
+    expect(countChangedPixels(paintHost(gl, externalWindow), picture)).toBe(0);
 
     gc.releaseResources();
   }
