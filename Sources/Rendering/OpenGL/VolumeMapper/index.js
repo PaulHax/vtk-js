@@ -110,21 +110,21 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
   }
 
   // Register current inputs first so reordered inputs retain their textures.
-  function holdScalarTextures(scalarsInUse) {
-    scalarsInUse.forEach((scalars) =>
-      increaseGraphicsResourceCount(model._openGLRenderWindow, scalars)
+  function holdScalarTextures(coreObjects) {
+    coreObjects.forEach((coreObject) =>
+      increaseGraphicsResourceCount(model._openGLRenderWindow, coreObject)
     );
-    model._scalarTexturesCore.forEach((scalars) =>
-      decreaseGraphicsResourceCount(model._openGLRenderWindow, scalars)
+    model._scalarTexturesCore.forEach((coreObject) =>
+      decreaseGraphicsResourceCount(model._openGLRenderWindow, coreObject)
     );
-    model._scalarTexturesCore = scalarsInUse;
-    model.scalarTextures.splice(scalarsInUse.length);
+    model._scalarTexturesCore = coreObjects;
+    model.scalarTextures.splice(coreObjects.length);
     // Read after all updates, because an input can replace the texture of an
     // earlier input with the same scalars
-    scalarsInUse.forEach((scalars, component) => {
+    coreObjects.forEach((coreObject, component) => {
       model.scalarTextures[component] =
         model._openGLRenderWindow.getGraphicsResourceForObject(
-          scalars
+          coreObject
         ).oglObject;
     });
   }
@@ -1778,19 +1778,16 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     );
     model._colorTextureCore = firstColorTransferFunc;
 
-    model.currentValidInputs.forEach(({ imageData, inputIndex }) => {
-      const volumeProperty = volumeProperties[inputIndex];
-      updateScalarTexture({
-        openGLRenderWindow: model._openGLRenderWindow,
-        imageData,
-        property: volumeProperty,
-        preferSizeOverAccuracy: volumeProperty.getPreferSizeOverAccuracy(),
-      });
-    });
     holdScalarTextures(
-      model.currentValidInputs.map(({ imageData }) =>
-        imageData.getPointData().getScalars()
-      )
+      model.currentValidInputs.map(({ imageData, inputIndex }) => {
+        const volumeProperty = volumeProperties[inputIndex];
+        return updateScalarTexture({
+          openGLRenderWindow: model._openGLRenderWindow,
+          imageData,
+          property: volumeProperty,
+          preferSizeOverAccuracy: volumeProperty.getPreferSizeOverAccuracy(),
+        }).coreObject;
+      })
     );
 
     // rebuild label outline thickness texture?
