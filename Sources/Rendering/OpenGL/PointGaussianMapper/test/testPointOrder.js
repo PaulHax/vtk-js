@@ -344,45 +344,59 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   }
 );
 
+// A red splat at the origin, drawn from the mapper's own textures, and a bank
+// that holds a blue one. Farther points of the input are not drawn.
+function makePreparedScene(gc, fartherPoints = []) {
+  const count = 1 + fartherPoints.length / 3;
+  const scene = createScene(
+    gc,
+    vtkPointGaussianMapper.newInstance({
+      emissive: false,
+      anisotropic: true,
+      scaleFactor: 0.15,
+      splatShaderCode: DISC,
+      pointOrder: gc.registerResource(orderArray([0])),
+    }),
+    createPolyData(
+      gc,
+      [0, 0, 0, ...fartherPoints],
+      Array.from({ length: count }, () => [255, 0, 0]).flat()
+    ),
+    60
+  );
+  lookDownZ(scene.renderer, 1.5);
+  scene.renderWindow.render();
+
+  const { view } = scene;
+  const bank = createPointTextureBank(view);
+  [
+    ['pointPositions', 3, [0, 0, 0]],
+    ['pointColors', 4, [0, 0, 1, 1]],
+    ['pointRadius', 3, [1, 1, 1]],
+    ['pointRotation', 4, [1, 0, 0, 0]],
+  ].forEach(([name, components, values]) =>
+    bank.write(name, Float32Array.from(values), components, 1, 0, 1)
+  );
+  bank.write('pointOrder', Uint32Array.of(0), 1, 1, 0, 1);
+  const prepared = {
+    window: view,
+    context: view.getContext(),
+    generation: view.getGraphicsResourceGeneration(),
+    maximumId: 0,
+    bind: bank.bind,
+    unbind: bank.unbind,
+  };
+  const centre = async () => rgbaAt(await capture(scene), 30, 30).slice(0, 3);
+  return { ...scene, bank, prepared, centre };
+}
+
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'vtkPointGaussianMapper draws its input again once prepared textures are removed',
   async () => {
     const gc = testUtils.createGarbageCollector();
-    const scene = createScene(
-      gc,
-      vtkPointGaussianMapper.newInstance({
-        emissive: false,
-        anisotropic: true,
-        scaleFactor: 0.15,
-        splatShaderCode: DISC,
-        pointOrder: gc.registerResource(orderArray([0])),
-      }),
-      createPolyData(gc, [0, 0, 0], [255, 0, 0]),
-      60
-    );
-    lookDownZ(scene.renderer, 1.5);
-    const { mapper, polyData, view } = scene;
-    const centre = async () => rgbaAt(await capture(scene), 30, 30).slice(0, 3);
+    const { mapper, polyData, bank, prepared, centre } = makePreparedScene(gc);
     expect(await centre()).toEqual([255, 0, 0]);
-
-    const bank = createPointTextureBank(view);
-    [
-      ['pointPositions', 3, [0, 0, 0]],
-      ['pointColors', 4, [0, 0, 1, 1]],
-      ['pointRadius', 3, [1, 1, 1]],
-      ['pointRotation', 4, [1, 0, 0, 0]],
-    ].forEach(([name, components, values]) =>
-      bank.write(name, Float32Array.from(values), components, 1, 0, 1)
-    );
-    bank.write('pointOrder', Uint32Array.of(0), 1, 1, 0, 1);
-    mapper.setPreparedPointTextures({
-      window: view,
-      context: view.getContext(),
-      generation: view.getGraphicsResourceGeneration(),
-      maximumId: 0,
-      bind: bank.bind,
-      unbind: bank.unbind,
-    });
+    mapper.setPreparedPointTextures(prepared);
     expect(await centre()).toEqual([0, 0, 255]);
 
     polyData
@@ -395,6 +409,30 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     mapper.setPreparedPointTextures(null);
     bank.release();
     expect(await centre()).toEqual([0, 255, 0]);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'vtkPointGaussianMapper draws prepared textures in place after an input that spans a large range',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { mapper, bank, prepared, centre } = makePreparedScene(
+      gc,
+      [1000, 0, 0]
+    );
+    const order = mapper.getPointOrder();
+    expect(await centre()).toEqual([255, 0, 0]);
+    mapper.setPreparedPointTextures(prepared);
+    expect(await centre(), 'after ordered splats').toEqual([0, 0, 255]);
+
+    mapper.setPreparedPointTextures(null);
+    mapper.setPointOrder(null);
+    expect(await centre()).toEqual([255, 0, 0]);
+    mapper.setPointOrder(order);
+    mapper.setPreparedPointTextures(prepared);
+    expect(await centre(), 'after unordered splats').toEqual([0, 0, 255]);
+    bank.release();
     gc.releaseResources();
   }
 );

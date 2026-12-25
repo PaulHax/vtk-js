@@ -968,6 +968,8 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
       model.layout.radius = true;
       model.layout.rotation = true;
       model.layout.opacity = false;
+      // Their positions are in model coordinates.
+      cabo.setCoordShiftAndScale(null, null);
       cabo.setColorComponents(4);
       cabo.setElementCount(order.length);
       return true;
