@@ -695,7 +695,7 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
         renderable.getCoordinateShiftAndScaleEnabled(),
         ...objectKey(poly.getPoints()),
       ],
-      colors: getColorKey(poly),
+      colors: pointOrder && preparedTextures() ? null : getColorKey(poly),
       radius: splatting
         ? [
             anisotropic,
@@ -1040,17 +1040,23 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     ) {
       return false;
     }
+    if (getStaleBuffers(getBufferKeys(poly)).stale.length) {
+      return true;
+    }
     model.bufferKeysTime.modified();
-    return getStaleBuffers(getBufferKeys(poly)).stale.length > 0;
+    return false;
   };
 
   publicAPI.buildBufferObjects = (ren, actor) => {
     const poly = model.currentInput;
     const keys = getBufferKeys(poly);
-    if (model.bufferKeys && model.bufferKeys.ordered !== keys.ordered) {
+    if (model.layout.ordered !== keys.ordered) {
       publicAPI.releaseGraphicsResources();
     }
     const { reselect, stale } = getStaleBuffers(keys);
+    // A build that throws can leave parts of two inputs, so the next one
+    // starts over.
+    model.bufferKeys = null;
     model.layout.ordered = keys.ordered;
     if (keys.ordered) {
       keys.valid = buildOrderedSplats(poly, keys, stale, reselect);

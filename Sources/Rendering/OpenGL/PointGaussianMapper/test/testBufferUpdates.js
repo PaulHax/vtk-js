@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import macro from 'vtk.js/Sources/macros';
@@ -216,18 +216,28 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   }
 );
 
+// A filter whose output is one of the datasets it made before.
+function createSwitch(dataSet) {
+  const filter = {};
+  macro.obj(filter);
+  macro.algo(filter, {}, 0, 1);
+  let current = dataSet;
+  filter.requestData = (inData, outData) => {
+    outData[0] = current;
+  };
+  filter.select = (next) => {
+    current = next;
+    filter.modified();
+  };
+  return filter;
+}
+
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'vtkPointGaussianMapper draws an output that its filter made before',
   async () => {
     const gc = testUtils.createGarbageCollector();
     const outputs = [-1, 1].map((x) => createPolyData(gc, [x, 0, 0]));
-    const filter = {};
-    macro.obj(filter);
-    macro.algo(filter, {}, 0, 1);
-    let current = outputs[1];
-    filter.requestData = (inData, outData) => {
-      outData[0] = current;
-    };
+    const filter = createSwitch(outputs[1]);
     const scene = createScene(
       gc,
       vtkPointGaussianMapper.newInstance({ scaleFactor: 0 }),
@@ -239,12 +249,103 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     lookDownZ(scene.renderer, 2);
     expect(countLitAlong(await capture(scene), { column: 30 })).toBe(4);
 
-    [current] = outputs;
-    filter.modified();
+    filter.select(outputs[0]);
     const image = await capture(scene);
     expect(countLitAlong(image, { column: 10 })).toBe(4);
     expect(countLitAlong(image, { column: 30 })).toBe(0);
 
     gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['points', { scaleFactor: 0 }],
+  ['splats', {}],
+  ['ordered splats', { pointOrder: [0] }],
+])(
+  'vtkPointGaussianMapper refuses %s with missing colours in every frame',
+  async (name, { pointOrder, ...values }) => {
+    const gc = testUtils.createGarbageCollector();
+    const mapper = vtkPointGaussianMapper.newInstance({
+      scaleFactor: 0.15,
+      emissive: false,
+      splatShaderCode: DISC,
+      ...values,
+      ...(pointOrder && {
+        pointOrder: gc.registerResource(
+          vtkDataArray.newInstance({ values: Uint32Array.from(pointOrder) })
+        ),
+      }),
+    });
+    const scene = createScene(
+      gc,
+      mapper,
+      createPolyData(gc, [0, 0, 0], [255, 0, 0]),
+      60
+    );
+    scene.actor.getProperty().setPointSize(6);
+    lookDownZ(scene.renderer, 1.5);
+    const centre = async () => rgbaAt(await capture(scene), 30, 30).slice(0, 3);
+    expect(await centre()).toEqual([255, 0, 0]);
+
+    mapper.setDirectColorArray('missing');
+    for (const frame of ['first', 'second']) {
+      expect(() => scene.renderWindow.render(), frame).toThrow(
+        'directColorArray'
+      );
+    }
+    mapper.setDirectColorArray(null);
+    expect(await centre()).toEqual([255, 0, 0]);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'vtkPointGaussianMapper draws its old input again after one that does not fit',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const small = createPolyData(gc, [0, 0, 0], [255, 0, 0]);
+    const large = createPolyData(
+      gc,
+      Array.from({ length: 5 }, (_, i) => [1000 * i, 0, 0]).flat()
+    );
+    const filter = createSwitch(large);
+    const mapper = vtkPointGaussianMapper.newInstance({
+      scaleFactor: 0.15,
+      emissive: false,
+      splatShaderCode: DISC,
+      pointOrder: gc.registerResource(
+        vtkDataArray.newInstance({ values: Uint32Array.of(0) })
+      ),
+    });
+    const scene = createScene(gc, mapper, small, 60);
+    mapper.setInputConnection(filter.getOutputPort());
+    filter.select(small);
+    lookDownZ(scene.renderer, 1.5);
+    // A device whose largest texture holds four points
+    scene.view.initialize();
+    const gl = scene.view.getContext();
+    const getParameter = gl.getParameter.bind(gl);
+    const limit = vi
+      .spyOn(gl, 'getParameter')
+      .mockImplementation((name) =>
+        name === gl.MAX_TEXTURE_SIZE ? 2 : getParameter(name)
+      );
+    try {
+      const before = await capture(scene);
+      expect(rgbaAt(before, 30, 30).slice(0, 3)).toEqual([255, 0, 0]);
+
+      filter.select(large);
+      for (const frame of ['first', 'second']) {
+        expect(() => scene.renderWindow.render(), frame).toThrow(
+          'maximum data texture size'
+        );
+      }
+      filter.select(small);
+      expect((await capture(scene)).data).toEqual(before.data);
+    } finally {
+      limit.mockRestore();
+      gc.releaseResources();
+    }
   }
 );

@@ -414,6 +414,23 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'vtkPointGaussianMapper draws prepared textures without the colours of its input',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { mapper, bank, prepared, centre } = makePreparedScene(gc);
+    mapper.setPreparedPointTextures(prepared);
+    mapper.setDirectColorArray('missing');
+    expect(await centre()).toEqual([0, 0, 255]);
+
+    mapper.setPreparedPointTextures(null);
+    mapper.setDirectColorArray(null);
+    bank.release();
+    expect(await centre()).toEqual([255, 0, 0]);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'vtkPointGaussianMapper draws prepared textures in place after an input that spans a large range',
   async () => {
     const gc = testUtils.createGarbageCollector();
