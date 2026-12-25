@@ -1235,12 +1235,13 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       .forEach((renderPass) => renderPass.releaseGraphicsResources?.(viewNode));
   }
 
-  function releaseRenderWindowPassResources(viewNode) {
+  function releaseRenderWindowResources(viewNode) {
     if (viewNode.isDeleted() || !viewNode.isA('vtkOpenGLRenderWindow')) {
       return;
     }
     releaseRenderPassResources(viewNode.getRenderPasses(), viewNode);
-    viewNode.getChildrenByReference().forEach(releaseRenderWindowPassResources);
+    viewNode.getSelector().releaseGraphicsResources();
+    viewNode.getChildrenByReference().forEach(releaseRenderWindowResources);
   }
 
   // A pass the window no longer renders through is unreachable from teardown,
@@ -1263,6 +1264,13 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     () => {
       captures.cancel();
       releaseRenderPassResources(model.renderPasses);
+      // The context goes on after this window when a host owns it
+      if (canReachGLContext()) {
+        if (model._ownsSelector) {
+          model.selector.delete();
+        }
+        model.shaderCache.releaseGraphicsResources(publicAPI);
+      }
       if (model.context) {
         deleteGLContext();
       }
@@ -1344,7 +1352,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
   };
 
   publicAPI.releaseGraphicsResources = () => {
-    releaseRenderWindowPassResources(publicAPI);
+    releaseRenderWindowResources(publicAPI);
     // Clear the shader cache
     if (model.shaderCache !== null) {
       model.shaderCache.releaseGraphicsResources(publicAPI);
@@ -1422,6 +1430,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   if (!model.selector) {
     model.selector = vtkOpenGLHardwareSelector.newInstance();
     model.selector.setOpenGLRenderWindow(publicAPI);
+    model._ownsSelector = true;
   }
 
   // Create internal bgImage

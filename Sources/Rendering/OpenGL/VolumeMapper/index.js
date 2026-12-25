@@ -1422,7 +1422,8 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
       // regular buffer
       model.framebuffer.restorePreviousBindingsAndBuffers();
 
-      if (model.copyShader === null) {
+      // The window deletes its programs when it releases its resources
+      if (!model.copyShader?.getHandle()) {
         model.copyShader = model._openGLRenderWindow
           .getShaderCache()
           .readyShaderProgramArray(
@@ -1444,6 +1445,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
           );
         const program = model.copyShader;
 
+        model.copyVAO?.releaseGraphicsResources();
         model.copyVAO = vtkVertexArrayObject.newInstance();
         model.copyVAO.setOpenGLRenderWindow(model._openGLRenderWindow);
 

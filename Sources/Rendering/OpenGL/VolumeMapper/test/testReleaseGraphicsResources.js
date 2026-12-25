@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { it, expect, onTestFinished, vi } from 'vitest';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
 
@@ -68,6 +68,35 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     renderer.removeVolume(volume);
     renderWindow.render();
     expect(tracker.count()).toBe(emptySceneObjects);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'leaves no program behind when the window releases its resources during an interaction',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const createProgram = vi.spyOn(
+      WebGL2RenderingContext.prototype,
+      'createProgram'
+    );
+    onTestFinished(() => createProgram.mockRestore());
+    const { renderer, renderWindow, view } = createTrackedRenderView(gc);
+    renderer.addVolume(createVolume(gc));
+    renderer.resetCamera();
+    const interactor = renderWindow.getInteractor();
+    interactor.requestAnimation('test');
+    view.traverseAllPasses();
+    view.releaseGraphicsResources();
+    view.traverseAllPasses();
+    interactor.cancelAnimation('test');
+    view.releaseGraphicsResources();
+
+    const gl = view.getContext();
+    const programs = createProgram.mock.results.map(({ value }) => value);
+    expect(programs.length).toBeGreaterThan(0);
+    expect(programs.filter((program) => gl.isProgram(program))).toEqual([]);
 
     gc.releaseResources();
   }

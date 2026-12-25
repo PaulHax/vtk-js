@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import testUtils, {
   countDifferingPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
+import { createConeActor } from 'vtk.js/Sources/Testing/renderTestUtils';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -14,7 +15,9 @@ import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindo
 import vtkWidgetManager from 'vtk.js/Sources/Widgets/Core/WidgetManager';
 import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
 import createExternalContextWindow, {
+  attachExternalWindow,
   createDirtyHostResources,
+  createHostContext,
   createHostFramebuffer,
   deleteDirtyHostResources,
   deleteHostFramebuffer,
@@ -32,6 +35,23 @@ async function selectAt(view, renderer, x, y) {
 
 async function pickProps(view, renderer, x, y) {
   return (await selectAt(view, renderer, x, y)).map(({ prop }) => prop);
+}
+
+// The live objects of one type that a context has made since this call
+function trackLive(gl, type) {
+  const live = new Set();
+  const create = gl[`create${type}`];
+  const remove = gl[`delete${type}`];
+  gl[`create${type}`] = () => {
+    const object = create.call(gl);
+    live.add(object);
+    return object;
+  };
+  gl[`delete${type}`] = (object) => {
+    live.delete(object);
+    remove.call(gl, object);
+  };
+  return live;
 }
 
 // Calls back in the middle of every traversal, also in those of a selector
@@ -224,6 +244,38 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
     const queries = new Set(getParameter.mock.calls.map(([name]) => name));
     getParameter.mockRestore();
     expect([...queries]).toEqual([gl.FRAMEBUFFER_BINDING]);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test a deleted window leaves nothing on the context of the host',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const host = createHostContext(gc);
+    const programs = trackLive(host.gl, 'Program');
+    const framebuffers = trackLive(host.gl, 'Framebuffer');
+    const tracker = testUtils.trackWebGLObjects();
+
+    const externalWindow = attachExternalWindow(gc, host);
+    const actor = createConeActor(gc, { opacity: 0.5 });
+    host.renderer.addActor(actor);
+    host.renderer.resetCamera();
+    externalWindow.renderExternal();
+
+    const pick = () => pickProps(externalWindow, host.renderer, 200, 200);
+    expect(await pick()).toEqual([actor]);
+    expect(framebuffers.size).toBeGreaterThan(0);
+    externalWindow.releaseGraphicsResources();
+    expect(framebuffers.size).toBe(0);
+
+    expect(await pick()).toEqual([actor]);
+    expect(programs.size).toBeGreaterThan(0);
+    externalWindow.delete();
+    expect(tracker.count()).toBe(0);
+    expect(programs.size).toBe(0);
+    expect(host.gl.getError()).toBe(host.gl.NO_ERROR);
 
     gc.releaseResources();
   }
