@@ -570,7 +570,9 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     const primitive = getPointsPrimitive();
     model.lastBoundBO = primitive;
     try {
-      primitive.updateShaders(ren, actor, publicAPI);
+      if (!primitive.updateShaders(ren, actor, publicAPI)) {
+        return;
+      }
       if (isSplatting()) {
         // Splats face the camera, so, like simple points, none is culled.
         model._openGLRenderWindow.disableCullFace();
