@@ -19,14 +19,18 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
 
   const previousCameraInput = [];
   const selfRenderer = vtkRenderer.newInstance();
-  let onCameraChangedSub = null;
+  const subscriptions = [];
   let onCameraModifiedSub = null;
-  let onAnimationSub = null;
-  let onEndAnimationSub = null;
-  let onWindowResizeSub = null;
-  let onParentModifiedSub = null;
   let parentViewport = null;
   let selfSubscription = null;
+
+  function releaseSubscriptions() {
+    while (subscriptions.length) {
+      subscriptions.pop().unsubscribe();
+    }
+    onCameraModifiedSub?.unsubscribe();
+    onCameraModifiedSub = null;
+  }
 
   function onCameraModified() {
     // If animating, marker will be updated on Animation event
@@ -168,28 +172,23 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
       selfRenderer.addViewProp(model.actor);
       model.actor.setVisibility(true);
 
-      onCameraChangedSub = ren.onEvent((event) => {
-        if (event.type === 'ActiveCameraEvent') {
-          if (onCameraModifiedSub) {
-            onCameraModifiedSub.unsubscribe();
-          }
-          onCameraModifiedSub = event.camera.onModified(onCameraModified);
-        }
-      });
       onCameraModifiedSub = ren.getActiveCamera().onModified(onCameraModified);
-      onAnimationSub = model._interactor.onAnimation(
-        publicAPI.updateMarkerOrientation
-      );
-      onEndAnimationSub = model._interactor.onEndAnimation(
-        publicAPI.updateMarkerOrientation
-      );
-
-      // Ahead of the other listeners, since one of them may render the view.
-      onWindowResizeSub = model._interactor
-        .getView()
-        .onWindowResizeEvent(fitViewport, 1);
       parentViewport = ren.getViewport();
-      onParentModifiedSub = ren.onModified(onParentModified);
+      subscriptions.push(
+        // Ahead of the other listeners, since one of them may render the view.
+        model._interactor.getView().onWindowResizeEvent(fitViewport, 1),
+        ren.onEvent((event) => {
+          if (event.type === 'ActiveCameraEvent') {
+            if (onCameraModifiedSub) {
+              onCameraModifiedSub.unsubscribe();
+            }
+            onCameraModifiedSub = event.camera.onModified(onCameraModified);
+          }
+        }),
+        model._interactor.onAnimation(publicAPI.updateMarkerOrientation),
+        model._interactor.onEndAnimation(publicAPI.updateMarkerOrientation),
+        ren.onModified(onParentModified)
+      );
 
       publicAPI.updateViewport();
       publicAPI.updateMarkerOrientation();
@@ -201,18 +200,7 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
       }
       model.enabled = false;
 
-      onWindowResizeSub.unsubscribe();
-      onWindowResizeSub = null;
-      onParentModifiedSub.unsubscribe();
-      onParentModifiedSub = null;
-      onCameraChangedSub.unsubscribe();
-      onCameraChangedSub = null;
-      onCameraModifiedSub.unsubscribe();
-      onCameraModifiedSub = null;
-      onAnimationSub.unsubscribe();
-      onAnimationSub = null;
-      onEndAnimationSub.unsubscribe();
-      onEndAnimationSub = null;
+      releaseSubscriptions();
 
       model.actor.setVisibility(false);
       selfRenderer.removeViewProp(model.actor);
@@ -265,30 +253,7 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
       selfSubscription.unsubscribe();
       selfSubscription = null;
     }
-    if (onCameraChangedSub) {
-      onCameraChangedSub.unsubscribe();
-      onCameraChangedSub = null;
-    }
-    if (onCameraModifiedSub) {
-      onCameraModifiedSub.unsubscribe();
-      onCameraModifiedSub = null;
-    }
-    if (onAnimationSub) {
-      onAnimationSub.unsubscribe();
-      onAnimationSub = null;
-    }
-    if (onEndAnimationSub) {
-      onEndAnimationSub.unsubscribe();
-      onEndAnimationSub = null;
-    }
-    if (onWindowResizeSub) {
-      onWindowResizeSub.unsubscribe();
-      onWindowResizeSub = null;
-    }
-    if (onParentModifiedSub) {
-      onParentModifiedSub.unsubscribe();
-      onParentModifiedSub = null;
-    }
+    releaseSubscriptions();
   };
 
   // --------------------------------------------------------------------------
