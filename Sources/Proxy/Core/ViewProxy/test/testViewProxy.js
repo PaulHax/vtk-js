@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import 'vtk.js/Sources/Rendering/Profiles/Geometry';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -119,6 +119,25 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
     expect(errors).toEqual([]);
 
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkViewProxy opens no image of a view that was deleted before',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+
+    const proxy = vtkViewProxy.newInstance();
+    proxy.setContainer(createContainer(gc));
+    const opened = proxy.openCaptureImage();
+    proxy.delete();
+    await opened;
+    await pendingTimeouts();
+    expect(open).not.toHaveBeenCalled();
+
+    open.mockRestore();
     gc.releaseResources();
   }
 );

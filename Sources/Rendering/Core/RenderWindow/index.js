@@ -136,7 +136,11 @@ function vtkRenderWindow(publicAPI, model) {
   };
 
   publicAPI.captureImages = (format = 'image/png', opts = {}) => {
-    macro.setImmediate(publicAPI.render);
+    macro.setImmediate(() => {
+      if (!publicAPI.isDeleted()) {
+        publicAPI.render();
+      }
+    });
     return model._views
       .map((view) =>
         view.captureNextImage ? view.captureNextImage(format, opts) : undefined

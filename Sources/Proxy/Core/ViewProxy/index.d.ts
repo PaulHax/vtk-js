@@ -1,6 +1,6 @@
 import { vtkActor } from '../../../Rendering/Core/Actor';
 import { vtkAbstractRepresentationProxy } from '../AbstractRepresentationProxy';
-import { Vector3, Vector4 } from '../../../types';
+import { Nullable, Vector3, Vector4 } from '../../../types';
 import { vtkCamera } from '../../../Rendering/Core/Camera';
 import { vtkRenderWindowInteractor } from '../../../Rendering/Core/RenderWindowInteractor';
 import { vtkInteractorStyle } from '../../../Rendering/Core/InteractorStyle';
@@ -35,7 +35,7 @@ export interface vtkViewProxy extends VtkProxy {
   addRepresentation(representation: vtkAbstractRepresentationProxy): void;
   removeRepresentation(representation: vtkAbstractRepresentationProxy): void;
 
-  captureImage(opts?: { format?: string } & object): Promise<string>;
+  captureImage(opts?: { format?: string } & object): Promise<Nullable<string>>;
   openCaptureImage(target?: string): Promise<void>;
 
   // TODO corner annotations
