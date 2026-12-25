@@ -38,7 +38,7 @@ function vtkViewProxy(publicAPI, model) {
       r + g + b > 1.5 ? 'black' : 'white';
   }
 
-  function setCameraPose(focalPoint, position, viewUp) {
+  function setCameraPose({ focalPoint, position, viewUp }) {
     const viewUpChanged = model.camera
       .getViewUp()
       .some((value, index) => value !== viewUp[index]);
@@ -50,6 +50,14 @@ function vtkViewProxy(publicAPI, model) {
     );
     if (viewUpChanged && !positionChanged) {
       model.camera.modified();
+    }
+  }
+
+  function applyAnimationPose(pose) {
+    setCameraPose(pose);
+    model.renderer.resetCameraClippingRange();
+    if (model.interactor.getLightFollowCamera()) {
+      model.renderer.updateLightsGeometryToFollowCamera();
     }
   }
 
@@ -432,7 +440,7 @@ function vtkViewProxy(publicAPI, model) {
     model.viewUp = viewUp;
     const position = model.camera.getFocalPoint();
     position[model.axis] += model.orientation;
-    setCameraPose(originalFocalPoint, position, viewUp);
+    setCameraPose({ focalPoint: originalFocalPoint, position, viewUp });
     model.renderer.resetCamera();
 
     const destFocalPoint = model.camera.getFocalPoint();
@@ -440,7 +448,11 @@ function vtkViewProxy(publicAPI, model) {
     const destViewUp = model.camera.getViewUp();
 
     // Reset to original to prevent initial render flash
-    setCameraPose(originalFocalPoint, originalPosition, originalViewUp);
+    setCameraPose({
+      focalPoint: originalFocalPoint,
+      position: originalPosition,
+      viewUp: originalViewUp,
+    });
 
     return publicAPI.moveCamera(
       destFocalPoint,
@@ -558,12 +570,7 @@ function vtkViewProxy(publicAPI, model) {
 
     if (animationStack.length === 1) {
       // update camera directly
-      const pose = animationStack.pop();
-      setCameraPose(pose.focalPoint, pose.position, pose.viewUp);
-      model.renderer.resetCameraClippingRange();
-      if (model.interactor.getLightFollowCamera()) {
-        model.renderer.updateLightsGeometryToFollowCamera();
-      }
+      applyAnimationPose(animationStack.pop());
       return Promise.resolve();
     }
 
@@ -574,17 +581,7 @@ function vtkViewProxy(publicAPI, model) {
       let intervalId = null;
       const consumeAnimationStack = () => {
         if (animationStack.length) {
-          const {
-            focalPoint: cameraFocalPoint,
-            position: cameraPosition,
-            viewUp: cameraViewUp,
-          } = animationStack.pop();
-          setCameraPose(cameraFocalPoint, cameraPosition, cameraViewUp);
-          model.renderer.resetCameraClippingRange();
-
-          if (model.interactor.getLightFollowCamera()) {
-            model.renderer.updateLightsGeometryToFollowCamera();
-          }
+          applyAnimationPose(animationStack.pop());
         } else {
           clearInterval(intervalId);
           publicAPI.setAnimation(false, animationRequester);
