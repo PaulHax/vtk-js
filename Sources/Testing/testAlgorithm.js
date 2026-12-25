@@ -294,3 +294,55 @@ it('notices an older dataset through a custom connection after an input read', (
   expect(consumer.getInputData()).toBe(older);
   expect(consumer.getOutputData().input).toBe(older);
 });
+
+it('runs a filter once that its producer updates during a request', () => {
+  const [producer, consumer] = [newFilter(), newFilter()];
+  consumer.setInputConnection(producer.getOutputPort());
+  const executions = { producer: 0, consumer: 0 };
+  producer.requestData = ([input], output) => {
+    executions.producer++;
+    output[0] = { name: input.name };
+    macro.obj(output[0], {});
+    consumer.update();
+  };
+  consumer.requestData = ([input], output) => {
+    executions.consumer++;
+    output[0] = `consumed ${input.name}`;
+  };
+
+  ['first', 'second'].forEach((name, index) => {
+    const input = { name };
+    macro.obj(input, {});
+    producer.setInputData(input);
+    expect(consumer.getOutputData()).toBe(`consumed ${name}`);
+    expect(consumer.getOutputData()).toBe(`consumed ${name}`);
+    expect(executions).toEqual({ producer: index + 1, consumer: index + 1 });
+  });
+});
+
+it('can be deleted during its request', () => {
+  const producer = newFilter();
+  const consumer = newFilter();
+  consumer.setInputConnection(producer.getOutputPort());
+  consumer.requestData = () => consumer.delete();
+  consumer.update();
+  expect(consumer.isDeleted()).toBe(true);
+});
+
+it('repeats a request that threw', () => {
+  const older = newFilter().getOutputData();
+  let current = newFilter().getOutputData();
+  const consumer = newFilter();
+  consumer.setInputConnection(() => current);
+  consumer.update();
+
+  current = older;
+  const { requestData } = consumer;
+  consumer.requestData = () => {
+    throw new Error('request failed');
+  };
+  expect(() => consumer.update()).toThrow('request failed');
+
+  consumer.requestData = requestData;
+  expect(consumer.getOutputData().input).toBe(older);
+});
