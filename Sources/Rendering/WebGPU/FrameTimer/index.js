@@ -1,4 +1,5 @@
 import macro from 'vtk.js/Sources/macros';
+import { nearestPowerOfTwo } from 'vtk.js/Sources/Common/Core/Math';
 
 const FEATURE = 'timestamp-query';
 
@@ -63,8 +64,6 @@ function toFrameTimes(frameId, labels, timestamps) {
   };
 }
 
-const nextPowerOfTwo = (value) => 2 ** Math.ceil(Math.log2(value));
-
 /**
  * Get the `timestampWrites` to add to a render pass that begins on a command
  * encoder, or undefined when that encoder records no timed frame.
@@ -74,12 +73,11 @@ export function getTimestampWrites(commandEncoder, label) {
   if (!frame) {
     return undefined;
   }
-  frame.passCount += 1;
-  if (frame.passCount > frame.resources.passCapacity) {
-    return undefined;
-  }
   const index = frame.labels.length * 2;
   frame.labels.push(label ?? 'renderPass');
+  if (frame.labels.length > frame.resources.passCapacity) {
+    return undefined;
+  }
   return {
     querySet: frame.resources.querySet,
     beginningOfPassWriteIndex: index,
@@ -194,7 +192,6 @@ function vtkWebGPUFrameTimer(publicAPI, model) {
       resources,
       readback,
       labels: [],
-      passCount: 0,
     };
   };
 
@@ -203,7 +200,6 @@ function vtkWebGPUFrameTimer(publicAPI, model) {
       return;
     }
     model.frame.labels = [];
-    model.frame.passCount = 0;
     framesByCommandEncoder.set(commandEncoder, model.frame);
   };
 
@@ -218,11 +214,11 @@ function vtkWebGPUFrameTimer(publicAPI, model) {
     if (attached) {
       framesByCommandEncoder.delete(commandEncoder);
     }
-    const overflowed = frame.passCount > frame.resources.passCapacity;
+    const overflowed = frame.labels.length > frame.resources.passCapacity;
     if (overflowed) {
       model.passCapacity = Math.max(
         model.passCapacity,
-        nextPowerOfTwo(frame.passCount)
+        nearestPowerOfTwo(frame.labels.length)
       );
     }
     if (

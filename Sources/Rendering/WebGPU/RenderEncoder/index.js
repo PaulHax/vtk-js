@@ -27,60 +27,37 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
     return model.handle;
   };
 
-  // The optional arguments are passed on only when given, as WebGPU picks
-  // the overload from the number of arguments.
-  publicAPI.setBindGroup = (index, bindGroup, offsets, start, length) => {
-    if (offsets === undefined) {
-      if (model.boundBindGroups[index] === bindGroup) {
-        return;
-      }
-      model.handle.setBindGroup(index, bindGroup);
-      model.boundBindGroups[index] = bindGroup;
+  // WebGPU picks the overload from the number of arguments, so the dynamic
+  // offsets are passed on only when given.
+  publicAPI.setBindGroup = (index, bindGroup, ...offsets) => {
+    const plain = !offsets.length;
+    if (plain && model.boundBindGroups[index] === bindGroup) {
       return;
     }
-    if (start === undefined) {
-      model.handle.setBindGroup(index, bindGroup, offsets);
-    } else {
-      model.handle.setBindGroup(index, bindGroup, offsets, start, length);
-    }
-    model.boundBindGroups[index] = null;
+    model.handle.setBindGroup(index, bindGroup, ...offsets);
+    model.boundBindGroups[index] = plain ? bindGroup : undefined;
   };
 
   publicAPI.setVertexBuffer = (slot, buffer, offset, size) => {
-    if (offset === undefined) {
-      if (model.boundVertexBuffers[slot] === buffer) {
-        return;
-      }
-      model.handle.setVertexBuffer(slot, buffer);
-      model.boundVertexBuffers[slot] = buffer;
+    const whole = offset === undefined && size === undefined;
+    if (whole && model.boundVertexBuffers[slot] === buffer) {
       return;
     }
-    if (size === undefined) {
-      model.handle.setVertexBuffer(slot, buffer, offset);
-    } else {
-      model.handle.setVertexBuffer(slot, buffer, offset, size);
-    }
-    model.boundVertexBuffers[slot] = null;
+    model.handle.setVertexBuffer(slot, buffer, offset, size);
+    model.boundVertexBuffers[slot] = whole ? buffer : undefined;
   };
 
   publicAPI.setIndexBuffer = (buffer, format, offset, size) => {
-    if (offset === undefined) {
-      if (
-        model.boundIndexBuffer === buffer &&
-        model.boundIndexFormat === format
-      ) {
-        return;
-      }
-      model.handle.setIndexBuffer(buffer, format);
-      model.boundIndexBuffer = buffer;
-    } else {
-      if (size === undefined) {
-        model.handle.setIndexBuffer(buffer, format, offset);
-      } else {
-        model.handle.setIndexBuffer(buffer, format, offset, size);
-      }
-      model.boundIndexBuffer = null;
+    const whole = offset === undefined && size === undefined;
+    if (
+      whole &&
+      model.boundIndexBuffer === buffer &&
+      model.boundIndexFormat === format
+    ) {
+      return;
     }
+    model.handle.setIndexBuffer(buffer, format, offset, size);
+    model.boundIndexBuffer = whole ? buffer : null;
     model.boundIndexFormat = format;
   };
 

@@ -55,5 +55,14 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     bindTwice();
     encoder.end();
     setters.forEach((setter) => expect(setter).toHaveBeenCalledTimes(2));
+
+    // A binding with an offset is another one than the whole buffer.
+    encoder.begin(commandEncoder);
+    encoder.setVertexBuffer(0, buffer, 4);
+    encoder.setIndexBuffer(buffer, 'uint32', 4);
+    encoder.setBindGroup(0, bindGroup, []);
+    bindTwice();
+    encoder.end();
+    setters.forEach((setter) => expect(setter).toHaveBeenCalledTimes(4));
   }
 );
