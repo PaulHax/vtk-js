@@ -49,6 +49,57 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   }
 );
 
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['pixels', 0],
+  ['model units', 1],
+])(
+  'vtkPointSpriteMapper draws every small round point sized in %s',
+  async (unit, worldSize) => {
+    const gc = testUtils.createGarbageCollector();
+    // One point in each cell of 10 x 10 pixels, each at another offset from
+    // the pixel centers.
+    const cells = Array.from({ length: 25 }, (_, i) => [
+      i % 5,
+      Math.floor(i / 5),
+    ]);
+    const scene = createScene(
+      gc,
+      vtkPointSpriteMapper.newInstance({ circle: true, worldSize }),
+      createPolyData(
+        gc,
+        cells.flatMap((cell) => [
+          ...cell.map((c) => 10 * c + 5.1 + 0.2 * c - 25),
+          0,
+        ])
+      ),
+      50
+    );
+    lookDownZ(scene.renderer, 1);
+    // One model unit is one pixel.
+    const camera = scene.renderer.getActiveCamera();
+    camera.setParallelProjection(true);
+    camera.setParallelScale(25);
+
+    const litCells = (image) =>
+      cells.filter(([x, y]) =>
+        Array.from({ length: 100 }, (_, i) => i).some(
+          (i) =>
+            rgbaAt(image, 10 * x + (i % 10), 10 * y + Math.floor(i / 10))[0] >
+            40
+        )
+      );
+    for (const size of [1, 1.4, 1.6, 3]) {
+      if (worldSize) {
+        scene.mapper.setWorldSize(size);
+      } else {
+        scene.actor.getProperty().setPointSize(size);
+      }
+      expect(litCells(await capture(scene)), `size ${size}`).toEqual(cells);
+    }
+    gc.releaseResources();
+  }
+);
+
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'vtkPointSpriteMapper round points select only their visible disc',
   async () => {

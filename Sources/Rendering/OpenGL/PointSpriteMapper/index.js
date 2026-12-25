@@ -33,30 +33,44 @@ function vtkOpenGLPointSpriteMapper(publicAPI, model) {
   publicAPI.replaceShaderValues = (shaders, ren, actor) => {
     const renderable = model.renderable;
     if (renderable.getScaleFactor() === 0) {
-      if (renderable.getWorldSize() > 0) {
-        shaders.Vertex = vtkShaderProgram.substitute(
-          shaders.Vertex,
-          '//VTK::PositionVC::Dec',
-          ['//VTK::PositionVC::Dec', 'uniform float worldPointSizeFactor;']
+      const replace = (stage, tag, lines) => {
+        shaders[stage] = vtkShaderProgram.substitute(
+          shaders[stage],
+          tag,
+          lines
         ).result;
-        shaders.Vertex = vtkShaderProgram.substitute(
-          shaders.Vertex,
-          '//VTK::PositionVC::Impl',
-          [
-            '//VTK::PositionVC::Impl',
-            '  gl_PointSize = max(worldPointSizeFactor / gl_Position.w, pointSize);',
-          ]
-        ).result;
-      }
+      };
       if (renderable.getCircle()) {
-        shaders.Fragment = vtkShaderProgram.substitute(
-          shaders.Fragment,
+        // A disc of less than about 1.5 pixels can miss every pixel center.
+        // Such a point fills its square.
+        const declaration = 'varying float isRoundVSOutput;';
+        replace('Vertex', '//VTK::PositionVC::Dec', [
+          '//VTK::PositionVC::Dec',
+          declaration,
+        ]);
+        replace('Vertex', '//VTK::PositionVC::Impl', [
+          '//VTK::PositionVC::Impl',
+          '  isRoundVSOutput = step(1.5, gl_PointSize);',
+        ]);
+        replace('Fragment', '//VTK::Color::Dec', [
+          '//VTK::Color::Dec',
+          declaration,
+        ]);
+        replace('Fragment', '//VTK::Color::Impl', [
+          '  if (isRoundVSOutput * length(gl_PointCoord - vec2(0.5)) > 0.5) { discard; }',
           '//VTK::Color::Impl',
-          [
-            '  if (length(gl_PointCoord - vec2(0.5)) > 0.5) { discard; }',
-            '//VTK::Color::Impl',
-          ]
-        ).result;
+        ]);
+      }
+      // Added after the test for round points, and so ahead of it.
+      if (renderable.getWorldSize() > 0) {
+        replace('Vertex', '//VTK::PositionVC::Dec', [
+          '//VTK::PositionVC::Dec',
+          'uniform float worldPointSizeFactor;',
+        ]);
+        replace('Vertex', '//VTK::PositionVC::Impl', [
+          '//VTK::PositionVC::Impl',
+          '  gl_PointSize = max(worldPointSizeFactor / gl_Position.w, pointSize);',
+        ]);
       }
     }
     superClass.replaceShaderValues(shaders, ren, actor);
