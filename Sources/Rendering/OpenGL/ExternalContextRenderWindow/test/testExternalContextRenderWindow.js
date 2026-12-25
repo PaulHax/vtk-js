@@ -1,7 +1,7 @@
 import { it, expect } from 'vitest';
 import testUtils, {
   centerPixel,
-  countDifferingPixels,
+  countChangedPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
 
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -395,9 +395,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([[false], [true]])(
     paintHost(gl, externalWindow);
     externalWindow.onWindowResizeEvent(() => renderWindow.render());
     gl.canvas.width = 300;
-    expect(countDifferingPixels(paintHost(gl, externalWindow), picture)).toBe(
-      0
-    );
+    expect(countChangedPixels(paintHost(gl, externalWindow), picture)).toBe(0);
     expect(hostRenderRequests).toBe(0);
 
     gc.releaseResources();

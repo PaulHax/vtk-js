@@ -84,6 +84,15 @@ export interface vtkExternalContextRenderWindow extends vtkOpenGLRenderWindow {
    * When true, each renderer applies its preserveColorBuffer and
    * preserveDepthBuffer settings. When false, renderer clears leave the host
    * framebuffer contents unchanged.
+   *
+   * Where the depth is kept, nearer geometry of the host hides the scene. For
+   * translucent actors and volumes this takes a copy of the depth buffer in
+   * every frame. The first copy of a depth attachment finds out its format,
+   * which waits for the GPU and clears the error flag of the context.
+   *
+   * Firefox copies the depth of a canvas only when the context of the host was
+   * created with a stencil buffer. Without a copy, translucent actors and
+   * volumes are drawn over the picture of the host.
    */
   setAutoClear(autoClear: boolean): boolean;
   getAutoClear(): boolean;

@@ -2,11 +2,22 @@ import { expect } from 'vitest';
 
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkPixelSpaceCallbackMapper from 'vtk.js/Sources/Rendering/Core/PixelSpaceCallbackMapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkConeSource from 'vtk.js/Sources/Filters/Sources/ConeSource';
+import vtkCubeSource from 'vtk.js/Sources/Filters/Sources/CubeSource';
 import vtkExternalContextRenderWindow from 'vtk.js/Sources/Rendering/OpenGL/ExternalContextRenderWindow';
 import { GET_UNDERLYING_CONTEXT } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/ContextProxy';
+
+// What a map library asks for. Firefox copies the depth of a canvas only when
+// the canvas has a stencil buffer too.
+const HOST_CONTEXT_OPTIONS = {
+  alpha: true,
+  depth: true,
+  stencil: true,
+  powerPreference: 'high-performance',
+};
 
 /**
  * A stock vtk.js render window whose OpenGL view owns a real WebGL2 context.
@@ -29,7 +40,9 @@ export function createHostContext(gc, { width = 400, height = 400 } = {}) {
   renderWindow.addView(glWindow);
   glWindow.setSize(width, height);
 
-  const gl = glWindow.get3DContext()?.[GET_UNDERLYING_CONTEXT]?.();
+  const gl = glWindow
+    .get3DContext(HOST_CONTEXT_OPTIONS)
+    ?.[GET_UNDERLYING_CONTEXT]?.();
   expect(gl, 'WebGL context created').toBeTruthy();
 
   return { gl, glWindow, renderer, renderWindow };
@@ -65,6 +78,17 @@ export default function createExternalContextWindow(
   renderer.resetCamera();
 
   return { gl, externalWindow, renderer, renderWindow };
+}
+
+// Calls back in the middle of every traversal, also in those of a selector
+export function addCallbackActor(gc, renderer, callback) {
+  const mapper = gc.registerResource(vtkPixelSpaceCallbackMapper.newInstance());
+  const source = gc.registerResource(vtkCubeSource.newInstance());
+  mapper.setInputConnection(source.getOutputPort());
+  mapper.setCallback(callback);
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  renderer.addActor(actor);
 }
 
 export function createDirtyHostResources(gl) {

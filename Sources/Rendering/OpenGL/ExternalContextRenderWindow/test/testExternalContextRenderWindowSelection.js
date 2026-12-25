@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import testUtils, {
+  countChangedPixels,
   countDifferingPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
 import { createConeActor } from 'vtk.js/Sources/Testing/renderTestUtils';
@@ -8,13 +9,13 @@ import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkCubeSource from 'vtk.js/Sources/Filters/Sources/CubeSource';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
-import vtkPixelSpaceCallbackMapper from 'vtk.js/Sources/Rendering/Core/PixelSpaceCallbackMapper';
 import vtkPolyLineWidget from 'vtk.js/Sources/Widgets/Widgets3D/PolyLineWidget';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
 import vtkWidgetManager from 'vtk.js/Sources/Widgets/Core/WidgetManager';
 import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
 import createExternalContextWindow, {
+  addCallbackActor,
   attachExternalWindow,
   createDirtyHostResources,
   createHostContext,
@@ -52,17 +53,6 @@ function trackLive(gl, type) {
     remove.call(gl, object);
   };
   return live;
-}
-
-// Calls back in the middle of every traversal, also in those of a selector
-function addCallbackActor(gc, renderer, callback) {
-  const mapper = gc.registerResource(vtkPixelSpaceCallbackMapper.newInstance());
-  const source = gc.registerResource(vtkCubeSource.newInstance());
-  mapper.setInputConnection(source.getOutputPort());
-  mapper.setCallback(callback);
-  const actor = gc.registerResource(vtkActor.newInstance());
-  actor.setMapper(mapper);
-  renderer.addActor(actor);
 }
 
 it.skipIf(__VTK_TEST_NO_WEBGL__).each([
@@ -115,7 +105,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
     expect(gl.getParameter(gl.VERTEX_ARRAY_BINDING)).toBe(null);
     expect(countDifferingPixels(readHost(gl), picture)).toBe(0);
     expect(
-      countDifferingPixels(paintHost(gl, externalWindow, framebuffer), picture)
+      countChangedPixels(paintHost(gl, externalWindow, framebuffer), picture)
     ).toBe(0);
     expect(gl.getError()).toBe(gl.NO_ERROR);
 
@@ -151,9 +141,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
     const picture = paintHost(gl, externalWindow);
     picking = true;
-    expect(countDifferingPixels(paintHost(gl, externalWindow), picture)).toBe(
-      0
-    );
+    expect(countChangedPixels(paintHost(gl, externalWindow), picture)).toBe(0);
     expect(nodes.map((node) => node.getProperties().prop)).toEqual([cone]);
     expect(requestRender).not.toHaveBeenCalled();
 

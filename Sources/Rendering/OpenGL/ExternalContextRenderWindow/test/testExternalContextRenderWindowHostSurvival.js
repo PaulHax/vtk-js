@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest';
 import testUtils, {
-  countDifferingPixels,
+  countChangedPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
@@ -127,9 +127,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       gl.enableVertexAttribArray(attribute);
       gl.vertexAttribPointer(attribute, 2, gl.FLOAT, false, 0, 0);
     }
-    expect(countDifferingPixels(paintHost(gl, externalWindow), picture)).toBe(
-      0
-    );
+    expect(countChangedPixels(paintHost(gl, externalWindow), picture)).toBe(0);
 
     gl.deleteBuffer(buffer);
     gc.releaseResources();

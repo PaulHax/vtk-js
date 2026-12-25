@@ -1,6 +1,7 @@
 import macro from 'vtk.js/Sources/macros';
 import { extend as extendOpenGLRenderWindow } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow';
 import vtkExternalContextRenderer from 'vtk.js/Sources/Rendering/OpenGL/ExternalContextRenderer';
+import createHostDepth from 'vtk.js/Sources/Rendering/OpenGL/ExternalContextRenderWindow/hostDepth';
 
 // Pixel-store parameter name paired with its GL default. A string default
 // names another GL enum to read off the context.
@@ -202,9 +203,13 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   let renderRequested = false;
   // Set when the next traversal is that of a selector
   let selecting = false;
+  let drawsSelection = false;
   let drawing = false;
+  // Number of the frame, or of the selection that is drawn between two frames
+  let picture = 0;
   let depthCaptured = false;
   let returnDrawBuffers = null;
+  const hostDepth = createHostDepth(publicAPI);
   const superGet3DContext = publicAPI.get3DContext;
   const superTraverseAllPasses = publicAPI.traverseAllPasses;
 
@@ -227,6 +232,7 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
 
   function draw() {
     const nested = drawing;
+    picture += nested ? 0 : 1;
     drawing = true;
     depthCaptured = false;
     try {
@@ -245,12 +251,14 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   function drawSelection() {
     const held = holdsRequests;
     selecting = false;
+    drawsSelection = true;
     holdsRequests = true;
     try {
       clearFramebuffer(model.context, [0, 0, 0, 0]);
       draw();
     } finally {
       holdsRequests = held;
+      drawsSelection = false;
     }
     selecting = true;
   }
@@ -285,7 +293,10 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   publicAPI.getViewNodeFactory().registerOverride('vtkRenderer', () =>
     vtkExternalContextRenderer.newInstance({
       selectorChanged,
+      getPicture: () => picture,
+      isSelecting: () => drawsSelection,
       beforeDepthCapture,
+      hostDepth,
     })
   );
 
@@ -375,8 +386,14 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
     takeContext();
   };
 
+  publicAPI.releaseGraphicsResources = macro.chain(
+    hostDepth.release,
+    publicAPI.releaseGraphicsResources
+  );
+
   publicAPI.delete = macro.chain(() => {
     renderCallback = null;
+    hostDepth.release();
   }, publicAPI.delete);
 }
 

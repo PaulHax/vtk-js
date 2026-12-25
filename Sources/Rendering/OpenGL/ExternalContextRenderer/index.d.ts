@@ -1,9 +1,21 @@
+import vtkRenderPass from '../../SceneGraph/RenderPass';
 import { IOpenGLRendererInitialValues, vtkOpenGLRenderer } from '../Renderer';
 
 export type IExternalContextRendererInitialValues =
   IOpenGLRendererInitialValues;
 
-export type vtkExternalContextRenderer = vtkOpenGLRenderer;
+export interface vtkExternalContextRenderer extends vtkOpenGLRenderer {
+  /**
+   * @param prepass
+   * @param renderPass
+   */
+  queryPass(prepass: boolean, renderPass: vtkRenderPass): void;
+
+  /**
+   * @param prepass
+   */
+  translucentPass(prepass: boolean): void;
+}
 
 export function extend(
   publicAPI: object,

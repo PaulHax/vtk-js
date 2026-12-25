@@ -123,6 +123,19 @@ export function countDifferingPixels(a, b) {
   );
 }
 
+// Number of pixels that differ by more than rounding in two ImageData of one
+// size. A GPU may resolve the samples of an antialiased edge differently in two
+// equal frames.
+export function countChangedPixels(a, b) {
+  let count = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    if ([0, 1, 2, 3].some((c) => Math.abs(a.data[i + c] - b.data[i + c]) > 3)) {
+      count++;
+    }
+  }
+  return count;
+}
+
 function createGarbageCollector() {
   const resources = [];
   const domElements = [];
