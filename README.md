@@ -4,9 +4,9 @@ The review and the fixes were done on a machine without a GPU. Everything below 
 
 | Branch | Commit | Contents |
 | --- | --- | --- |
-| `upstream-candidates` | 57f0296ed7 | Kitware master 9377642b50 (22 December) plus 138 commits, one per change. The first 15 are the pull requests that are already open upstream. |
-| `renderer-features-next` | c76dc538c8 | `upstream-candidates` plus the WebGPU stack as 15 commits. **Test this one.** |
-| `renderer-features-38-3` | 71b758c240 | The old stack with the fixes as new commits on top. Its features are the same as in `renderer-features-next`. |
+| `upstream-candidates` | 1ff8ac355a | Kitware master 9377642b50 (22 December) plus 139 commits, one per change. The first 15 are the pull requests that are already open upstream. |
+| `renderer-features-next` | c98cfb4d7e | `upstream-candidates` plus the WebGPU stack as 15 commits. **Test this one.** |
+| `renderer-features-38-3` | 8451d78eec | The old stack with the fixes as new commits on top. Its features are the same as in `renderer-features-next`. |
 
 `UPSTREAM.md` has the order in which to send the changes, what depends on what, and the open decisions.
 
@@ -16,31 +16,34 @@ The review and the fixes were done on a machine without a GPU. Everything below 
 - `upstream-candidates`: WebGPU 853 passed, 0 failed. WebGL 1080 passed, 2 failed.
 - The two failures are `testScalarBar.js` and `testScalarBarSetGenerateTicks.js`. They fail on Kitware master there too, because of the fonts of that machine.
 - Each of the 15 commits of `renderer-features-next` passes the type check, the linter and its own tests.
+- The newest commit of the three branches (a captured image of a window with child windows) came after these runs. It was tested with the render window, selector and host canvas tests.
+- `tiled-vtkjs` against c76dc538c8 of `renderer-features-next`: the type check passes, and so do 127 browser tests (webgpuScene, packedScene, splatPages, gaussianTiles, pointView, surfaceRelief).
+- The pictures of all scenes of `bench/` against Kitware master, except volumes with WebGPU.
 
 ## Not checked
 
 - Any real GPU: frame times and pictures.
 - WebGPU volumes. The software renderer crashes on them, so no picture of one was ever seen.
 - Firefox and Safari.
-- `tiled-vtkjs` with recorded data. Its browser tests passed against cf25a1de2f, an earlier commit of `renderer-features-38-3`, not against `renderer-features-next`.
+- `tiled-vtkjs` with recorded data, and the rest of its browser tests.
 
 ## To do, most important first
 
 ### 1. Compare with Kitware master on the GPU
 
 ```sh
+git clone -b review-handoff https://github.com/PaulHax/vtk-js.git vtk-review
 git clone https://github.com/PaulHax/vtk-js.git vtk-base && (cd vtk-base && git checkout 9377642b50 && npm ci)
-git clone https://github.com/PaulHax/vtk-js.git vtk-new  && (cd vtk-new && git checkout renderer-features-next && npm ci)
-cd bench                       # this directory of the review-handoff branch
-./build.sh ../vtk-base ../vtk-new
-node serve.mjs                 # then open the page in a browser that uses the GPU
+git clone -b renderer-features-next https://github.com/PaulHax/vtk-js.git vtk-new && (cd vtk-new && npm ci)
+vtk-review/bench/build.sh vtk-base vtk-new
+node vtk-review/bench/serve.mjs     # then open the page in a browser that uses the GPU
 ```
 
 Worktrees of an existing checkout work as well. Open `http://localhost:8123/?api=webgl` and `http://localhost:8123/?api=webgpu`. The page names the GPU and warns when it is a software renderer. It shows CPU and frame times of both builds for each scene, marks slower ones in red, and compares the pictures. A run takes several minutes; keep the tab in front.
 
-Without a window: `node run.mjs ../vtk-new "api=webgpu"` prints the same report. With `CDP_URL` it uses a Chrome that is already running. On WSL2, start Chrome on the Windows side as `test/browser/headlessGpu.ts` of `tiled-vtkjs` does.
+Without a window: `node vtk-review/bench/run.mjs vtk-new "api=webgpu"` prints the same report. With `CDP_URL` it uses a Chrome that is already running. On WSL2, start Chrome on the Windows side as `test/browser/headlessGpu.ts` of `tiled-vtkjs` does.
 
-Useful parameters: `scenes=slab,mpr`, `rounds=2`, `repeats=2`, `size=1200` (canvas for the frame times), `frames=20`, `points=300000`, `pictures=0`. With `rounds=0` it only compares pictures.
+Useful parameters: `scenes=slab,mpr`, `rounds=2`, `repeats=2`, `size=1200` (canvas for the frame times), `frames=20`, `points=300000`, `pictures=0`. With `rounds=0` it only compares pictures, and with `steps=0` it only times first frames.
 
 **The rule: as fast as master or faster.** Look first at what costs GPU time and could only be timed in software:
 
@@ -49,7 +52,7 @@ Useful parameters: `scenes=slab,mpr`, `rounds=2`, `repeats=2`, `size=1200` (canv
 - `mesh`, `actors`, `translucent` with WebGPU: the vertex shader now clips at the near and far planes.
 - `wideLines` and `glyph` with WebGPU.
 
-Pictures that differ from master on purpose: `slab`, `slabLabels` and `slabManyLabels` in both APIs (corrected sampling), `translucent` with WebGPU (master drew these meshes opaque), and `edited` pictures of `spheres` with WebGPU (master ignored the new radius). Every other picture should be the same.
+Pictures that differ from master on purpose: `slab` in both APIs (corrected sampling), and `translucent` with WebGPU (master drew these meshes opaque). With the software renderer every other picture was the same, apart from a few edge pixels of `actors`, `spheres` and `sticks` with WebGPU. `views` is blank in both builds, because its child windows hold the picture.
 
 ### 2. WebGPU volumes
 
@@ -84,7 +87,7 @@ Link a build of `upstream-candidates` and check slices, slabs, cropping, widgets
 
 ## When something is slower or wrong
 
-`renderer-features-next` is linear, and each of its last 15 commits builds, so `git bisect` between 9377642b50 and the branch finds the commit. Fix it with a new commit on top.
+`renderer-features-next` is linear, and every commit builds, so `git bisect` between 9377642b50 and the branch finds the commit. Fix it with a new commit on top.
 
 ## Rules
 

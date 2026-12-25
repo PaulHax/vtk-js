@@ -12,6 +12,7 @@ runAll({
   size: Number(query.get('size') ?? 1200),
   frames: Number(query.get('frames') ?? 20),
   points: Number(query.get('points') ?? 300000),
+  steps: query.get('steps') !== '0',
   pictures: query.get('pictures') !== '0',
   progress: (scene) => send({ progress: scene }),
 }).then(

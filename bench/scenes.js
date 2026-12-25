@@ -29,6 +29,7 @@ import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
 const BATCHES = 40;
 let API = 'WebGL';
 let POINTS = 300000;
+let STEPS = true;
 
 // ---------------------------------------------------------------- counters
 const counts = {};
@@ -667,7 +668,7 @@ async function runScene(name, size, frames, counting) {
     result.first = counting ? takeCounts(1) : { cpu: t1 - t0, total: performance.now() - t0 };
     for (let i = 0; i < 5; i++) v.renderWindow.render();
     await finish(v.view);
-    for (const [phase, edit] of Object.entries(edits)) {
+    for (const [phase, edit] of STEPS ? Object.entries(edits) : []) {
       const run = edit.run ?? ((i) => {
         edit(i);
         v.renderWindow.render();
@@ -742,9 +743,10 @@ async function takePictures(name, size) {
 
 export const sceneNames = Object.keys(scenes);
 
-export async function runAll({ api, names, rounds, size, frames, points, pictures, progress }) {
+export async function runAll({ api, names, rounds, size, frames, points, steps, pictures, progress }) {
   API = api;
   POINTS = points;
+  STEPS = steps;
   const out = { api, scenes: {}, pictures: {} };
   for (const name of names) {
     progress(name);

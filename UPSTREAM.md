@@ -31,7 +31,7 @@ Row 16, one pull request each:
 - 9e8e738ba9: the color buffer of a mesh that loses its colors is freed.
 - 20de1e6056: a texture that appears after the first frame is drawn.
 - 280b5a6b42: `setRepeat(false)` has an effect. Needs the test helper.
-- 7348d0aa4d: `captureNextImage()` after a pick gives the next frame, not a blank picture. Needs row 2 and the test helper.
+- 7348d0aa4d with 1ff8ac355a: `captureNextImage()` after a pick gives the next frame, not a blank picture. Squash the two, because the first alone breaks captures of windows with child windows. Needs row 2 and the test helper.
 - e2435336e8: the convolution and radial distortion passes draw every frame, not only the first. Needs row 2.
 - 68bc2ecdc5: `setProperty()` of a prop marks it as modified.
 - 128904c67c: a mesh gets its colors again when its scalars come back.
@@ -78,7 +78,7 @@ Row 16, one pull request each:
 | 14 | [080515236b](https://github.com/PaulHax/vtk-js/commit/080515236b) | feat(WebGPU): add eye-dome lighting for point clouds |
 | 15 | [c76dc538c8](https://github.com/PaulHax/vtk-js/commit/c76dc538c8) | docs(WebGPU): describe rendering and resource lifetimes |
 
-Send them in this order. Commits 8 and 9 come before the point mappers because the typings of the mappers name them.
+Send them in this order. Commits 8 and 9 come before the point mappers because the typings of the mappers name them. The branch ends with a copy of 1ff8ac355a (row 16).
 
 ## Speed so far
 
