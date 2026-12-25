@@ -1,6 +1,7 @@
 import { it, expect } from 'vitest';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import macro from 'vtk.js/Sources/macros';
+import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 
 const MY_ENUM = {
@@ -854,23 +855,39 @@ it('Macro delete stops a modified round in progress', () => {
   expect(() => a.unsubscribe()).not.toThrow();
 });
 
-it('Macro initializeOutputData releases data shared with the inputs', () => {
-  const input = vtkPolyData.newInstance();
-  input.getPoints().setData(Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]));
-  input.getPolys().setData(Uint32Array.from([3, 0, 1, 2]));
-  const output = vtkPolyData.newInstance();
-  output.setPoints(input.getPoints());
-  output.setPolys(input.getPolys());
-  const ownLines = output.getLines();
-  ownLines.setData(Uint32Array.from([2, 0, 1]));
+it('Macro initializeOutputData empties an output and no input', () => {
+  const [earlier, current] = [0, 1].map(() => {
+    const input = vtkPolyData.newInstance();
+    input.getPoints().setData(Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]));
+    input.getPolys().setData(Uint32Array.from([3, 0, 1, 2]));
+    input
+      .getPointData()
+      .addArray(
+        vtkDataArray.newInstance({ name: 'a', values: new Float32Array(3) })
+      );
+    return input;
+  });
+  const contents = (polyData) => [
+    polyData.getNumberOfPoints(),
+    polyData.getNumberOfLines(),
+    polyData.getNumberOfPolys(),
+    polyData.getPointData().getNumberOfArrays(),
+  ];
 
-  expect(macro.initializeOutputData(output, [null, input])).toBe(output);
-  expect(input.getNumberOfPoints()).toBe(3);
-  expect(input.getNumberOfPolys()).toBe(1);
-  expect(output.getPoints()).toBe(null);
-  expect(output.getPolys()).toBe(null);
-  // not shared, so initialized in place for reuse
-  expect(output.getLines()).toBe(ownLines);
-  expect(ownLines.getNumberOfCells()).toBe(0);
-  expect(macro.initializeOutputData(undefined, [input])).toBe(undefined);
+  [earlier, current].forEach((input) => {
+    const output = vtkPolyData.newInstance();
+    output.setPoints(input.getPoints());
+    output.setPolys(input.getPolys());
+    output.getLines().setData(Uint32Array.from([2, 0, 1]));
+    output.buildLinks();
+    if (input === current) {
+      output.setPointData(input.getPointData());
+    }
+
+    expect(macro.initializeOutputData(output, [null, current])).toBe(output);
+    expect(contents(output)).toEqual([0, 0, 0, 0]);
+    expect(output.getCells()).toBeUndefined();
+    expect(contents(input)).toEqual([3, 0, 1, 1]);
+  });
+  expect(macro.initializeOutputData(undefined, [current])).toBe(undefined);
 });

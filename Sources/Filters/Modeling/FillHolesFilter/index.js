@@ -45,20 +45,22 @@ function vtkFillHolesFilter(publicAPI, model) {
       macro.initializeOutputData(outData[0], inData) ||
       vtkPolyData.newInstance();
 
-    if (!input) {
+    const inPts = input?.getPoints();
+    if (!inPts) {
       outData[0] = output;
       return;
     }
 
-    const inPts = input.getPoints();
     const inPolys = input.getPolys();
-    const numPts = inPts?.getNumberOfPoints();
+    const numPts = inPts.getNumberOfPoints();
     const numPolys = inPolys?.getNumberOfCells();
     const inStrips = input.getStrips();
     const numStrips = inStrips?.getNumberOfCells();
 
-    if (numPts < 1 || !inPts || (numPolys < 1 && numStrips < 1)) {
-      outData[0] = input;
+    if (numPts < 1 || (numPolys < 1 && numStrips < 1)) {
+      // Not the input itself, because the next request empties the output
+      output.shallowCopy(input);
+      outData[0] = output;
       return;
     }
 
