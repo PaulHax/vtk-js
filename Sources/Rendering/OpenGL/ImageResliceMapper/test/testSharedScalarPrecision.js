@@ -1,4 +1,5 @@
 import { afterEach, it, expect, vi } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
 
@@ -91,7 +92,7 @@ function createScene(hiddenExtensions) {
     const [x, y] = view.getSize().map((size) => Math.floor(size / 2));
     return Array.from(view.getPixelData(x, y, x, y).slice(0, 3));
   };
-  return { renderer, renderWindow, renderCenter };
+  return { renderer, renderWindow, view, renderCenter };
 }
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
@@ -129,17 +130,23 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'stores streamed scalars exactly once their range leaves the exact half float range',
-  () => {
-    const { renderer, renderWindow, renderCenter } = createScene([
-      'EXT_texture_norm16',
-    ]);
+it
+  .skipIf(__VTK_TEST_NO_WEBGL__)
+  .each([
+    [['EXT_texture_norm16']],
+    [['EXT_texture_norm16', 'OES_texture_float_linear']],
+  ])(
+  'stores streamed scalars exactly once their range leaves the exact half float range, without %s',
+  (hiddenExtensions) => {
+    const { renderer, renderWindow, renderCenter } =
+      createScene(hiddenExtensions);
     const imageData = createImageData(0);
     const scalars = imageData.getPointData().getScalars();
     // Half float is exact for the first scalars, so the slice shares the
     // volume's half float texture
-    renderer.addVolume(createVolume(imageData));
+    const volume = createVolume(imageData);
+    volume.getProperty().setInterpolationTypeToNearest();
+    renderer.addVolume(volume);
     const slice = createSlice(imageData);
     const sliceRenderer = gc.registerResource(vtkRenderer.newInstance());
     sliceRenderer.setLayer(1);
@@ -195,6 +202,278 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(
       allocations.reduce((count, spy) => count + spy.mock.calls.length, 0)
     ).toBe(1);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'shares an exact texture between nearest slices beside a volume when the device cannot filter exact storage',
+  () => {
+    const { renderer, renderWindow, view, renderCenter } = createScene([
+      'EXT_texture_norm16',
+      'OES_texture_float_linear',
+    ]);
+    const imageData = createImageData(roundedValue);
+    renderer.addVolume(createVolume(imageData));
+    renderer.resetCamera();
+    renderCenter();
+    const memoryOfVolume = view.getGraphicsMemoryInfo();
+
+    renderWindow.setNumberOfLayers(3);
+    const sliceRenderers = [1, 2].map((layer) => {
+      const sliceRenderer = gc.registerResource(
+        vtkRenderer.newInstance({ layer, preserveColorBuffer: true })
+      );
+      sliceRenderer.addActor(createSlice(imageData));
+      sliceRenderer.resetCamera();
+      renderWindow.addRenderer(sliceRenderer);
+      return sliceRenderer;
+    });
+    expect(renderCenter()).toEqual(WHITE);
+
+    // New scalars are uploaded once for the volume and once for the slices
+    const allocations = ['texStorage3D', 'texImage3D'].map((method) =>
+      vi.spyOn(WebGL2RenderingContext.prototype, method)
+    );
+    const countAllocations = () =>
+      allocations.reduce((count, spy) => count + spy.mock.calls.length, 0);
+    imageData.getPointData().getScalars().modified();
+    expect(renderCenter()).toEqual(WHITE);
+    expect(countAllocations()).toBe(2);
+    // Views that are drawn in turn keep both
+    [renderer, ...sliceRenderers].forEach((drawn, i, renderers) => {
+      renderers.forEach((other) => other.setDraw(other === drawn));
+      renderCenter();
+    });
+    expect(countAllocations()).toBe(2);
+
+    // The texture of the slices goes with the last of them
+    sliceRenderers.forEach((sliceRenderer) => {
+      sliceRenderer.setDraw(true);
+      sliceRenderer.removeAllViewProps();
+    });
+    renderCenter();
+    expect(view.getGraphicsMemoryInfo()).toBe(memoryOfVolume);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['modified', (scalars) => scalars.dataChange()],
+  ['unmodified', () => {}],
+])(
+  'updates the filtered and the exact texture of %s scalars with the extents of one slice',
+  (_, change) => {
+    const { renderer, renderWindow, renderCenter } = createScene([
+      'EXT_texture_norm16',
+      'OES_texture_float_linear',
+    ]);
+    const imageData = createImageData(exactValue);
+    // Half float stores this value exactly
+    const nextValue = exactValue + 4;
+    const slice = createSlice(imageData);
+    renderer.addActor(slice);
+    const volume = createVolume(imageData);
+    const color = gc.registerResource(vtkColorTransferFunction.newInstance());
+    color.addRGBPoint(exactValue, 0, 0, 0);
+    color.addRGBPoint(nextValue, 1, 1, 1);
+    const opacity = gc.registerResource(vtkPiecewiseFunction.newInstance());
+    opacity.addPoint(exactValue, 1);
+    opacity.addPoint(nextValue, 1);
+    volume.getProperty().setRGBTransferFunction(0, color);
+    volume.getProperty().setScalarOpacity(0, opacity);
+    const volumeRenderer = gc.registerResource(
+      vtkRenderer.newInstance({ layer: 1, preserveColorBuffer: true })
+    );
+    volumeRenderer.addVolume(volume);
+    renderWindow.setNumberOfLayers(2);
+    renderWindow.addRenderer(volumeRenderer);
+    renderer.resetCamera();
+    volumeRenderer.resetCamera();
+    // The opaque volume hides the slice
+    const renderBoth = () => {
+      const top = renderCenter();
+      volume.setVisibility(false);
+      const below = renderCenter();
+      volume.setVisibility(true);
+      return [top, below];
+    };
+    expect(renderBoth()).toEqual([BLACK, BLACK]);
+
+    const allocations = ['texStorage3D', 'texImage3D'].map((method) =>
+      vi.spyOn(WebGL2RenderingContext.prototype, method)
+    );
+    const scalars = imageData.getPointData().getScalars();
+    scalars.getData().fill(nextValue);
+    change(scalars);
+    const last = sideLen - 1;
+    slice.getProperty().setUpdatedExtents([[0, last, 0, last, 0, last]]);
+    imageData.modified();
+    expect(renderBoth()).toEqual([WHITE, WHITE]);
+    expect(
+      allocations.reduce((count, spy) => count + spy.mock.calls.length, 0)
+    ).toBe(0);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['nearest', 'linear', 'hidden'],
+  ['linear', 'nearest', 'hidden'],
+  ['nearest', 'linear', 'removed'],
+  ['linear', 'nearest', 'removed'],
+])(
+  'draws all new scalars in a hidden %s slice after extents that follow a change drawn by a %s slice, now %s',
+  (hiddenInterpolation, drawnInterpolation, state) => {
+    const { renderer, renderCenter } = createScene([
+      'EXT_texture_norm16',
+      'OES_texture_float_linear',
+    ]);
+    const imageData = createImageData(exactValue);
+    const [hidden, drawn] = [hiddenInterpolation, drawnInterpolation].map(
+      (interpolation) => {
+        const slice = createSlice(imageData);
+        if (interpolation === 'linear') {
+          slice.getProperty().setInterpolationTypeToLinear();
+        }
+        renderer.addActor(slice);
+        return slice;
+      }
+    );
+    renderer.resetCamera();
+    expect(renderCenter()).toEqual(BLACK);
+
+    // Half float stores the new value exactly
+    const scalars = imageData.getPointData().getScalars();
+    scalars.getData().fill(exactValue + 4);
+    scalars.dataChange();
+    hidden.setVisibility(false);
+    expect(renderCenter()).toEqual(WHITE);
+
+    // The extents hold a corner, and the pixel is in the center
+    scalars.getData()[0] = exactValue;
+    scalars.dataChange();
+    [hidden, drawn].forEach((slice) => {
+      slice.getProperty().setUpdatedExtents([[0, 0, 0, 0, 0, 0]]);
+    });
+    hidden.setVisibility(true);
+    if (state === 'hidden') {
+      drawn.setVisibility(false);
+    } else {
+      renderer.removeActor(drawn);
+    }
+    expect(renderCenter()).toEqual(WHITE);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['nearest', 'linear'],
+  ['linear', 'nearest'],
+])(
+  'draws all scalars that return to a data type with extents, when a %s slice missed the type between and a %s slice drew it',
+  (...interpolations) => {
+    const { renderer, renderCenter } = createScene([
+      'EXT_texture_norm16',
+      'OES_texture_float_linear',
+    ]);
+    const imageData = createImageData(exactValue);
+    const setScalars = (ArrayType, corner, value) => {
+      const values = new ArrayType(sideLen ** 3).fill(value);
+      values[0] = corner;
+      imageData.getPointData().getScalars().setData(values);
+    };
+    // Half float rounds the corner, so each slice has a texture of its own
+    setScalars(Int16Array, roundedValue, exactValue);
+    const slices = interpolations.map((interpolation) => {
+      const slice = createSlice(imageData);
+      if (interpolation === 'linear') {
+        slice.getProperty().setInterpolationTypeToLinear();
+      }
+      renderer.addActor(slice);
+      return slice;
+    });
+    renderer.resetCamera();
+    expect(renderCenter()).toEqual(BLACK);
+
+    slices[0].setVisibility(false);
+    setScalars(Float32Array, roundedValue, exactValue + 4);
+    expect(renderCenter()).toEqual(WHITE);
+
+    // The extents hold the corner, and the pixel is in the center
+    setScalars(Int16Array, exactValue, exactValue + 4);
+    slices.forEach((slice) => {
+      slice.getProperty().setUpdatedExtents([[0, 0, 0, 0, 0, 0]]);
+    });
+    slices.forEach((shown) => {
+      slices.forEach((slice) => slice.setVisibility(slice === shown));
+      expect(renderCenter()).toEqual(WHITE);
+    });
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'filters a linear slice again once extents bring the scalars into the half float range',
+  () => {
+    const { renderer, renderCenter } = createScene([
+      'EXT_texture_norm16',
+      'OES_texture_float_linear',
+    ]);
+    // The layer above the center differs, and the last one is beyond the range
+    const layerSize = sideLen ** 2;
+    const values = new Float32Array(sideLen ** 3);
+    values.fill(4e4, (center + 1) * layerSize, (center + 2) * layerSize);
+    values.fill(1e5, (sideLen - 1) * layerSize);
+    const scalars = vtkDataArray.newInstance({ numberOfComponents: 1, values });
+    const imageData = createImageData(0);
+    imageData.getPointData().setScalars(scalars);
+    const slice = createSlice(imageData);
+    // A quarter of the way to the layer above
+    slice
+      .getMapper()
+      .getSlicePlane()
+      .setOrigin(center, center, center + 0.25);
+    slice.getProperty().setInterpolationTypeToLinear();
+    slice.getProperty().setColorLevel(5e3);
+    renderer.addActor(slice);
+    renderer.resetCamera();
+    allowLogs('warn', /cannot filter the texture format/);
+    expect(renderCenter()).toEqual(BLACK);
+
+    values.fill(0, (sideLen - 1) * layerSize);
+    scalars.dataChange();
+    const last = sideLen - 1;
+    slice.getProperty().setUpdatedExtents([[0, last, 0, last, last, last]]);
+    expect(renderCenter()).toEqual(WHITE);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'keeps values beyond the half float range for a linear slice drawn after one that prefers size',
+  () => {
+    const { renderer, renderCenter } = createScene([
+      'EXT_texture_norm16',
+      'OES_texture_float_linear',
+    ]);
+    const imageData = createImageData(0);
+    const values = new Float32Array(sideLen ** 3).fill(1e5);
+    imageData
+      .getPointData()
+      .setScalars(vtkDataArray.newInstance({ numberOfComponents: 1, values }));
+    const [small, accurate] = [true, false].map((preferSizeOverAccuracy) => {
+      const slice = createSlice(imageData);
+      slice.getMapper().setPreferSizeOverAccuracy(preferSizeOverAccuracy);
+      slice.getProperty().setInterpolationTypeToLinear();
+      slice.getProperty().setColorWindow(1000);
+      slice.getProperty().setColorLevel(8e4);
+      renderer.addActor(slice);
+      return slice;
+    });
+    renderer.resetCamera();
+    accurate.setVisibility(false);
+    // Half float ends at 65504
+    expect(renderCenter()).toEqual(BLACK);
+
+    accurate.setVisibility(true);
+    small.setVisibility(false);
+    allowLogs('warn', /cannot filter the texture format/);
+    expect(renderCenter()).toEqual(WHITE);
   }
 );
 

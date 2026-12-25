@@ -380,31 +380,38 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
   };
 
   // Register current inputs first so reordered inputs retain their textures.
-  function holdScalarTextures(scalarsInUse) {
-    scalarsInUse.forEach((scalars) =>
-      increaseGraphicsResourceCount(model._openGLRenderWindow, scalars)
+  function holdScalarTextures(coreObjects) {
+    coreObjects.forEach((coreObject) =>
+      increaseGraphicsResourceCount(model._openGLRenderWindow, coreObject)
     );
-    model._scalarTexturesCore.forEach((scalars) =>
-      decreaseGraphicsResourceCount(model._openGLRenderWindow, scalars)
+    model._scalarTexturesCore.forEach((coreObject) =>
+      decreaseGraphicsResourceCount(model._openGLRenderWindow, coreObject)
     );
-    model._scalarTexturesCore = scalarsInUse;
-    model.scalarTextures.splice(scalarsInUse.length);
+    model._scalarTexturesCore = coreObjects;
+    model.scalarTextures.splice(coreObjects.length);
+    // Read after all updates, because an input can replace the texture of an
+    // earlier input with the same scalars
+    coreObjects.forEach((coreObject, component) => {
+      model.scalarTextures[component] =
+        model._openGLRenderWindow.getGraphicsResourceForObject(
+          coreObject
+        ).oglObject;
+    });
   }
 
   publicAPI.buildBufferObjects = (ren, actor) => {
     const actorProperties = actor.getProperties();
 
-    model.currentValidInputs.forEach(({ imageData, inputIndex }, component) => {
-      model.scalarTextures[component] = updateScalarTexture({
-        openGLRenderWindow: model._openGLRenderWindow,
-        imageData,
-        property: actorProperties[inputIndex],
-        preferSizeOverAccuracy: model.renderable.getPreferSizeOverAccuracy(),
-      });
-    });
     holdScalarTextures(
-      model.currentValidInputs.map(({ imageData }) =>
-        imageData.getPointData().getScalars()
+      model.currentValidInputs.map(
+        ({ imageData, inputIndex }) =>
+          updateScalarTexture({
+            openGLRenderWindow: model._openGLRenderWindow,
+            imageData,
+            property: actorProperties[inputIndex],
+            preferSizeOverAccuracy:
+              model.renderable.getPreferSizeOverAccuracy(),
+          }).coreObject
       )
     );
 

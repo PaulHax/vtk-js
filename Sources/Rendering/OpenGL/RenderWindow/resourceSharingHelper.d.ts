@@ -31,29 +31,38 @@ export function getImageDataHash(
 ): string;
 
 /**
- * Return the shared scalar texture of an image, uploading it if needed, and
- * register it in the render window with the current hash.
+ * Return the graphics resource of the shared scalar texture of an image,
+ * uploading the texture if needed, and register it in the render window with
+ * the current hash.
  *
- * Pending updated extents of the property are consumed: they patch the shared
- * texture when one exists, otherwise the whole image is uploaded.
+ * Pending updated extents of the property are consumed. They have to cover every
+ * change since the scalars were last requested for this render window, and patch
+ * the textures that were current then. A texture that is missing or was outdated
+ * then is uploaded as a whole.
  *
  * Callers sharing the scalars get the most accurate storage any of them needs.
  * A half float texture is uploaded again at exact storage when a caller does
- * not prefer size over accuracy and half float would lose precision, unless
- * the device cannot filter exact storage. The texture is always stored in a
- * format the device can filter.
+ * not prefer size over accuracy and half float would lose precision.
+ *
+ * A device may not filter exact storage. There, callers that do not prefer size
+ * over accuracy share a second, exact texture if the scalars are beyond the half
+ * float range. They also do if the interpolation type of their property is nearest,
+ * unless the scalars are integers from -2048 to 2048, which half float stores
+ * exactly. All others share the texture of the scalars, which is half float unless
+ * these are a Uint8Array.
  *
  * @param options.openGLRenderWindow The render window that owns the shared texture
  * @param options.imageData The image data that contains the scalars
- * @param options.property The property holding pending updated extents
+ * @param options.property The property holding pending updated extents and the interpolation type. Without one, the caller samples linearly
  * @param options.preferSizeOverAccuracy Whether this caller accepts half float storage that loses precision
+ * @returns The resource as the render window holds it. The caller has to register as a user of its core object, which is not always the scalars. A later call can replace its texture
  */
 export function updateScalarTexture(options: {
   openGLRenderWindow: vtkOpenGLRenderWindow;
   imageData: vtkImageData;
   property?: vtkImageProperty | vtkVolumeProperty;
   preferSizeOverAccuracy?: boolean;
-}): vtkOpenGLTexture;
+}): { coreObject: object; oglObject: vtkOpenGLTexture; hash: string };
 
 declare const defaultExport: {
   getTransferFunctionsHash: typeof getTransferFunctionsHash;
