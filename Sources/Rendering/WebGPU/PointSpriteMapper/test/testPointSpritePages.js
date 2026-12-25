@@ -468,6 +468,48 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'draws the input again after point pages that never had a buffer',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      const [{ positions, colors }] = NODES;
+      const polyData = gc.registerResource(vtkPolyData.newInstance());
+      polyData.getPoints().setData(Float32Array.from(positions), 3);
+      polyData.getPointData().addArray(
+        vtkDataArray.newInstance({
+          name: 'direct',
+          numberOfComponents: 4,
+          values: Float32Array.from({ length: NODE_POINTS * 4 }, (_, i) =>
+            i % 4 === 3 ? 1 : colors[Math.floor(i / 4) * 3 + (i % 4)] / 255
+          ),
+        })
+      );
+      const { mapper } = addPagedActor(gc, scene.renderer);
+      mapper.setInputData(polyData);
+      mapper.setDirectColorArray('direct');
+      const drawn = (await captureChecked(scene)).image;
+      expect(countLitPixels(drawn)).toBeGreaterThan(0);
+
+      const storage = gc.registerResource(
+        vtkWebGPUPointPageStorage.newInstance({ pageTupleCount: PAGE_TUPLES })
+      );
+      const page = storage.allocatePage();
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(page, 0, NODE_POINTS),
+      });
+      expect(countLitPixels((await captureChecked(scene)).image)).toBe(0);
+
+      mapper.setPreparedPointPages(null);
+      expect((await captureChecked(scene)).image.data).toEqual(drawn.data);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'draws sprites again only after pages reach the replacement device',
   async () => {
     const resources = testUtils.createGarbageCollector();

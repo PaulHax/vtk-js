@@ -935,6 +935,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
 
   function updatePages(prepared, actor) {
     const { storage, order = null, ranges = null, gpuSort } = prepared;
+    const pointPages = storage.isA('vtkWebGPUPointPageStorage');
     // Nothing drawn also forgets what was counted, so that the same order or
     // ranges are counted again when they next draw.
     const drawNothing = () => {
@@ -945,7 +946,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       drawRanges = null;
     };
     if (
-      (gpuSort || compactSprites) &&
+      (gpuSort || pointPages) &&
       (storage.getDevice() !== model.device || !storage.getBuffer())
     ) {
       // A replacement device needs the caller to repopulate the pages. Zeroed
@@ -954,6 +955,10 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       drawNothing();
       return;
     }
+    // These describe the bound tuples, so tuples packed from the input keep
+    // theirs until pages replace them.
+    compactSprites = pointPages;
+    pageAlpha = prepared.alphaMode === 'blend';
     if (pageStorage !== storage) {
       detachPages();
       // Leaving the polydata path: its tuple buffer is mapper-owned.
@@ -1173,9 +1178,6 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           "alphaMode requires point page storage and is 'opaque' or 'blend'."
         );
       }
-      compactSprites = pointPages;
-      pageAlpha = alphaMode === 'blend';
-      compactInput = false;
       updatePages(prepared, model.WebGPUActor.getRenderable());
       return true;
     }
