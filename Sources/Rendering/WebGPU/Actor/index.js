@@ -66,9 +66,17 @@ function vtkWebGPUActor(publicAPI, model) {
   // The modified time of the actor and the stabilized center for the distance.
   let distanceTime = 0;
 
+  // The actor is asked once after each build pass, because with scalar colors
+  // the answer takes the scalars and the lookup table of its mapper.
+  function isOpaque() {
+    model.opaque ??= model.renderable.getIsOpaque();
+    return model.opaque;
+  }
+
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
+      model.opaque = null;
       // View nodes keep their parent for life.
       if (model.contextParent !== model._parent) {
         const { renderer, renderWindow } = getWebGPUContext(publicAPI);
@@ -143,7 +151,7 @@ function vtkWebGPUActor(publicAPI, model) {
     if (
       !model.renderable ||
       !model.renderable.getNestedVisibility() ||
-      !model.renderable.getIsOpaque() ||
+      !isOpaque() ||
       (model.WebGPURenderer.getSelector() &&
         !model.renderable.getNestedPickable())
     ) {
@@ -164,7 +172,7 @@ function vtkWebGPUActor(publicAPI, model) {
     if (
       !model.renderable ||
       !model.renderable.getNestedVisibility() ||
-      model.renderable.getIsOpaque() ||
+      isOpaque() ||
       (model.WebGPURenderer.getSelector() &&
         !model.renderable.getNestedPickable())
     ) {
@@ -185,7 +193,7 @@ function vtkWebGPUActor(publicAPI, model) {
       if (!model.renderable || !model.renderable.getVisibility()) {
         return;
       }
-      if (model.renderable.getIsOpaque()) {
+      if (isOpaque()) {
         renderPass.incrementOpaqueActorCount();
       } else {
         renderPass.incrementTranslucentActorCount();
@@ -360,6 +368,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.bufferShift = [0, 0, 0, 0];
   // the modified time of the points that the buffer shift was made for
   model.shiftTime = 0;
+  // whether the actor is opaque, null from the build pass until a pass asks
+  model.opaque = null;
   // the parent node the WebGPU renderer and render window were found from
   model.contextParent = null;
 

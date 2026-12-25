@@ -891,6 +891,44 @@ webgpuIt(
 );
 
 webgpuIt(
+  'WebGPU actors are asked once in a frame whether they are opaque',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const { actor, renderer } = scene;
+      const property = actor.getProperty();
+      let questions = 0;
+      const askedActor = {
+        ...actor,
+        getIsOpaque: () => {
+          questions++;
+          return actor.getIsOpaque();
+        },
+      };
+      renderer.removeActor(actor);
+      renderer.addActor(askedActor);
+      const expectFrame = async (expected) => {
+        questions = 0;
+        expectRGB(await scene.rgbAt(), expected);
+        expect(questions).toBe(1);
+      };
+      await expectFrame(RED);
+      await expectFrame(RED);
+
+      property.setOpacity(0.5);
+      await expectFrame([128, 0, 128]);
+
+      // Only opaque actors take part in a selection, also when no frame was
+      // drawn since they became opaque.
+      property.setOpacity(1);
+      const selector = scene.view.getSelector();
+      const [selection] = await selector.selectAsync(renderer, 9, 9, 9, 9);
+      expect(selection.getProperties().prop).toBe(askedActor);
+      await expectFrame(RED);
+    });
+  }
+);
+
+webgpuIt(
   'WebGPU meshes follow image data edited in place under a texture',
   async () => {
     await withScene({ texture: false }, async (scene) => {
