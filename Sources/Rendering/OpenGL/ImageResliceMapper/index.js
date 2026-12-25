@@ -64,6 +64,10 @@ const splitStringOnEnter = (str) =>
 // helper methods
 // ----------------------------------------------------------------------------
 
+// The mapper that drew last with each WebGL program. Mappers share programs,
+// and a program keeps the uniforms of the last draw.
+const lastMappers = new WeakMap();
+
 function safeMatrixMultiply(matrixArray, matrixType, tmpMat) {
   matrixType.identity(tmpMat);
   return matrixArray.reduce((res, matrix, index) => {
@@ -233,7 +237,16 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
   publicAPI.renderPiece = (ren, actor) => {
     publicAPI.invokeEvent({ type: 'StartEvent' });
     model.renderable.update();
+    const previousInputs = model.currentValidInputs;
     model.currentValidInputs = getDrawableInputs(model.renderable);
+    // A filter can return an output that is older than the buffers
+    if (
+      model.currentValidInputs.some(
+        ({ imageData }, i) => imageData !== previousInputs?.[i]?.imageData
+      )
+    ) {
+      publicAPI.modified();
+    }
 
     const numberOfValidInputs = model.currentValidInputs.length;
     if (numberOfValidInputs <= 0) {
@@ -717,17 +730,74 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     return true;
   };
 
+  // Uniforms that depend only on the slab, the inputs and the slice polygon,
+  // which all rebuild the buffers when they change
+  function setGeometryUniforms(program, cabo) {
+    if (program.isUniformUsed('slabThickness')) {
+      // The march stops where it leaves the image; an infinite thickness
+      // would turn the shader's step count into NaN.
+      program.setUniformf(
+        'slabThickness',
+        Math.min(model.renderable.getSlabThickness(), 1e30)
+      );
+    }
+    if (program.isUniformUsed('spacing')) {
+      program.setUniform3fv(
+        'spacing',
+        model.currentValidInputs[0].imageData.getSpacing()
+      );
+    }
+    if (program.isUniformUsed('slabType')) {
+      program.setUniformi('slabType', model.renderable.getSlabType());
+    }
+    if (program.isUniformUsed('slabTrapezoid')) {
+      program.setUniformi(
+        'slabTrapezoid',
+        model.renderable.getSlabTrapezoidIntegration()
+      );
+    }
+
+    const shiftScaleEnabled = cabo.getCoordShiftAndScaleEnabled();
+    const inverseShiftScaleMatrix = shiftScaleEnabled
+      ? cabo.getInverseShiftAndScaleMatrix()
+      : null;
+
+    // Set per-input world->texture matrices
+    for (let i = 0; i < model.currentValidInputs.length; i++) {
+      const uniformName = `WCTCMatrix${i}`;
+      if (program.isUniformUsed(uniformName)) {
+        const imageData = model.currentValidInputs[i].imageData;
+        const dim = imageData.getDimensions();
+        const extent = imageData.getExtent();
+        mat4.copy(model.tmpMat4, imageData.getIndexToWorld());
+        mat4.translate(model.tmpMat4, model.tmpMat4, [
+          extent[0] - 0.5,
+          extent[2] - 0.5,
+          extent[4] - 0.5,
+        ]);
+        mat4.scale(model.tmpMat4, model.tmpMat4, dim);
+        mat4.invert(model.tmpMat4, model.tmpMat4);
+        if (inverseShiftScaleMatrix) {
+          mat4.multiply(model.tmpMat4, model.tmpMat4, inverseShiftScaleMatrix);
+        }
+        program.setUniformMatrix(uniformName, model.tmpMat4);
+      }
+    }
+
+    if (program.isUniformUsed('vboScaling')) {
+      program.setUniform3fv('vboScaling', cabo.getCoordScale() ?? [1, 1, 1]);
+    }
+  }
+
   publicAPI.setMapperShaderParameters = (cellBO, ren, actor) => {
     const program = cellBO.getProgram();
-    const firstImageData = model.currentValidInputs[0].imageData;
-
-    if (
-      cellBO.getCABO().getElementCount() &&
-      (model.VBOBuildTime.getMTime() >
+    const rebuilt =
+      model.VBOBuildTime.getMTime() >
         cellBO.getAttributeUpdateTime().getMTime() ||
-        cellBO.getShaderSourceTime().getMTime() >
-          cellBO.getAttributeUpdateTime().getMTime())
-    ) {
+      cellBO.getShaderSourceTime().getMTime() >
+        cellBO.getAttributeUpdateTime().getMTime();
+
+    if (cellBO.getCABO().getElementCount() && rebuilt) {
       // Set the plane vertex attributes
       if (program.isAttributeUsed('vertexWC')) {
         if (
@@ -771,8 +841,6 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       cellBO.getAttributeUpdateTime().modified();
     }
 
-    // Reslice mappers share their programs, so set every uniform on each draw
-
     // Set the 3D texture
     model.scalarTextures.forEach((scalarTexture, component) => {
       program.setUniformi(
@@ -780,59 +848,10 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         scalarTexture.getTextureUnit()
       );
     });
-    if (program.isUniformUsed('slabThickness')) {
-      // The march stops where it leaves the image; an infinite thickness
-      // would turn the shader's step count into NaN.
-      program.setUniformf(
-        'slabThickness',
-        Math.min(model.renderable.getSlabThickness(), 1e30)
-      );
-    }
-    if (program.isUniformUsed('spacing')) {
-      program.setUniform3fv('spacing', firstImageData.getSpacing());
-    }
-    if (program.isUniformUsed('slabType')) {
-      program.setUniformi('slabType', model.renderable.getSlabType());
-    }
-    if (program.isUniformUsed('slabTrapezoid')) {
-      program.setUniformi(
-        'slabTrapezoid',
-        model.renderable.getSlabTrapezoidIntegration()
-      );
-    }
 
-    const shiftScaleEnabled = cellBO.getCABO().getCoordShiftAndScaleEnabled();
-    const inverseShiftScaleMatrix = shiftScaleEnabled
-      ? cellBO.getCABO().getInverseShiftAndScaleMatrix()
-      : null;
-
-    // Set per-input world->texture matrices
-    for (let i = 0; i < model.currentValidInputs.length; i++) {
-      const uniformName = `WCTCMatrix${i}`;
-      if (program.isUniformUsed(uniformName)) {
-        const imageData = model.currentValidInputs[i].imageData;
-        const dim = imageData.getDimensions();
-        const extent = imageData.getExtent();
-        mat4.copy(model.tmpMat4, imageData.getIndexToWorld());
-        mat4.translate(model.tmpMat4, model.tmpMat4, [
-          extent[0] - 0.5,
-          extent[2] - 0.5,
-          extent[4] - 0.5,
-        ]);
-        mat4.scale(model.tmpMat4, model.tmpMat4, dim);
-        mat4.invert(model.tmpMat4, model.tmpMat4);
-        if (inverseShiftScaleMatrix) {
-          mat4.multiply(model.tmpMat4, model.tmpMat4, inverseShiftScaleMatrix);
-        }
-        program.setUniformMatrix(uniformName, model.tmpMat4);
-      }
-    }
-
-    if (program.isUniformUsed('vboScaling')) {
-      program.setUniform3fv(
-        'vboScaling',
-        cellBO.getCABO().getCoordScale() ?? [1, 1, 1]
-      );
+    if (rebuilt || lastMappers.get(program.getHandle()) !== publicAPI) {
+      lastMappers.set(program.getHandle(), publicAPI);
+      setGeometryUniforms(program, cellBO.getCABO());
     }
 
     // Depth request
@@ -1004,42 +1023,27 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
 
       const { tangent1, tangent2 } = computeSliceTangents(slicePlane);
 
-      // Set per-input tangent vectors (transformed to each input's texture space)
-      for (let i = 0; i < model.currentValidInputs.length; i++) {
-        const imageData = model.currentValidInputs[i].imageData;
-        const { tangent1: inputT1, tangent2: inputT2 } =
-          computeInputOutlineBasis(
-            imageData,
-            tangent1,
-            tangent2,
-            model._tmpTexelSize
-          );
-
-        const t1Name = `outlineTangent1_${i}`;
-        const t2Name = `outlineTangent2_${i}`;
-        if (program.isUniformUsed(t1Name)) {
-          program.setUniform3fv(t1Name, inputT1);
-        }
-        if (program.isUniformUsed(t2Name)) {
-          program.setUniform3fv(t2Name, inputT2);
-        }
-      }
-
-      // Normalize by the finest axis so outlines respect anisotropic spacing
-      // without becoming visually thicker on coarse axes.
-      for (let i = 0; i < model.currentValidInputs.length; i++) {
-        const uniformName = `texelSize${i}`;
-        if (program.isUniformUsed(uniformName)) {
-          const imageData = model.currentValidInputs[i].imageData;
-          const { texelSize } = computeInputOutlineBasis(
-            imageData,
-            tangent1,
-            tangent2,
-            model._tmpTexelSize
-          );
-          program.setUniform3fv(uniformName, texelSize);
-        }
-      }
+      // Set the tangent vectors and the texel size of each input, in its own
+      // texture space. The size is normalized by the finest axis so outlines
+      // respect anisotropic spacing without becoming visually thicker on
+      // coarse axes.
+      model.currentValidInputs.forEach(({ imageData }, i) => {
+        const basis = computeInputOutlineBasis(
+          imageData,
+          tangent1,
+          tangent2,
+          model._tmpTexelSize
+        );
+        [
+          [`outlineTangent1_${i}`, basis.tangent1],
+          [`outlineTangent2_${i}`, basis.tangent2],
+          [`texelSize${i}`, basis.texelSize],
+        ].forEach(([name, value]) => {
+          if (program.isUniformUsed(name)) {
+            program.setUniform3fv(name, value);
+          }
+        });
+      });
     }
   };
 

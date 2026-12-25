@@ -13,9 +13,11 @@ import vtkGlyph3DMapper from 'vtk.js/Sources/Rendering/Core/Glyph3DMapper';
 import vtkImageCPRMapper from 'vtk.js/Sources/Rendering/Core/ImageCPRMapper';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkImageMapper from 'vtk.js/Sources/Rendering/Core/ImageMapper';
+import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkMapper2D from 'vtk.js/Sources/Rendering/Core/Mapper2D';
+import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkSphereSource from 'vtk.js/Sources/Filters/Sources/SphereSource';
@@ -72,6 +74,13 @@ const createMeshes = () => [
 ];
 const createSlices = () => [createImage(1, 29), createImage(3, 31)];
 const createVolumes = () => [createImage(1, 29), createImage(1, 31)];
+// Two images that differ only in their place and share their scalars.
+const createMovedImages = () => {
+  const [image, moved] = createVolumes();
+  moved.setOrigin(0.2, 0.1, 0);
+  moved.getPointData().setScalars(image.getPointData().getScalars());
+  return [image, moved];
+};
 
 const PROPS = {
   'a mesh': [vtkActor, vtkMapper, createMeshes],
@@ -99,6 +108,27 @@ const PROPS = {
       mapper.setCenterlineData(createPolyLine([0.3, 0.3, 0, 0.3, 0.3, 0.7]));
       mapper.setUseUniformOrientation(true);
       mapper.setWidth(0.6);
+    },
+  ],
+  'an image on a slice polygon': [
+    vtkImageSlice,
+    vtkImageResliceMapper,
+    createMovedImages,
+    (mapper, port) => {
+      mapper.setInputConnection(port);
+      mapper.setSlicePolyData(createSquare(0.7));
+    },
+  ],
+  'the second image of a slice': [
+    vtkImageSlice,
+    vtkImageResliceMapper,
+    createMovedImages,
+    (mapper, port) => {
+      mapper.setInputData(createImage(1, 37));
+      mapper.addInputConnection(port);
+      mapper.setSlicePlane(
+        vtkPlane.newInstance({ origin: [0.35, 0.35, 0.35], normal: [0, 0, 1] })
+      );
     },
   ],
   'a volume': [vtkVolume, vtkVolumeMapper, createVolumes],
