@@ -918,9 +918,11 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
         return true;
       }
       // Pass-through data can predate this request, and a writer's output
-      // may have no modification time at all.
+      // may have no modification time at all. What a listener changes during
+      // the request is newer than its start, and than the output if that was
+      // complete before.
       const mt = isTracked
-        ? Math.max(output.getMTime(), dataComputeTime)
+        ? Math.max(output.getMTime(), requestTime)
         : dataComputeTime;
       if (mt < localMTime) {
         return true;
@@ -1019,6 +1021,10 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       !publicAPI.isDeleted() &&
       publicAPI.shouldUpdate()
     ) {
+      // Before the request, because a listener can run a producer again
+      const producerRequests = ins.map((_, port) =>
+        outputPortReaders.get(model.inputConnection[port])?.getRequestTime()
+      );
       // Set first, so that a filter that requestData() updates downstream
       // records this request as the one that it used.
       requestTime = ++globalMTime;
@@ -1034,9 +1040,7 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
         lastInputs = ins.map((input) =>
           input && typeof input === 'object' ? new WeakRef(input) : input
         );
-        lastProducerRequests = ins.map((_, port) =>
-          outputPortReaders.get(model.inputConnection[port])?.getRequestTime()
-        );
+        lastProducerRequests = producerRequests;
       }
     }
   };
