@@ -85,6 +85,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   }
 
   let pendingRender = null;
+  let releaseCount = 0;
 
   function cancelPendingRender() {
     pendingRender?.unsubscribe();
@@ -125,7 +126,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     vtkWarningMacro(`WebGPU device lost (${reason}): ${message}`);
 
     publicAPI.releaseGraphicsResources();
-    const recoveryGeneration = model.deviceGeneration;
+    const releasesBefore = releaseCount;
     publicAPI.invokeDeviceLost({
       reason,
       message,
@@ -133,11 +134,13 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     });
 
     // The configuration releases a device that it loses. Thus a new
-    // initialization requests a replacement. A destroyed device is deliberate
-    // and stays gone.
+    // initialization requests a replacement, from another configuration if a
+    // listener set one. A destroyed device is deliberate and stays gone, and so
+    // is a release by a listener.
     if (
       reason !== 'destroyed' &&
-      recoveryGeneration === model.deviceGeneration
+      !model.deleted &&
+      releasesBefore === releaseCount
     ) {
       queueRenderAfterInitialization();
       publicAPI.initialize();
@@ -452,6 +455,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   };
 
   publicAPI.releaseGraphicsResources = () => {
+    releaseCount += 1;
     // A shared configuration may still complete after this window lets it go.
     model.deviceGeneration += 1;
     cancelPendingRender();

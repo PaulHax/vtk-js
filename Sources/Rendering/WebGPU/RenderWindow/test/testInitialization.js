@@ -331,6 +331,30 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'draws with the configuration that a device loss listener sets',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, view } = createConeScene(gc);
+    const expected = await renderAndCapture(renderWindow, view);
+    const replacement = vtkWebGPUConfiguration.newInstance();
+    onTestFinished(() => {
+      replacement.finalize();
+      replacement.delete();
+    });
+    view.onDeviceLost(() => view.setWebGPUConfiguration(replacement));
+
+    allowLogs('warn', /WebGPU device lost/);
+    const capture = view.captureNextImage();
+    view
+      .getDevice()
+      .invokeDeviceLost({ info: { reason: 'unknown', message: 'simulated' } });
+    expect(await capture).toBe(expected);
+    expect(view.getDevice().getHandle()).toBe(replacement.getDevice());
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'resolves a pending initialization to false when the view is deleted',
   async () => {
     const configuration = vtkWebGPUConfiguration.newInstance();
