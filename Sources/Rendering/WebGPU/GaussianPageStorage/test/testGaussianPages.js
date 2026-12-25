@@ -11,6 +11,7 @@ import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import {
   capture,
+  countLitPixels,
   lookDownZ,
   replaceDevice,
   rgbaAt,
@@ -21,6 +22,7 @@ import vtkWebGPUGaussianPageStorage, {
   TUPLE_BYTES,
 } from 'vtk.js/Sources/Rendering/WebGPU/GaussianPageStorage';
 import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 96;
@@ -260,6 +262,43 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(created).not.toContain('gaussianPages');
       // Only the ordered subset is drawn.
       expect(rgbaAt(result, ...LEFT).slice(0, 3)).toEqual([0, 0, 0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU page order draws only while all of its pages are allocated',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const { storage, a, b } = scene;
+      const order = gc.registerResource(
+        vtkDataArray.newInstance({
+          values: Uint32Array.of(a * PAGE_TUPLES, b * PAGE_TUPLES),
+        })
+      );
+      scene.mapper.setPreparedPointPages({ storage, order });
+      const drawn = await capture(scene);
+      expect(rgbaAt(drawn, ...LEFT)[0]).toBeGreaterThan(200);
+      expect(rgbaAt(drawn, ...RIGHT)[2]).toBeGreaterThan(200);
+
+      // Pages that the order does not use come and go.
+      const other = storage.allocatePage();
+      expect((await capture(scene)).data).toEqual(drawn.data);
+      storage.releasePage(other);
+      expect((await capture(scene)).data).toEqual(drawn.data);
+
+      // Without one of its pages, the order draws nothing of the other either.
+      allowLogs('error', /must reference allocated pages/);
+      storage.releasePage(b);
+      expect(countLitPixels(await capture(scene))).toBe(0);
+
+      expect(storage.allocatePage()).toBe(b);
+      storage.setPageOrigin(b, [0.75, 0, 0]);
+      expect((await capture(scene)).data).toEqual(drawn.data);
     } finally {
       gc.releaseResources();
     }

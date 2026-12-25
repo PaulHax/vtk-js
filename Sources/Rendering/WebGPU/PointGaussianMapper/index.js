@@ -124,7 +124,8 @@ function slotsWithin(slots, within) {
   );
 }
 
-function validateOrder(device, storage, order) {
+// The pages that hold the slots of an order.
+function pagesOfOrder(device, storage, order) {
   const slots = order.getData();
   if (!(slots instanceof Uint32Array) || order.getNumberOfComponents() !== 1) {
     throw new Error('Prepared page order requires one-component Uint32 slots.');
@@ -139,13 +140,16 @@ function validateOrder(device, storage, order) {
     );
   }
   const pageTuples = storage.getPageTupleCount();
-  const allocated = storage.getAllocationByReference();
+  const seen = new Uint8Array(storage.getPageCount());
+  const pages = [];
   for (let i = 0; i < slots.length; i++) {
-    // Slots past the last page read undefined.
-    if (!allocated[Math.floor(slots[i] / pageTuples)]) {
-      throw new Error('Prepared page order must reference allocated pages.');
+    const page = Math.floor(slots[i] / pageTuples);
+    if (!seen[page]) {
+      seen[page] = 1;
+      pages.push(page);
     }
   }
+  return pages;
 }
 
 function requireDistanceRange(range) {
@@ -222,8 +226,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   // Prepared pages bind caller-owned tuple storage; the mapper never writes
   // or destroys it.
   let pageStorage = null;
-  // What the order was last checked against: allocation changes recheck it
-  // without uploading it again.
+  // The pages that the order draws, and the order they were read from.
+  let orderPages = null;
   let checkedOrderKey = null;
   let rangesKey = null;
   let drawRanges = null;
@@ -504,7 +508,6 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   function updateData(mapper, poly, attributes) {
     const { count, points, opacity, color } = attributes;
     const compact =
-      mapper.isA('vtkPointSpriteMapper') &&
       mapper.getScaleFactor() === 0 &&
       points.getNumberOfComponents() === 3 &&
       !opacity &&
@@ -992,13 +995,17 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       drawCount = sortResult.count;
       useOrder = true;
     } else if (order) {
-      // Allocation changes recheck the order; only order changes upload it.
-      const nextCheckKey = [...objectKey(storage), ...objectKey(order)];
-      if (!sameKey(nextCheckKey, checkedOrderKey)) {
-        validateOrder(model.device, storage, order);
-        checkedOrderKey = nextCheckKey;
-      }
       const nextOrderKey = objectKey(order);
+      if (!sameKey(nextOrderKey, checkedOrderKey)) {
+        orderPages = pagesOfOrder(model.device, storage, order);
+        checkedOrderKey = nextOrderKey;
+      }
+      // Pages can be released while the order stays. Pages past the last one
+      // read undefined.
+      const allocated = storage.getAllocationByReference();
+      if (!orderPages.every((page) => allocated[page])) {
+        throw new Error('Prepared page order must reference allocated pages.');
+      }
       if (!sameKey(nextOrderKey, orderKey)) {
         const slots = order.getData();
         setStorageData(

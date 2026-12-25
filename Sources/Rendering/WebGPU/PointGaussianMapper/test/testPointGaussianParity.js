@@ -345,6 +345,36 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU uploads 16 bytes for a fixed-size point with a mapped color',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const polyData = createPolyData(gc, [0, 0, 0], [255, 0, 0]);
+      const scene = await createScene(
+        gc,
+        'WebGPU',
+        polyData,
+        { emissive: false, scaleFactor: 0 },
+        true
+      );
+      scene.actor.getProperty().setPointSize(9);
+      expect(renderBytes(scene).splatData).toBe(16);
+      const compact = await capture(scene);
+      expect(rgbaAt(compact, CENTER, CENTER)[0]).toBeGreaterThan(180);
+
+      // Points with an opacity of their own draw the same picture from the
+      // tuples of splats.
+      pointArray(gc, polyData, 'density', 1, [1]);
+      scene.mapper.setOpacityArray('density');
+      expect(renderBytes(scene).splatData).toBe(64);
+      expect((await capture(scene)).data).toEqual(compact.data);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU draws the points of the verts cells',
   async () => {
     const gc = testUtils.createGarbageCollector();
