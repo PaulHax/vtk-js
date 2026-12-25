@@ -18,14 +18,6 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
     model.glyphInstances = val;
   };
 
-  publicAPI.updateBuffers = () => {
-    superClass.updateBuffers();
-    // Each glyph repeats the same line offsets as a nonglyph mapper.
-    publicAPI.setNumberOfInstances(
-      model.glyphInstances * model.numberOfInstances
-    );
-  };
-
   publicAPI.computePipelineHash = () => {
     superClass.computePipelineHash();
     if (model.renderable.getColorArray()) {

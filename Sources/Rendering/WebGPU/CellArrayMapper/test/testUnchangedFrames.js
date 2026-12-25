@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
@@ -716,6 +716,150 @@ webgpuIt(
         await prepare(() => polyData.getPoints().modified(), GREEN)
       ).toEqual(['inputs', 'vertices', 'pipeline']);
       expect(await prepare(() => {}, GREEN)).toEqual([]);
+    });
+  }
+);
+
+webgpuIt('WebGPU glyphs fill their uniforms only after an edit', async () => {
+  await withScene({ texture: false }, async (scene) => {
+    const { gc, actor, camera } = scene;
+    const points = gc.registerResource(vtkPolyData.newInstance());
+    points.getPoints().setData(Float32Array.of(-0.5, 0, 0, 0.5, 0, 0), 3);
+    const mapper = gc.registerResource(vtkGlyph3DMapper.newInstance());
+    mapper.setInputData(points, 0);
+    mapper.setInputData(scene.polyData, 1);
+    mapper.setScaling(false);
+    actor.setMapper(mapper);
+    const property = actor.getProperty();
+    const reads = new Set();
+    actor.setProperty(recordReads(property, reads));
+    const fillsUniforms = async (edit, expected) => {
+      edit();
+      reads.clear();
+      expectRGB(await scene.rgbAt(), expected);
+      return reads.has('getRoughness');
+    };
+
+    expect(await fillsUniforms(() => {}, RED)).toBe(true);
+    expect(await fillsUniforms(() => {}, RED)).toBe(false);
+    expect(await fillsUniforms(() => camera.azimuth(5), RED)).toBe(false);
+    const setGreen = () => property.setColor(0, 1, 0);
+    expect(await fillsUniforms(setGreen, GREEN)).toBe(true);
+    expect(await fillsUniforms(() => {}, GREEN)).toBe(false);
+  });
+});
+
+webgpuIt(
+  'WebGPU meshes keep their cell colors in the same buffer over a selection and new points',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const { polyData, mapper, renderer, view } = scene;
+      const colors = vtkDataArray.newInstance({
+        name: 'Colors',
+        numberOfComponents: 3,
+        values: new Uint8Array(3 * polyData.getNumberOfCells()),
+      });
+      fill(colors, RED);
+      polyData.getCellData().setScalars(colors);
+      mapper.setScalarModeToUseCellData();
+      mapper.setColorModeToDirectScalars();
+      const createBuffer = vi.spyOn(
+        view.getDevice().getHandle(),
+        'createBuffer'
+      );
+      onTestFinished(() => createBuffer.mockRestore());
+      const countColorBuffers = () =>
+        createBuffer.mock.calls.filter(([{ label }]) =>
+          label?.includes('cellColorSSBO')
+        ).length;
+      await expectFrames(scene, RED);
+      expect(countColorBuffers()).toBe(1);
+
+      const selector = view.getSelector();
+      selector.setFieldAssociation(FieldAssociations.FIELD_ASSOCIATION_CELLS);
+      const [selection] = await selector.selectAsync(renderer, 9, 9, 9, 9);
+      expect(selection.getProperties().prop).toBe(scene.actor);
+      await expectFrames(scene, RED);
+      expect(countColorBuffers()).toBe(1);
+
+      polyData.getPoints().modified();
+      await expectFrames(scene, RED);
+      expect(countColorBuffers()).toBe(1);
+
+      fill(colors, GREEN);
+      await expectFrames(scene, GREEN);
+      expect(countColorBuffers()).toBe(2);
+    });
+  }
+);
+
+webgpuIt('WebGPU meshes without field data show RGB cell colors', async () => {
+  await withScene({ texture: false }, async (scene) => {
+    const { polyData, mapper } = scene;
+    const colors = vtkDataArray.newInstance({
+      name: 'Colors',
+      numberOfComponents: 3,
+      values: new Uint8Array(3 * polyData.getNumberOfCells()),
+    });
+    fill(colors, GREEN);
+    polyData.getCellData().setScalars(colors);
+    polyData.setFieldData(null);
+    mapper.setScalarModeToUseCellData();
+    mapper.setColorModeToDirectScalars();
+    await expectFrames(scene, GREEN);
+  });
+});
+
+webgpuIt.each([
+  ['cell', 'data set'],
+  ['cell', 'cell data'],
+  ['cell', 'mapper'],
+  ['named point', 'data set'],
+  ['named point', 'point data'],
+  ['named point', 'mapper'],
+])(
+  'WebGPU meshes show RGBA %s colors edited in place after modified() of the %s',
+  async (kind, name) => {
+    await withScene({ texture: false }, async (scene) => {
+      const { polyData, mapper } = scene;
+      const cellData = polyData.getCellData();
+      const pointData = polyData.getPointData();
+      const isCell = kind === 'cell';
+      const count = isCell
+        ? polyData.getNumberOfCells()
+        : polyData.getNumberOfPoints();
+      const values = new Uint8Array(4 * count);
+      const paint = (rgb) => {
+        for (let i = 0; i < values.length; i += 4) {
+          values.set([...rgb, 255], i);
+        }
+      };
+      paint(RED);
+      const colors = vtkDataArray.newInstance({
+        name: 'Colors',
+        numberOfComponents: 4,
+        values,
+      });
+      if (isCell) {
+        cellData.setScalars(colors);
+        mapper.setScalarModeToUseCellData();
+      } else {
+        pointData.addArray(colors);
+        mapper.setScalarModeToUsePointData();
+        mapper.setColorByArrayName('Colors');
+      }
+      mapper.setColorModeToDirectScalars();
+      await expectFrames(scene, RED);
+
+      paint(GREEN);
+      const edited = {
+        'data set': polyData,
+        'cell data': cellData,
+        'point data': pointData,
+        mapper,
+      };
+      edited[name].modified();
+      await expectFrames(scene, GREEN);
     });
   }
 );

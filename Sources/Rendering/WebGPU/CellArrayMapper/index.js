@@ -632,6 +632,24 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       return;
     }
 
+    // The vertex input is also built again for a selection and after it, for new
+    // points and for a new buffer shift. Unsigned char RGBA scalars are the colors
+    // themselves, so an edit in place can show in the time of the data set or the
+    // mapper only.
+    const inputs = [model.device, c.getMTime()];
+    const isInputArray = [
+      model.currentInput.getPointData(),
+      model.currentInput.getCellData(),
+      model.currentInput.getFieldData(),
+    ].some((data) => data?.getArrays().includes(c));
+    if (isInputArray) {
+      inputs.push(model.inputMTime, model.renderable.getMTime());
+    }
+    if (model._cellColorSSBO && sameValues(model.cellColorInputs, inputs)) {
+      return;
+    }
+    model.cellColorInputs = inputs;
+
     if (!model._cellColorSSBO) {
       model._cellColorSSBO = vtkWebGPUStorageBuffer.newInstance({
         label: 'cellColorSSBO',
@@ -1043,6 +1061,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   publicAPI.releaseGraphicsResources = () => {
     model.textureInputs.current.length = 0;
     model.vertexInputs.current.length = 0;
+    model.cellColorInputs.length = 0;
     model.encoderStates = new WeakMap();
     model.drawRecord = null;
     superReleaseGraphicsResources();
@@ -1358,7 +1377,14 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   publicAPI.updateBuffers = () => {
     refreshBuffers();
 
-    const actor = model.WebGPUActor.getRenderable();
+    // Two copies for each step of the shader, which has a 32 bit line width.
+    const property = model.WebGPUActor.getRenderable().getProperty();
+    const lineInstances = publicAPI.haveWideLines()
+      ? 2 * Math.ceil(Math.fround(property.getLineWidth()))
+      : 1;
+    // A new count changes the time of this mapper, so it comes before the UBO.
+    publicAPI.setNumberOfInstances(model.glyphInstances * lineInstances);
+
     publicAPI.updateUBO();
     publicAPI.updateSkinSSBO();
     // The skin or cell color SSBO of this mapper. An SSBO that an other
@@ -1368,13 +1394,6 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       model.SSBO = internalSSBO;
     }
     model._internalSSBO = internalSSBO;
-    if (publicAPI.haveWideLines()) {
-      // two copies for each step of the shader, which has a 32 bit line width
-      const lineWidth = Math.fround(actor.getProperty().getLineWidth());
-      publicAPI.setNumberOfInstances(2 * Math.ceil(lineWidth));
-    } else {
-      publicAPI.setNumberOfInstances(1);
-    }
   };
 }
 
@@ -1401,6 +1420,8 @@ const DEFAULT_VALUES = {
   // that replaces updateBuffers must turn this off, because only the
   // updateBuffers of this class drops the pipelines of older buffers.
   comparesInputs: true,
+  // The number of glyphs. Each one repeats the copies of a wide line.
+  glyphInstances: 1,
 };
 
 // ----------------------------------------------------------------------------
@@ -1548,6 +1569,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.contextParent = null;
   model.textureInputs = { current: [], next: [] };
   model.vertexInputs = { current: [], next: [] };
+  // what the cell color SSBO was made from, see updateCellScalarSSBO
+  model.cellColorInputs = [];
   model.inputMTime = undefined;
   // the properties and the selector the material values of the UBO come from
   model.uboProperty = null;
