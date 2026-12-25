@@ -436,3 +436,21 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     gc.releaseResources();
   }
 );
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'vtkPointGaussianMapper frees its own textures while it draws prepared ones',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const tracker = testUtils.trackWebGLObjects();
+    const { mapper, renderWindow, bank, prepared } = makePreparedScene(gc);
+    const withBoth = tracker.count();
+    mapper.setPreparedPointTextures(prepared);
+    renderWindow.render();
+    expect(tracker.count(), 'positions, colours and order').toBe(withBoth - 3);
+    mapper.setPreparedPointTextures(null);
+    renderWindow.render();
+    expect(tracker.count()).toBe(withBoth);
+    bank.release();
+    gc.releaseResources();
+  }
+);

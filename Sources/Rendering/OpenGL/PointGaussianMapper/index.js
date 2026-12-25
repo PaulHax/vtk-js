@@ -964,6 +964,8 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
       });
     }
     if (prepared) {
+      dataTextures.release();
+      textureSources.clear();
       model.layout.floatColors = true;
       model.layout.radius = true;
       model.layout.rotation = true;
