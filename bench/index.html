@@ -1,0 +1,172 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width" />
+<title>running</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; color: #1b1b1b; background: #fff; }
+  table { border-collapse: collapse; margin: 12px 0; }
+  th, td { padding: 2px 10px; text-align: right; border-bottom: 1px solid #ddd; }
+  th:first-child, td:first-child, td:last-child, th:last-child { text-align: left; }
+  .slow { background: #ffd9d6; } .fast { background: #dcf3df; } .warn { color: #b00020; font-weight: 600; }
+  iframe { border: 1px solid #ccc; width: 420px; height: 240px; }
+  figure { display: inline-block; margin: 4px 12px 4px 0; } figure img { width: 200px; display: block; }
+  textarea { width: 100%; height: 120px; }
+</style>
+<h1>vtk.js: base against new</h1>
+<p id="info"></p>
+<p id="status"></p>
+<iframe id="stage"></iframe>
+<div id="tables"></div>
+<div id="pictures"></div>
+<textarea id="report" readonly placeholder="The report as text"></textarea>
+<script type="module">
+  const $ = (id) => document.getElementById(id);
+  const query = new URLSearchParams(location.search);
+  const api = query.get('api') === 'webgpu' ? 'webgpu' : 'webgl';
+  const repeats = Number(query.get('repeats') ?? 2);
+  const lines = [];
+
+  async function gpuInfo() {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const debug = gl?.getExtension('WEBGL_debug_renderer_info');
+    const webgl = debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : 'none';
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    const i = adapter?.info;
+    return { webgl, webgpu: i ? [i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(' ') : 'none' };
+  }
+
+  // Runs one page and resolves to its result.
+  const run = (tree, k) =>
+    new Promise((resolve, reject) => {
+      const onMessage = ({ data }) => {
+        if (data.progress) $('status').textContent = `${api}, ${tree}, run ${k + 1} of ${repeats}: ${data.progress}`;
+        if (data.result || data.error) {
+          window.removeEventListener('message', onMessage);
+          if (data.error) reject(new Error(data.error));
+          else resolve(data.result);
+        }
+      };
+      window.addEventListener('message', onMessage);
+      const q = new URLSearchParams(query);
+      q.set('api', api);
+      if (k > 0) q.set('pictures', '0');
+      $('stage').src = `dist/${tree}/page.html?${q}`;
+    });
+
+  const best = (runs) => {
+    const out = {};
+    runs.forEach((r) =>
+      Object.entries(r.scenes).forEach(([scene, phases]) => {
+        out[scene] ??= {};
+        if (phases.error) out[scene].error = phases.error;
+        else
+          Object.entries(phases).forEach(([phase, m]) => {
+            const b = (out[scene][phase] ??= { ...m });
+            b.cpu = Math.min(b.cpu, m.cpu);
+            b.total = Math.min(b.total, m.total);
+          });
+      })
+    );
+    return out;
+  };
+
+  const pixels = async (url) => {
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.width, image.height);
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.drawImage(image, 0, 0);
+    return context.getImageData(0, 0, image.width, image.height);
+  };
+
+  async function comparePictures(base, fresh) {
+    const result = {};
+    for (const [scene, pictures] of Object.entries(fresh)) {
+      for (const shot of Object.keys(pictures ?? {})) {
+        const other = base[scene]?.[shot];
+        if (!other) continue;
+        const [a, b] = await Promise.all([pixels(other), pixels(pictures[shot])]);
+        let count = 0;
+        let largest = 0;
+        for (let i = 0; i < b.data.length; i += 4) {
+          const d = Math.max(...[0, 1, 2].map((c) => Math.abs(a.data[i + c] - b.data[i + c])));
+          if (d) count++;
+          largest = Math.max(largest, d);
+        }
+        const isBlank = ({ data }) => data.every((x, i) => x === data[i % 4]);
+        result[`${scene}/${shot}`] = { pixels: count, largest, blank: isBlank(b) ? (isBlank(a) ? 'BLANK IN BOTH' : 'BLANK IN NEW') : '' };
+        if (count) {
+          const row = document.createElement('div');
+          row.innerHTML = `<b>${scene}/${shot}</b>: ${count} pixels differ, by up to ${largest} of 255<br>`;
+          [['base', other], ['new', pictures[shot]]].forEach(([label, url]) => {
+            const figure = document.createElement('figure');
+            figure.innerHTML = `<figcaption>${label}</figcaption>`;
+            const image = new Image();
+            image.src = url;
+            figure.append(image);
+            row.append(figure);
+          });
+          $('pictures').append(row);
+        }
+      }
+    }
+    return result;
+  }
+
+  const differences = (a, b) =>
+    [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])]
+      .filter((k) => (a?.[k] ?? 0) !== (b?.[k] ?? 0))
+      .map((k) => `${k} ${a?.[k] ?? 0}→${b?.[k] ?? 0}`)
+      .join(', ');
+
+  function table(base, fresh) {
+    const t = document.createElement('table');
+    t.innerHTML = '<tr><th>scene / step</th><th>CPU base</th><th>CPU new</th><th>ratio</th><th>frame base</th><th>frame new</th><th>ratio</th><th>GPU calls that differ</th></tr>';
+    const slower = [];
+    for (const scene of Object.keys(fresh)) {
+      if (fresh[scene].error || base[scene]?.error) {
+        lines.push(`${scene}: ERROR base: ${base[scene]?.error ?? '-'} | new: ${fresh[scene].error ?? '-'}`);
+        t.insertAdjacentHTML('beforeend', `<tr class="slow"><td>${scene}</td><td colspan="7">${lines.at(-1).replaceAll('<', '&lt;')}</td></tr>`);
+        continue;
+      }
+      for (const [phase, n] of Object.entries(fresh[scene])) {
+        const b = base[scene]?.[phase];
+        const name = `${scene}/${phase}`;
+        const [cpu, total] = b ? [n.cpu / b.cpu, n.total / b.total] : [NaN, NaN];
+        const slow = b && ((cpu > 1.15 && n.cpu - b.cpu > 0.02) || (total > 1.1 && n.total - b.total > 0.02));
+        const fast = b && (cpu < 0.87 || total < 0.9);
+        if (slow) slower.push(name);
+        const diff = b ? differences(b.counts, n.counts) : 'only in new';
+        const cells = [b?.cpu, n.cpu, cpu.toFixed(2), b?.total, n.total, total.toFixed(2)].map((x) => x ?? '-');
+        t.insertAdjacentHTML('beforeend', `<tr class="${slow ? 'slow' : fast ? 'fast' : ''}"><td>${name}</td>${cells.map((x) => `<td>${x}</td>`).join('')}<td>${diff}</td></tr>`);
+        lines.push(`${name.padEnd(24)} cpu ${cells.slice(0, 3).join(' ').padEnd(22)} frame ${cells.slice(3).join(' ').padEnd(24)}${slow ? ' SLOWER' : ''} ${diff}`);
+      }
+    }
+    $('tables').append(t);
+    return slower;
+  }
+
+  try {
+    const info = await gpuInfo();
+    const commits = await Promise.all(['base', 'new'].map((x) => fetch(`dist/${x}/commit.txt`).then((r) => r.text())));
+    const software = /swiftshader|llvmpipe|software|basic render/i.test(api === 'webgpu' ? info.webgpu : info.webgl);
+    $('info').innerHTML = `WebGL: ${info.webgl}<br>WebGPU: ${info.webgpu}<br>base: ${commits[0]}<br>new: ${commits[1]}${software ? '<br><span class="warn">This is a software renderer, not a GPU.</span>' : ''}`;
+    lines.push(`api ${api}${software ? ' (SOFTWARE RENDERER)' : ''}`, `WebGL ${info.webgl}`, `WebGPU ${info.webgpu}`, `base ${commits[0].trim()}`, `new ${commits[1].trim()}`, '');
+    const runs = { base: [], new: [] };
+    for (let k = 0; k < repeats; k++) for (const tree of ['base', 'new']) runs[tree].push(await run(tree, k));
+    $('stage').remove();
+    const slower = table(best(runs.base), best(runs.new));
+    const pictures = await comparePictures(runs.base[0].pictures, runs.new[0].pictures);
+    lines.push('', 'pictures (pixels that differ, largest difference of 255):');
+    Object.entries(pictures).forEach(([name, p]) => lines.push(`${name.padEnd(24)} ${p.pixels} ${p.largest} ${p.blank}`));
+    lines.push('', slower.length ? `slower than base: ${slower.join(', ')}` : 'nothing is slower than base');
+    $('status').textContent = lines.at(-1);
+    window.benchReport = { api, info, commits, base: best(runs.base), new: best(runs.new), pictures, slower };
+  } catch (error) {
+    lines.push(`FAILED ${error.stack ?? error}`);
+    $('status').textContent = lines.at(-1);
+  }
+  $('report').value = lines.join('\n');
+  document.title = 'done';
+</script>

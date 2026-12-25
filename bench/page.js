@@ -1,0 +1,20 @@
+// One vtk.js tree in an iframe of index.html. Results go to the parent window.
+import { runAll, sceneNames } from './scenes';
+
+const query = new URLSearchParams(window.location.search);
+const names = query.get('scenes')?.split(',').filter(Boolean) ?? sceneNames;
+const send = (message) => window.parent.postMessage(message, '*');
+
+runAll({
+  api: query.get('api') === 'webgpu' ? 'WebGPU' : 'WebGL',
+  names,
+  rounds: Number(query.get('rounds') ?? 2),
+  size: Number(query.get('size') ?? 1200),
+  frames: Number(query.get('frames') ?? 20),
+  points: Number(query.get('points') ?? 300000),
+  pictures: query.get('pictures') !== '0',
+  progress: (scene) => send({ progress: scene }),
+}).then(
+  (result) => send({ result }),
+  (error) => send({ error: String(error?.stack ?? error) })
+);
