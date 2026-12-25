@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import 'vtk.js/Sources/Rendering/Profiles/Volume';
@@ -45,7 +45,7 @@ async function createScene(gc, context) {
     renderWindow.render();
     return testUtils.getImageDataFromURI(await image);
   };
-  return { view, addRenderer, capture };
+  return { view, interactor, addRenderer, capture };
 }
 
 // Shows a square of `height` world units around the origin.
@@ -169,6 +169,73 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         colors.map((rgb) => [...rgb, 1].map((v) => 255 * v))
       );
     } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+// A volume that reaches past every edge of the view, cast at a tenth of the
+// size while the interactor animates.
+async function createAnimatedScene(gc, context) {
+  const { addRenderer, ...scene } = await createScene(gc, context);
+  const renderer = addRenderer({ background: [0, 0, 1] });
+  lookAtOrigin(renderer, 6);
+  const volume = createSolidVolume(gc, [1, 0, 0]);
+  volume.getMapper().setAutoAdjustSampleDistances(true);
+  volume.getMapper().setInitialInteractionScale(100);
+  renderer.addVolume(volume);
+  return { ...scene, renderer, volume };
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a volume that fills the view reaches its edges while it is cast small',
+  async (context) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { interactor, capture } = await createAnimatedScene(gc, context);
+      interactor.requestAnimation('test');
+      const { data } = await capture();
+      interactor.cancelAnimation('test', true);
+      const colors = new Set(new Uint32Array(data.buffer));
+      expect(Array.from(colors)).toEqual([0xff0000ff]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'an animation draws every frame after its only volume is removed',
+  async (context) => {
+    const gc = testUtils.createGarbageCollector();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const nextFrame = () =>
+      new Promise((resolve) => {
+        requestAnimationFrame(resolve);
+      });
+    try {
+      const { view, interactor, renderer, volume } = await createAnimatedScene(
+        gc,
+        context
+      );
+      interactor.requestAnimation('test');
+      await nextFrame();
+      renderer.removeVolume(volume);
+      await nextFrame();
+
+      // The next frame starts with an update of the frame rate.
+      now.mockReturnValue(3000);
+      renderer.setBackground(0, 1, 0);
+      await nextFrame();
+      const canvas = document.createElement('canvas');
+      const pixels = canvas.getContext('2d');
+      pixels.drawImage(view.getCanvas(), 0, 0);
+      expect(Array.from(pixels.getImageData(9, 9, 1, 1).data)).toEqual([
+        0, 255, 0, 255,
+      ]);
+      interactor.cancelAnimation('test', true);
+    } finally {
+      now.mockRestore();
       gc.releaseResources();
     }
   }

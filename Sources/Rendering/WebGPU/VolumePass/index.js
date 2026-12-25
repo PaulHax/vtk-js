@@ -112,8 +112,13 @@ fn main(
 {
   var output: fragmentOutput;
 
+  // Past the last texel of the ray cast image the texture is empty.
+  let halfTexel = vec2<f32>(0.5) /
+    vec2<f32>(textureDimensions(volumePassColorTexture));
+  let coord = min(mapperUBO.tscale * input.tcoordVS,
+    mapperUBO.tscale - halfTexel);
   var computedColor: vec4<f32> = textureSample(volumePassColorTexture,
-    volumePassColorTextureSampler, mapperUBO.tscale*input.tcoordVS);
+    volumePassColorTextureSampler, coord);
 
   //VTK::RenderEncoder::Impl
   return output;
@@ -320,7 +325,11 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     if (!model._animationRateSubscription) {
       // when the animation frame rate changes recompute the scale factor
       model._animationRateSubscription = rwi.onAnimationFrameRateUpdate(() => {
-        const firstMapper = model.volumes[0].getRenderable().getMapper();
+        const firstMapper = model.volumes[0]?.getRenderable()?.getMapper();
+        if (!firstMapper) {
+          // The volume left the scene.
+          return;
+        }
         if (firstMapper.getAutoAdjustSampleDistances()) {
           const frate = rwi.getRecentAnimationFrameRate();
           const targetScale =
