@@ -253,10 +253,10 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'vtkPointGaussianMapper keeps its shaders when only the order changes',
-  () => {
+  async () => {
     const gc = testUtils.createGarbageCollector();
     const scene = makeScene(gc);
-    const { mapper, renderWindow } = scene;
+    const { mapper, renderWindow, view } = scene;
     const order = gc.registerResource(orderArray([0, 1]));
     mapper.setPointOrder(order);
     // Read whenever the shaders are built
@@ -267,16 +267,48 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
         return [];
       },
     };
-    renderWindow.render();
+    const ordered = await capture(scene);
     expect(builds).toBeGreaterThan(0);
 
     builds = 0;
     order.setData(Uint32Array.of(1, 0));
-    renderWindow.render();
-    expect(builds).toBe(0);
+    const reversed = await capture(scene);
+    expect(reversed.data).not.toEqual(ordered.data);
+    expect(builds, 'after an edit of the order').toBe(0);
+    mapper.setPointOrder(gc.registerResource(orderArray([0, 1])));
+    expect((await capture(scene)).data).toEqual(ordered.data);
+    expect(builds, 'after another order').toBe(0);
+
     mapper.setSplatShaderCode(DISC);
     renderWindow.render();
     expect(builds).toBeGreaterThan(0);
+
+    const bank = createPointTextureBank(view);
+    [
+      ['pointPositions', 3, [0, 0, 0, 0, 0, 0]],
+      ['pointColors', 4, [1, 0, 0, 1, 0, 0, 1, 1]],
+      ['pointRadius', 3, [0.6, 0.25, 0.3, 0.4, 0.7, 0.2]],
+      ['pointRotation', 4, [1, 0, 0, 0, 1, 0, 0, 0]],
+    ].forEach(([name, components, values]) =>
+      bank.write(name, Float32Array.from(values), components, 2, 0, 2)
+    );
+    bank.write('pointOrder', Uint32Array.of(0, 1), 1, 2, 0, 2);
+    const drawPrepared = () => {
+      mapper.setPreparedPointTextures({
+        window: view,
+        context: view.getContext(),
+        generation: view.getGraphicsResourceGeneration(),
+        maximumId: 1,
+        bind: bank.bind,
+        unbind: bank.unbind,
+      });
+      renderWindow.render();
+    };
+    drawPrepared();
+    builds = 0;
+    drawPrepared();
+    expect(builds, 'after other prepared textures').toBe(0);
+    bank.release();
     gc.releaseResources();
   }
 );

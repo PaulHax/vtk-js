@@ -73,6 +73,51 @@ it('vtkPointGaussianMapper counts the points of its input or prepared pages', ()
   gc.releaseResources();
 });
 
+it('vtkPointGaussianMapper announces a new order and new prepared textures', () => {
+  const mapper = vtkPointGaussianMapper.newInstance();
+  const announced = [];
+  const listen = (name) =>
+    mapper.onModified((instance) => {
+      expect(instance).toBe(mapper);
+      announced.push([name, instance.getMTime()]);
+    });
+  const first = listen('first');
+  listen('second');
+  const order = vtkDataArray.newInstance({ values: Uint32Array.of(0) });
+  const textures = {};
+  [
+    () => mapper.setPointOrder(order),
+    () => mapper.setPreparedPointTextures(textures),
+    () => mapper.setScaleFactor(2),
+  ].forEach((change) => {
+    const before = mapper.getMTime();
+    change();
+    const time = mapper.getMTime();
+    expect(time).toBeGreaterThan(before);
+    expect(announced.splice(0)).toEqual([
+      ['first', time],
+      ['second', time],
+    ]);
+    change();
+    expect(mapper.getMTime(), 'the same value again').toBe(time);
+    expect(announced).toEqual([]);
+  });
+
+  first.unsubscribe();
+  mapper.setPointOrder(null);
+  mapper.setPreparedPointTextures(null);
+  expect(announced.splice(0).map(([name]) => name)).toEqual([
+    'second',
+    'second',
+  ]);
+
+  allowLogs('error', /instance deleted/, 2);
+  mapper.delete();
+  expect(mapper.setPointOrder(order)).toBe(false);
+  mapper.setPreparedPointTextures(textures);
+  expect(announced).toEqual([]);
+});
+
 it('vtkPointGaussianMapper maps colours edited in place once their input is modified', () => {
   const gc = testUtils.createGarbageCollector();
   const polyData = createPolyData(gc, [0, 0, 0], [255, 0, 0]);

@@ -26,12 +26,34 @@ function vtkPointGaussianMapper(publicAPI, model) {
 
   const superClass = { ...publicAPI };
 
+  // A new order and new prepared textures change no shader. They have a time
+  // of their own, because the shaders are built again when that of the mapper
+  // itself changes. getMTime() and onModified() cover both.
+  const orderTime = {};
+  macro.obj(orderTime, { mtime: 0 });
+  macro.set(orderTime, model, ['pointOrder']);
+  publicAPI.setPointOrder = orderTime.setPointOrder;
+  publicAPI.delete = macro.chain(orderTime.delete, superClass.delete);
+  publicAPI.onModified = (callback) => {
+    const subscription = superClass.onModified(callback);
+    if (!subscription) {
+      return null;
+    }
+    const orderSubscription = orderTime.onModified(() => callback(publicAPI));
+    return Object.freeze({
+      unsubscribe() {
+        subscription.unsubscribe();
+        orderSubscription.unsubscribe();
+      },
+    });
+  };
+
   let preparedTextures = null;
   publicAPI.getPreparedPointTextures = () => preparedTextures;
   publicAPI.setPreparedPointTextures = (textures) => {
     if (preparedTextures !== textures) {
       preparedTextures = textures;
-      publicAPI.modified();
+      orderTime.modified();
     }
   };
 
@@ -189,6 +211,7 @@ function vtkPointGaussianMapper(publicAPI, model) {
   publicAPI.getMTime = () =>
     Math.max(
       superClass.getMTime(),
+      orderTime.getMTime(),
       ...[model.scaleFunction, model.scalarOpacityFunction, model.pointOrder]
         .filter(Boolean)
         .map((piecewiseFunction) => piecewiseFunction.getMTime())
