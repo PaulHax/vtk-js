@@ -1,5 +1,5 @@
 // KHR/SPZ basis order. Tuple RGB supplies the constant term.
-const BASIS_COUNT = [
+const BASIS = [
   '-0.4886025119029199 * y',
   '0.4886025119029199 * z',
   '-0.4886025119029199 * x',
@@ -16,13 +16,12 @@ const BASIS_COUNT = [
   '1.445305721320277 * z * (x * x - y * y)',
   '-0.5900435899266435 * x * (x * x - 3.0 * y * y)',
 ];
-const WORDS_PER_SPLAT = [0, 3, 6, 12];
 
 // Sign-extend each packed channel before applying the basis weights.
-export function harmonicsDeclarations(shOrder) {
+export function harmonicsDeclarations(shOrder, wordsPerSplat) {
   const termCount = (shOrder + 1) ** 2 - 1;
   return `
-const harmonicsWords = ${WORDS_PER_SPLAT[shOrder]}u;
+const harmonicsWords = ${wordsPerSplat}u;
 
 fn harmonicCoefficient(base: u32, i: u32) -> f32 {
   let word = splatHarmonics[base + i / 4u];
@@ -37,7 +36,7 @@ fn harmonicsColor(slot: u32, direction: vec3f) -> vec3f {
   let y = unitDirection.y;
   let z = unitDirection.z;
   var basis = array<f32, ${termCount}>(
-    ${BASIS_COUNT.slice(0, termCount).join(',\n    ')}
+    ${BASIS.slice(0, termCount).join(',\n    ')}
   );
   let base = slot * harmonicsWords;
   var rgb = vec3f(0.0);
@@ -55,13 +54,13 @@ fn harmonicsColor(slot: u32, direction: vec3f) -> vec3f {
 
 // Normalize in page space so nonuniform actor scale is accounted for.
 export const harmonicsEvaluation = `  {
-    let firstColumn = 1u + 3u * (index / splatUBO.PageTuples);
+    let firstColumn = 3u * (index / splatUBO.PageTuples);
     let frame = mat3x3f(
       harmonicsFrames[firstColumn].xyz,
       harmonicsFrames[firstColumn + 1u].xyz,
       harmonicsFrames[firstColumn + 2u].xyz
     );
-    let direction = frame * (scPosition - harmonicsFrames[0].xyz);
+    let direction = frame * (scPosition - splatUBO.Eye.xyz);
     output.color = vec4f(
       max(vec3f(0.0), output.color.rgb + harmonicsColor(index, direction)),
       output.color.a

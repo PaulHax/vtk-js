@@ -1,10 +1,6 @@
-import { mat4, vec3 } from 'gl-matrix';
+import { mat3, mat4, vec3 } from 'gl-matrix';
 import macro from 'vtk.js/Sources/macros';
-import {
-  determinant3x3,
-  invert3x3,
-  multiply3x3_mat3,
-} from 'vtk.js/Sources/Common/Core/Math';
+import { multiply3x3_mat3 } from 'vtk.js/Sources/Common/Core/Math';
 import {
   objectKey,
   sameKey,
@@ -12,6 +8,7 @@ import {
 import vtkProp from 'vtk.js/Sources/Rendering/Core/Prop';
 import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
 import {
+  getStorageBufferLimit,
   newStorageArray,
   releaseStorageArray as releaseStorage,
   setStorageArrayData as setStorageData,
@@ -43,6 +40,18 @@ const IMPLICIT_ORDER = Uint32Array.of(0);
 const NO_PAGE_OFFSETS = new Float32Array(4);
 // The node and the frame that used a caller's sorter last.
 const sorterUses = new WeakMap();
+
+function requireStorageSize(device, byteLength, subject) {
+  if (byteLength > getStorageBufferLimit(device)) {
+    throw new Error(`${subject} the WebGPU storage buffer limit.`);
+  }
+}
+
+// Fill in a tag of a shader template.
+const replaceTag = (description, tag, code) =>
+  description.setCode(
+    vtkWebGPUShaderCache.substitute(description.getCode(), tag, code).result
+  );
 
 // Draw ranges as [firstSlot, count] pairs from flat [page, firstTuple, count]
 // triples, which must stay inside allocated pages. Ranges that continue one
@@ -130,15 +139,7 @@ function pagesOfOrder(device, storage, order) {
   if (!(slots instanceof Uint32Array) || order.getNumberOfComponents() !== 1) {
     throw new Error('Prepared page order requires one-component Uint32 slots.');
   }
-  const { limits } = device.getHandle();
-  if (
-    slots.byteLength >
-    Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)
-  ) {
-    throw new Error(
-      'Gaussian point order exceeds the WebGPU storage buffer limit.'
-    );
-  }
+  requireStorageSize(device, slots.byteLength, 'Gaussian point order exceeds');
   const pageTuples = storage.getPageTupleCount();
   const seen = new Uint8Array(storage.getPageCount());
   const pages = [];
@@ -238,7 +239,6 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   let pageOpacitiesKey = null;
   let shDegree = 0;
   let basisKey = null;
-  const lastEye = new Float32Array(4);
   let depthSorter = null;
   // The sorter that wrote the sort result: the mapper's own or the caller's.
   let resultSorter = null;
@@ -284,6 +284,19 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   publicAPI.getDepthSortResult = () => sortResult;
   publicAPI.getDepthSortScratchBytes = () =>
     (resultSorter ?? depthSorter)?.getScratchBytes() ?? 0;
+
+  function forgetOrder() {
+    orderKey = null;
+    checkedOrderKey = null;
+    rangesKey = null;
+    drawRanges = null;
+  }
+
+  // The world position of the origin that the shader places points around.
+  const getPlacementCenter = (actor) =>
+    actor.getCoordinateSystem() === vtkProp.CoordinateSystem.WORLD
+      ? model.WebGPURenderer.getStabilizedCenterByReference()
+      : [0, 0, 0];
 
   function detachPages() {
     if (pageStorage) splatData.setBuffer(null);
@@ -387,21 +400,15 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     // the squared radius of the kernel.
     const powerOpacity = usesPowerOpacity();
     if (powerOpacity) vertex.addOutput('vec2<f32>', 'kernel', 'flat');
-    vertex.setCode(
-      vtkWebGPUShaderCache.substitute(
-        vertex.getCode(),
-        '//VTK::Splat::Kernel',
-        powerOpacity
-          ? ['output.kernel = vec2f(pageOpacity, bound * bound);']
-          : []
-      ).result
+    replaceTag(
+      vertex,
+      '//VTK::Splat::Kernel',
+      powerOpacity ? 'output.kernel = vec2f(pageOpacity, bound * bound);' : ''
     );
-    vertex.setCode(
-      vtkWebGPUShaderCache.substitute(
-        vertex.getCode(),
-        '//VTK::Splat::Color',
-        shDegree ? [harmonicsEvaluation] : []
-      ).result
+    replaceTag(
+      vertex,
+      '//VTK::Splat::Color',
+      shDegree ? harmonicsEvaluation : ''
     );
     const declarations = [
       compactSprites
@@ -415,53 +422,43 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       `const pointPrimitive = ${pointPrimitive};`,
       `const snapPointToPixel = ${snapToPixel};`,
     ];
-    vertex.setCode(
-      vtkWebGPUShaderCache.substitute(
-        vertex.getCode(),
-        '//VTK::Splat::Read',
-        compactSprites
-          ? [
-              'let point = splatData[index];',
-              '  let tuple = SpriteValues(vec4f(point.position, 1.0), vec4f(1.0), vec4f(1.0, 0.0, 0.0, 0.0), unpack4x8unorm(point.rgba));',
-            ]
-          : 'let tuple = splatData[index];'
-      ).result
+    replaceTag(
+      vertex,
+      '//VTK::Splat::Read',
+      compactSprites
+        ? [
+            'let point = splatData[index];',
+            '  let tuple = SpriteValues(vec4f(point.position, 1.0), vec4f(1.0), vec4f(1.0, 0.0, 0.0, 0.0), unpack4x8unorm(point.rgba));',
+          ]
+        : 'let tuple = splatData[index];'
+    );
+    replaceTag(
+      vertex,
+      '//VTK::Splat::Dec',
+      shDegree
+        ? [
+            ...declarations,
+            harmonicsDeclarations(
+              shDegree,
+              pageStorage.getHarmonicsTupleBytes() / 4
+            ),
+          ]
+        : declarations
     );
     const fragment = pipeline.getShaderDescription('fragment');
-    fragment.setCode(
-      vtkWebGPUShaderCache.substitute(
-        fragment.getCode(),
-        '//VTK::Splat::Kernel',
-        `let kernel = ${powerOpacity ? 'input.kernel' : 'vec2f(1.0)'};`
-      ).result
+    replaceTag(
+      fragment,
+      '//VTK::Splat::Kernel',
+      `let kernel = ${powerOpacity ? 'input.kernel' : 'vec2f(1.0)'};`
     );
-    fragment.setCode(
-      vtkWebGPUShaderCache.substitute(
-        fragment.getCode(),
-        '//VTK::Splat::Discard',
-        opaqueSprites
-          ? []
-          : [
-              '  if (computedColor.a <= 0.0 || computedColor.a < splatUBO.AlphaCutoff) { discard; }',
-            ]
-      ).result
+    replaceTag(
+      fragment,
+      '//VTK::Splat::Discard',
+      opaqueSprites
+        ? ''
+        : 'if (computedColor.a <= 0.0 || computedColor.a < splatUBO.AlphaCutoff) { discard; }'
     );
-    vertex.setCode(
-      vtkWebGPUShaderCache.substitute(
-        vertex.getCode(),
-        '//VTK::Splat::Dec',
-        shDegree
-          ? [...declarations, harmonicsDeclarations(shDegree)]
-          : declarations
-      ).result
-    );
-    fragment.setCode(
-      vtkWebGPUShaderCache.substitute(
-        fragment.getCode(),
-        '//VTK::Splat::Dec',
-        declarations
-      ).result
-    );
+    replaceTag(fragment, '//VTK::Splat::Dec', declarations);
   });
 
   // Points or splats uploaded for the current input and order.
@@ -512,7 +509,6 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       points.getNumberOfComponents() === 3 &&
       !opacity &&
       !color.direct;
-    const tupleLength = compact ? COMPACT_SPRITE_TUPLE_LENGTH : TUPLE_LENGTH;
     const verts = poly.getVerts?.();
     const order = mapper.getScaleFactor() === 0 ? null : mapper.getPointOrder();
     const nextOrderKey = [
@@ -521,23 +517,21 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       ...objectKey(verts),
       ...objectKey(order),
     ];
-    const limit = Math.min(
-      model.device.getHandle().limits.maxBufferSize,
-      model.device.getHandle().limits.maxStorageBufferBindingSize
-    );
-    if (count * tupleLength * Float32Array.BYTES_PER_ELEMENT > limit) {
-      throw new Error(
-        'Gaussian tuples exceed the WebGPU storage buffer limit.'
+    const requireTuples = (tupleLength) =>
+      requireStorageSize(
+        model.device,
+        count * tupleLength * Float32Array.BYTES_PER_ELEMENT,
+        'Gaussian tuples exceed'
       );
-    }
+    requireTuples(compact ? COMPACT_SPRITE_TUPLE_LENGTH : TUPLE_LENGTH);
 
     if (!sameKey(nextOrderKey, orderKey)) {
       const indices = instanceOrder(verts, order, count);
-      if (indices && indices.byteLength > limit) {
-        throw new Error(
-          'Gaussian point order exceeds the WebGPU storage buffer limit.'
-        );
-      }
+      requireStorageSize(
+        model.device,
+        indices?.byteLength ?? 0,
+        'Gaussian point order exceeds'
+      );
       setStorageData(
         model.device,
         splatOrder,
@@ -554,15 +548,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       const packed = compact
         ? packCompactSprites(mapper, poly, attributes)
         : null;
-      if (
-        compact &&
-        !packed &&
-        count * TUPLE_LENGTH * Float32Array.BYTES_PER_ELEMENT > limit
-      ) {
-        throw new Error(
-          'Gaussian tuples exceed the WebGPU storage buffer limit.'
-        );
-      }
+      if (!packed) requireTuples(TUPLE_LENGTH);
       const { data, ...packedPlacement } =
         packed ?? packAttributes(mapper, poly, attributes);
       if (compactSprites !== !!packed) {
@@ -586,10 +572,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
   // fourth value. Uploaded only when they change.
   function updatePageOffsets(storage, actor) {
     const actorMatrix = actor.getMatrix();
-    const center =
-      actor.getCoordinateSystem() === vtkProp.CoordinateSystem.WORLD
-        ? model.WebGPURenderer.getStabilizedCenterByReference()
-        : [0, 0, 0];
+    const center = getPlacementCenter(actor);
     // The revision covers the origins.
     const nextKey = [
       ...objectKey(storage),
@@ -628,25 +611,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     }
   }
 
-  // The first vec4 holds the eye. Each page adds three padded columns.
-  // Camera translation alone needs just the first vec4.
-  function uploadPageBases(storage, actor) {
-    const matrix = actor.getMatrix();
-    const actorBasis = [
-      matrix[0],
-      matrix[1],
-      matrix[2],
-      matrix[4],
-      matrix[5],
-      matrix[6],
-      matrix[8],
-      matrix[9],
-      matrix[10],
-    ];
-    const midpoint =
-      actor.getCoordinateSystem() === vtkProp.CoordinateSystem.WORLD
-        ? model.WebGPURenderer.getStabilizedCenterByReference()
-        : [0, 0, 0];
+  function updateHarmonicsEye(actor) {
     const camera = model.WebGPURenderer.getRenderable().getActiveCamera();
     const eyePosition = [...camera.getPositionByReference()];
     // The camera is placed after its model transform, and the page bases start
@@ -657,34 +622,27 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     if (inverse) {
       vec3.transformMat4(eyePosition, eyePosition, inverse);
     }
-    const relativeEye = new Float32Array([
-      eyePosition[0] - midpoint[0],
-      eyePosition[1] - midpoint[1],
-      eyePosition[2] - midpoint[2],
-      0,
-    ]);
+    vec3.subtract(eyePosition, eyePosition, getPlacementCenter(actor));
+    model.UBO.setArray('Eye', [...eyePosition, 0]);
+  }
+
+  // Three padded columns per page.
+  function uploadPageBases(storage, actor) {
+    const actorBasis = mat3.fromMat4([], actor.getMatrix());
     const nextKey = [
       storage,
       storage.getHarmonicsFrameRevision(),
       ...actorBasis,
     ];
-    if (sameKey(basisKey, nextKey)) {
-      if (!sameKey(relativeEye, lastEye)) {
-        setStorageData(model.device, renderHarmonics, relativeEye);
-        lastEye.set(relativeEye);
-      }
-      return;
-    }
+    if (sameKey(basisKey, nextKey)) return;
 
-    if (!(Math.abs(determinant3x3(actorBasis)) > 0)) {
+    const worldToModel = mat3.invert([], actorBasis);
+    if (!worldToModel) {
       throw new Error('Harmonics require an invertible actor transform.');
     }
-    const worldToModel = new Float64Array(9);
-    invert3x3(actorBasis, worldToModel);
     const pageBases = storage.getPageHarmonicsFramesByReference();
     const pageCount = pageBases.length / 9;
-    const packed = new Float32Array(4 + pageCount * 12);
-    packed.set(relativeEye);
+    const packed = new Float32Array(pageCount * 12);
     const worldToPage = new Float64Array(9);
     for (let pointPage = 0; pointPage < pageCount; pointPage++) {
       multiply3x3_mat3(
@@ -693,14 +651,13 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         worldToPage
       );
       for (let col = 0; col < 3; col++) {
-        const cursor = 4 + pointPage * 12 + col * 4;
+        const cursor = pointPage * 12 + col * 4;
         packed[cursor] = worldToPage[col];
         packed[cursor + 1] = worldToPage[3 + col];
         packed[cursor + 2] = worldToPage[6 + col];
       }
     }
     setStorageData(model.device, renderHarmonics, packed);
-    lastEye.set(relativeEye);
     basisKey = nextKey;
   }
 
@@ -743,7 +700,6 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         compactRangesKey = nextRangesKey;
       }
 
-      actor.computeMatrix();
       const camera = model.WebGPURenderer.getRenderable().getActiveCamera();
       const eye = camera.getPositionByReference();
       // The camera is placed after its model transform, so the splats need it
@@ -767,7 +723,6 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         ...sortMatrix,
       ];
       nextSortKey.distanceRange = distanceRange;
-      nextSortKey.eye = [...eye];
       const preparedSorter = claimSorter(
         gpuSort.preparedSorter,
         renderWindow.getCommandEncoder()
@@ -790,11 +745,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       }
       const sameInputs = sameKey(nextSortKey, sortKey);
       if (sameInputs) {
-        const moved = Math.hypot(
-          eye[0] - sortKey.eye[0],
-          eye[1] - sortKey.eye[1],
-          eye[2] - sortKey.eye[2]
-        );
+        const moved = vec3.distance(eye, sortResult.eye);
         // Orders change only where distances cross, and two distances
         // change by at most twice the eye's movement.
         const nearest = resultSorter?.getNearestDistance();
@@ -817,7 +768,6 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         sortedSlots = [];
         sortKey = nextSortKey;
         sortPrepared = prepared;
-        awaitingSort = false;
         return;
       }
 
@@ -948,10 +898,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     // ranges are counted again when they next draw.
     const drawNothing = () => {
       drawCount = 0;
-      orderKey = null;
-      checkedOrderKey = null;
-      rangesKey = null;
-      drawRanges = null;
+      forgetOrder();
     };
     if (
       (gpuSort || pointPages) &&
@@ -988,10 +935,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       if (!gpuOrderBound) releaseStorage(splatOrder);
       splatOrder.setBuffer(sortResult.buffer);
       gpuOrderBound = true;
-      orderKey = null;
-      checkedOrderKey = null;
-      rangesKey = null;
-      drawRanges = null;
+      forgetOrder();
       drawCount = sortResult.count;
       useOrder = true;
     } else if (order) {
@@ -1067,14 +1011,16 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       pageOpacitiesKey = nextOpacitiesKey;
     }
     updatePageOffsets(storage, actor);
-    if (shDegree) uploadPageBases(storage, actor);
+    if (shDegree) {
+      updateHarmonicsEye(actor);
+      uploadPageBases(storage, actor);
+    }
   }
 
   publicAPI.updateBuffers = () => {
     const mapper = model.renderable;
     const actor = model.WebGPUActor.getRenderable();
     const property = actor.getProperty();
-    actor.computeMatrix();
     mat4.transpose(matrix, actor.getMatrix());
     if (pageStorage) {
       // Page offsets carry the translation.
@@ -1083,12 +1029,10 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       matrix[14] = 0;
     } else {
       mat4.translate(matrix, matrix, placement.shift);
-      if (actor.getCoordinateSystem() === vtkProp.CoordinateSystem.WORLD) {
-        const center = model.WebGPURenderer.getStabilizedCenterByReference();
-        matrix[12] -= center[0];
-        matrix[13] -= center[1];
-        matrix[14] -= center[2];
-      }
+      const center = getPlacementCenter(actor);
+      matrix[12] -= center[0];
+      matrix[13] -= center[1];
+      matrix[14] -= center[2];
     }
 
     model.UBO.setArray('MCSC', matrix);
@@ -1264,6 +1208,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('MCSC', 'mat4x4<f32>');
   model.UBO.addEntry('Color', 'vec4<f32>');
   model.UBO.addEntry('Lowpass', 'vec4<f32>');
+  model.UBO.addEntry('Eye', 'vec4<f32>');
   model.UBO.addEntry('UseColor', 'u32');
   model.UBO.addEntry('UseOpacity', 'u32');
   model.UBO.addEntry('UseOrder', 'u32');
