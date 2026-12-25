@@ -184,6 +184,26 @@ for (const { thickness, expected, trapezoidExpected } of [
 }
 
 it.skipIf(skip)(
+  'draws a slice and a slab in turn with one mapper',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const scene = createSlabScene(
+      gc,
+      Array.from({ length: 15 }, (_, index) => (index === 7 ? 40 : 0))
+    );
+    // The slab adds its endpoints at +/-0.6 (16) to the center (40)
+    for (const [thickness, expected] of [
+      [0, 40],
+      [1.2, 72],
+      [0, 40],
+    ]) {
+      await scene.expectProjection(SlabTypes.SUM, thickness, expected);
+    }
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(skip)(
   'uses spacing magnitudes when selecting the slab sample distance',
   async () => {
     const gc = testUtils.createGarbageCollector();
