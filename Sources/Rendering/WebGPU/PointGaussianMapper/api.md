@@ -66,9 +66,8 @@ covariance, so splats smaller than a pixel are filtered instead of aliased;
 the splat's opacity is scaled by the ratio of its projected footprint area
 before and after dilation, so the widened splat keeps its integrated opacity
 instead of thickening. Compensation does not apply to power opacity, and a
-compensated alpha below `alphaCutoff` skips the splat. A positive dilation
-disables the offscreen footprint rejection described above. The default 0
-adds nothing.
+compensated alpha below `alphaCutoff` skips the splat. The default 0 adds
+nothing.
 
 `minimumPixelRadius` skips splats whose drawn quad, after the bound and any
 dilation, has a half extent along its major axis smaller than that many

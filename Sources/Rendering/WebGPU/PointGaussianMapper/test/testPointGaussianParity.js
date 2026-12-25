@@ -497,8 +497,14 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([false, true])(
         camera.setViewAngle((2 * Math.atan(2 / 8) * 180) / Math.PI);
       }
 
-      for (const usePowerOpacity of [false, true]) {
+      for (const [usePowerOpacity, dilation] of [
+        [false, 0],
+        [false, 0.3],
+        [true, 0],
+        [true, 0.3],
+      ]) {
         scene.mapper.setUsePowerOpacity(usePowerOpacity);
+        scene.mapper.setScreenDilation(dilation);
         scene.mapper.setLowpassMatrix(0, 0, 0);
         const clipped = await capture(scene);
         // A nonzero covariance filter takes the general path. These values

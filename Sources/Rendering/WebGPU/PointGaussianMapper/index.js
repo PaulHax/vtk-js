@@ -379,17 +379,24 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     vertex.addOutput('vec4<f32>', 'color');
     vertex.addOutput('vec2<f32>', 'offset');
     // Power opacity keeps the splat's own opacity in the color for the
-    // kernel, so the page opacity reaches the fragment stage separately.
+    // kernel, so the page opacity reaches the fragment stage separately, with
+    // the squared radius of the kernel.
     const powerOpacity = usesPowerOpacity();
-    if (powerOpacity) vertex.addOutput('f32', 'pageOpacity', 'flat');
+    if (powerOpacity) vertex.addOutput('vec2<f32>', 'kernel', 'flat');
     vertex.setCode(
       vtkWebGPUShaderCache.substitute(
         vertex.getCode(),
-        '//VTK::Splat::PageOpacity',
-        [
-          ...(powerOpacity ? ['  output.pageOpacity = pageOpacity;'] : []),
-          ...(shDegree ? [harmonicsEvaluation] : []),
-        ]
+        '//VTK::Splat::Kernel',
+        powerOpacity
+          ? ['output.kernel = vec2f(pageOpacity, bound * bound);']
+          : []
+      ).result
+    );
+    vertex.setCode(
+      vtkWebGPUShaderCache.substitute(
+        vertex.getCode(),
+        '//VTK::Splat::Color',
+        shDegree ? [harmonicsEvaluation] : []
       ).result
     );
     const declarations = [
@@ -420,10 +427,8 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
     fragment.setCode(
       vtkWebGPUShaderCache.substitute(
         fragment.getCode(),
-        '//VTK::Splat::PageOpacity',
-        powerOpacity
-          ? ['  computedColor.a = computedColor.a * input.pageOpacity;']
-          : []
+        '//VTK::Splat::Kernel',
+        `let kernel = ${powerOpacity ? 'input.kernel' : 'vec2f(1.0)'};`
       ).result
     );
     fragment.setCode(

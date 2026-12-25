@@ -205,6 +205,44 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'screen dilation widens splats beyond the edges into the view',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      // Tiny splats two pixels outside of each edge, widened to two pixels.
+      const scene = await createScene(
+        gc,
+        [
+          [50, 0.5, 0.01, 1],
+          [-50, 0.5, 0.01, 1],
+          [0.5, 50, 0.01, 1],
+          [0.5, -50, 0.01, 1],
+        ],
+        { screenDilation: 4, screenDilationCompensation: false }
+      );
+      const image = await capture(scene);
+      const values = red(image);
+      const edges = [
+        [SIZE - 1, SIZE / 2],
+        [0, SIZE / 2],
+        [SIZE / 2, 0],
+        [SIZE / 2, SIZE - 1],
+      ];
+      edges.forEach(([x, y]) => {
+        expect(values[y * SIZE + x]).toBeGreaterThan(60);
+      });
+
+      // A low-pass filter turns the offscreen test off. This one is too small
+      // to change a pixel.
+      scene.mapper.setLowpassMatrix(1e-20, 0, 1e-20);
+      expect((await capture(scene)).data).toEqual(image.data);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'a minimum pixel radius skips small splats and keeps larger ones',
   async () => {
     const gc = testUtils.createGarbageCollector();
