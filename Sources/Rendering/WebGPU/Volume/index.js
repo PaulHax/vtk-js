@@ -42,9 +42,7 @@ function vtkWebGPUVolume(publicAPI, model) {
       // bounds from another one
       const mapper = model.renderable.getMapper();
       if (!hasScalars(mapper.getInputData())) {
-        model.WebGPURenderWindow.getDevice()
-          .getTextureManager()
-          .releaseTexture(publicAPI);
+        publicAPI.releaseGraphicsResources();
         return;
       }
 
