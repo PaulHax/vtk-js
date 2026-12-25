@@ -392,17 +392,19 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
    * be multiplied by the current renderwindow size to compute the screenshot
    * size.  If no `size` or `scale` are provided, the current renderwindow
    * size is assumed.  The default format is "image/png". Returns a promise
-   * that resolves to the captured screenshot. When an explicit `size` or
-   * `scale` is given while `manageCanvas` is false, it is ignored with a
-   * warning and the capture happens at the current size, since honoring it
-   * would resize the canvas.
+   * that resolves to the captured screenshot, or to null when the render
+   * window is deleted first. When an explicit `size` or `scale` is given
+   * while `manageCanvas` is false, it is ignored with a warning and the
+   * capture happens at the current size, since honoring it would resize the
+   * canvas. Captures that wait at the same time each get their own format and
+   * size.
    * @param {String} format
    * @param {ICaptureOptions} options
    */
   captureNextImage(
     format?: string,
     options?: ICaptureOptions
-  ): Nullable<Promise<string>>;
+  ): Nullable<Promise<Nullable<string>>>;
 
   /**
    * Call any registered callbacks with the captured image URL.

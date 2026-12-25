@@ -10,17 +10,10 @@ import vtkOpenGLViewNodeFactory, {
   registerOverride,
 } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 import vtkRenderWindowViewNode from 'vtk.js/Sources/Rendering/SceneGraph/RenderWindowViewNode';
+import createCaptures from 'vtk.js/Sources/Rendering/SceneGraph/RenderWindowViewNode/captures';
 import { createContextProxyHandler } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/ContextProxy';
 
 const { vtkDebugMacro, vtkErrorMacro, vtkWarningMacro } = macro;
-
-const SCREENSHOT_PLACEHOLDER = {
-  position: 'absolute',
-  top: 0,
-  left: 0,
-  width: '100%',
-  height: '100%',
-};
 
 const parentMethodsToProxy = [
   'activateTexture',
@@ -561,8 +554,8 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     }
   };
 
-  function getCanvasDataURL(format = model.imageFormat) {
-    // Copy current canvas to not modify the original
+  // A copy of the canvas with the canvases of props over it
+  function copyCanvas() {
     const temporaryCanvas = document.createElement('canvas');
     const temporaryContext = temporaryCanvas.getContext('2d');
     temporaryCanvas.width = model.canvas.width;
@@ -599,10 +592,14 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       });
     });
 
-    const screenshot = temporaryCanvas.toDataURL(format);
-    temporaryCanvas.remove();
-    publicAPI.invokeImageReady(screenshot);
+    return temporaryCanvas;
   }
+
+  const captures = createCaptures(publicAPI, model, (size) => {
+    model.size = size;
+    model.rootOpenGLRenderWindow?.resizeFromChildRenderWindows();
+    publicAPI.modified();
+  });
 
   publicAPI.captureNextImage = (
     format = 'image/png',
@@ -616,7 +613,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     // canvas. Fall back to a current-size capture otherwise.
     let screenshotSize =
       !!size || scale !== 1
-        ? size || model.size.map((val) => val * scale)
+        ? size || captures.getViewSize().map((val) => val * scale)
         : null;
     if (screenshotSize !== null && !model.manageCanvas) {
       vtkWarningMacro(
@@ -625,101 +622,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       screenshotSize = null;
     }
 
-    model.imageFormat = format;
-    const previous = model.notifyStartCaptureImage;
-    model.notifyStartCaptureImage = true;
-
-    model._screenshot = {
-      size: screenshotSize,
-    };
-
-    return new Promise((resolve, reject) => {
-      const subscription = publicAPI.onImageReady((imageURL) => {
-        if (model._screenshot.size === null) {
-          model.notifyStartCaptureImage = previous;
-          subscription.unsubscribe();
-          if (model._screenshot.placeHolder) {
-            // resize the main canvas back to its original size and show it
-            model.size = model._screenshot.originalSize;
-
-            // process the resize
-            publicAPI.modified();
-
-            // restore the saved camera parameters, if applicable
-            if (model._screenshot.cameras) {
-              model._screenshot.cameras.forEach(({ restoreParamsFn, arg }) =>
-                restoreParamsFn(arg)
-              );
-            }
-
-            // Trigger a render at the original size
-            publicAPI.traverseAllPasses();
-
-            // Remove and clean up the placeholder, revealing the original
-            model.el.removeChild(model._screenshot.placeHolder);
-            model._screenshot.placeHolder.remove();
-            model._screenshot = null;
-          }
-          resolve(imageURL);
-        } else {
-          // Create a placeholder image overlay while we resize and render
-          const tmpImg = document.createElement('img');
-          tmpImg.style = SCREENSHOT_PLACEHOLDER;
-          tmpImg.src = imageURL;
-          model._screenshot.placeHolder = model.el.appendChild(tmpImg);
-
-          // hide the main canvas
-          model.canvas.style.display = 'none';
-
-          // remember the main canvas original size, then resize it
-          model._screenshot.originalSize = model.size;
-          model.size = model._screenshot.size;
-          model.rootOpenGLRenderWindow?.resizeFromChildRenderWindows();
-          model._screenshot.size = null;
-
-          // process the resize
-          publicAPI.modified();
-
-          if (resetCamera) {
-            const isUserResetCamera = resetCamera !== true;
-
-            // If resetCamera was requested, we first save camera parameters
-            // from all the renderers, so we can restore them later
-            model._screenshot.cameras = model.renderable
-              .getRenderers()
-              .map((renderer) => {
-                const camera = renderer.getActiveCamera();
-                const params = camera.get(
-                  'focalPoint',
-                  'position',
-                  'parallelScale'
-                );
-
-                return {
-                  resetCameraArgs: isUserResetCamera ? { renderer } : undefined,
-                  resetCameraFn: isUserResetCamera
-                    ? resetCamera
-                    : renderer.resetCamera,
-                  restoreParamsFn: camera.set,
-                  // "clone" the params so we don't keep refs to properties
-                  arg: JSON.parse(JSON.stringify(params)),
-                };
-              });
-
-            // Perform the resetCamera() on each renderer only after capturing
-            // the params from all active cameras, in case there happen to be
-            // linked cameras among the renderers.
-            model._screenshot.cameras.forEach(
-              ({ resetCameraFn, resetCameraArgs }) =>
-                resetCameraFn(resetCameraArgs)
-            );
-          }
-
-          // Trigger a render at the custom size
-          publicAPI.traverseAllPasses();
-        }
-      });
-    });
+    return captures.request({ format, size: screenshotSize, resetCamera });
   };
 
   let hardwareMaximumLineWidth;
@@ -1150,8 +1053,9 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     }
     publicAPI.copyParentContent();
     // A selection draws nothing on the canvas
-    if (model.notifyStartCaptureImage && !isSelecting()) {
-      getCanvasDataURL();
+    if (!model.deleted && !isSelecting()) {
+      const publishImage = captures.frameDrawn();
+      publishImage?.(copyCanvas());
     }
     // nothing is left to draw once this view or its render window is deleted
     const childrenRW =
@@ -1305,6 +1209,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
 
   publicAPI.delete = macro.chain(
     () => {
+      captures.cancel();
       releaseRenderPassResources(model.renderPasses);
       if (model.context) {
         deleteGLContext();

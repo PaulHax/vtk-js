@@ -11,6 +11,7 @@ import vtkWebGPUViewNodeFactory, {
 } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkRenderWindowViewNode from 'vtk.js/Sources/Rendering/SceneGraph/RenderWindowViewNode';
+import createCaptures from 'vtk.js/Sources/Rendering/SceneGraph/RenderWindowViewNode/captures';
 import HalfFloat from 'vtk.js/Sources/Common/Core/HalfFloat';
 
 const { vtkErrorMacro, vtkWarningMacro } = macro;
@@ -28,15 +29,6 @@ function getSharedDevice(deviceHandle) {
   }
   return device;
 }
-
-// const IS_CHROME = navigator.userAgent.indexOf('Chrome') !== -1;
-const SCREENSHOT_PLACEHOLDER = {
-  position: 'absolute',
-  top: 0,
-  left: 0,
-  width: '100%',
-  height: '100%',
-};
 
 // ----------------------------------------------------------------------------
 // vtkWebGPURenderWindow methods
@@ -428,21 +420,18 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
   };
 
-  async function getCanvasDataURL(format = model.imageFormat) {
-    // Copy current canvas to not modify the original
+  // A copy of the canvas with the canvases of props over it
+  async function copyCanvas() {
+    const result = await publicAPI.getPixelsAsync();
     const temporaryCanvas = document.createElement('canvas');
     const temporaryContext = temporaryCanvas.getContext('2d');
-    temporaryCanvas.width = model.canvas.width;
-    temporaryCanvas.height = model.canvas.height;
-
-    const result = await publicAPI.getPixelsAsync();
-    const imageData = new ImageData(
-      result.colorValues,
-      result.width,
-      result.height
+    temporaryCanvas.width = result.width;
+    temporaryCanvas.height = result.height;
+    temporaryContext.putImageData(
+      new ImageData(result.colorValues, result.width, result.height),
+      0,
+      0
     );
-    // temporaryCanvas.putImageData(imageData, 0, 0);
-    temporaryContext.putImageData(imageData, 0, 0);
 
     // Get current client rect to place canvas
     const mainBoundingClientRect = model.canvas.getBoundingClientRect();
@@ -474,10 +463,13 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       });
     });
 
-    const screenshot = temporaryCanvas.toDataURL(format);
-    temporaryCanvas.remove();
-    publicAPI.invokeImageReady(screenshot);
+    return temporaryCanvas;
   }
+
+  const captures = createCaptures(publicAPI, model, (size) => {
+    model.size = size;
+    publicAPI.modified();
+  });
 
   publicAPI.captureNextImage = (
     format = 'image/png',
@@ -486,103 +478,13 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     if (model.deleted) {
       return null;
     }
-    model.imageFormat = format;
-    const previous = model.notifyStartCaptureImage;
-    model.notifyStartCaptureImage = true;
-
-    model._screenshot = {
-      size:
-        !!size || scale !== 1
-          ? size || model.size.map((val) => val * scale)
-          : null,
-    };
-
-    return new Promise((resolve, reject) => {
-      const subscription = publicAPI.onImageReady((imageURL) => {
-        if (model._screenshot.size === null) {
-          model.notifyStartCaptureImage = previous;
-          subscription.unsubscribe();
-          if (model._screenshot.placeHolder) {
-            // resize the main canvas back to its original size and show it
-            model.size = model._screenshot.originalSize;
-
-            // process the resize
-            publicAPI.modified();
-
-            // restore the saved camera parameters, if applicable
-            if (model._screenshot.cameras) {
-              model._screenshot.cameras.forEach(({ restoreParamsFn, arg }) =>
-                restoreParamsFn(arg)
-              );
-            }
-
-            // Trigger a render at the original size
-            publicAPI.traverseAllPasses();
-
-            // Remove and clean up the placeholder, revealing the original
-            model.el.removeChild(model._screenshot.placeHolder);
-            model._screenshot.placeHolder.remove();
-            model._screenshot = null;
-          }
-          resolve(imageURL);
-        } else {
-          // Create a placeholder image overlay while we resize and render
-          const tmpImg = document.createElement('img');
-          tmpImg.style = SCREENSHOT_PLACEHOLDER;
-          tmpImg.src = imageURL;
-          model._screenshot.placeHolder = model.el.appendChild(tmpImg);
-
-          // hide the main canvas
-          model.canvas.style.display = 'none';
-
-          // remember the main canvas original size, then resize it
-          model._screenshot.originalSize = model.size;
-          model.size = model._screenshot.size;
-          model._screenshot.size = null;
-
-          // process the resize
-          publicAPI.modified();
-
-          if (resetCamera) {
-            const isUserResetCamera = resetCamera !== true;
-
-            // If resetCamera was requested, we first save camera parameters
-            // from all the renderers, so we can restore them later
-            model._screenshot.cameras = model.renderable
-              .getRenderers()
-              .map((renderer) => {
-                const camera = renderer.getActiveCamera();
-                const params = camera.get(
-                  'focalPoint',
-                  'position',
-                  'parallelScale'
-                );
-
-                return {
-                  resetCameraArgs: isUserResetCamera ? { renderer } : undefined,
-                  resetCameraFn: isUserResetCamera
-                    ? resetCamera
-                    : renderer.resetCamera,
-                  restoreParamsFn: camera.set,
-                  // "clone" the params so we don't keep refs to properties
-                  arg: JSON.parse(JSON.stringify(params)),
-                };
-              });
-
-            // Perform the resetCamera() on each renderer only after capturing
-            // the params from all active cameras, in case there happen to be
-            // linked cameras among the renderers.
-            model._screenshot.cameras.forEach(
-              ({ resetCameraFn, resetCameraArgs }) =>
-                resetCameraFn(resetCameraArgs)
-            );
-          }
-
-          // Trigger a render at the custom size
-          publicAPI.traverseAllPasses();
-        }
-      });
-    });
+    const captureSize =
+      !!size || scale !== 1
+        ? (size || captures.getViewSize().map((val) => val * scale)).map(
+            (val) => Math.max(1, Math.round(val))
+          )
+        : null;
+    return captures.request({ format, size: captureSize, resetCamera });
   };
 
   publicAPI.traverseAllPasses = () => {
@@ -610,10 +512,19 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         if (model.commandEncoder) {
           model.device.submitCommandEncoder(model.commandEncoder);
           model.commandEncoder = null;
-          if (model.notifyStartCaptureImage) {
-            model.device.onSubmittedWorkDone().then(() => {
-              getCanvasDataURL();
-            });
+          const publishImage = captures.frameDrawn();
+          if (publishImage) {
+            copyCanvas()
+              .then(publishImage)
+              .catch((error) => {
+                // The readback is aborted when its device goes away. A capture
+                // then waits for the next frame.
+                if (!model.deleted && error?.name !== 'AbortError') {
+                  vtkErrorMacro(
+                    `WebGPU capture failed: ${error?.message ?? error}`
+                  );
+                }
+              });
           }
         }
       } finally {
@@ -774,6 +685,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   const deleteView = publicAPI.delete;
   publicAPI.delete = () => {
     if (model.deleted) return;
+    captures.cancel();
     if (model.device || model.initializing || model.initialized) {
       publicAPI.releaseGraphicsResources();
     } else {

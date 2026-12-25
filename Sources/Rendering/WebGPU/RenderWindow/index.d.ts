@@ -181,16 +181,17 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   /**
    * Capture a screenshot of the contents of this render window. The options
    * object can include a `size` array (`[w, h]`) or a `scale` floating point
-   * value, as well as a `resetCamera` boolean. Returns a promise that
-   * resolves to the captured screenshot, or null when the render window was
-   * already deleted.
+   * value, as well as a `resetCamera` boolean. Captures that wait at the same
+   * time each get their own format and size. Returns a promise that resolves to
+   * the captured screenshot, or to null when the render window is deleted
+   * first. Returns null when it was already deleted.
    * @param {String} format
    * @param {IWebGPUCaptureOptions} options
    */
   captureNextImage(
     format?: string,
     options?: IWebGPUCaptureOptions
-  ): Nullable<Promise<string>>;
+  ): Nullable<Promise<Nullable<string>>>;
 
   /**
    * Traverse the render passes, submitting the command encoder of the frame

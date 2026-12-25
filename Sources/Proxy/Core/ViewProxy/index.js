@@ -333,6 +333,10 @@ function vtkViewProxy(publicAPI, model) {
   publicAPI.openCaptureImage = (target = '_blank') => {
     const image = new Image();
     return publicAPI.captureImage().then((imageURL) => {
+      // The view was deleted before it drew the image
+      if (!imageURL) {
+        return;
+      }
       image.src = imageURL;
       const w = window.open('', target);
       w.document.write(image.outerHTML);
