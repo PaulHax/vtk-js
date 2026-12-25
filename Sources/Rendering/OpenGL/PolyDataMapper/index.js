@@ -107,9 +107,17 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     }
   }
 
+  function setCurrentInput(input) {
+    // A filter can return an output that is older than the buffers
+    if (model.currentInput !== input) {
+      model.currentInput = input;
+      publicAPI.modified();
+    }
+  }
+
   publicAPI.prepareGeometry = (input = model.renderable.getInputData()) => {
     ensureContext();
-    model.currentInput = input;
+    setCurrentInput(input);
     publicAPI.updateBufferObjects(
       model._openGLRenderer.getRenderable(),
       model.openGLActor.getRenderable()
@@ -1750,12 +1758,7 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     if (!model.renderable.getStatic()) {
       model.renderable.update();
     }
-    const input = model.renderable.getInputData();
-    // A filter can return an output that is older than the buffers
-    if (model.currentInput !== input) {
-      model.currentInput = input;
-      publicAPI.modified();
-    }
+    setCurrentInput(model.renderable.getInputData());
     publicAPI.invokeEvent(EndEvent);
 
     if (!model.currentInput) {

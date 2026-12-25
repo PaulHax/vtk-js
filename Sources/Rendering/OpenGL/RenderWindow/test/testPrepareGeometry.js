@@ -1,6 +1,6 @@
 import { it, expect, onTestFinished, vi } from 'vitest';
 import testUtils, {
-  countDifferingPixels,
+  countChangedPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
 import {
   createConeActor,
@@ -65,7 +65,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
     expect(bufferData).toHaveBeenCalledTimes(uploads);
 
     actor.setVisibility(true);
-    expect(countDifferingPixels(draw(scene), picture)).toBe(0);
+    expect(countChangedPixels(draw(scene), picture)).toBe(0);
     expect(bufferData).toHaveBeenCalledTimes(uploads);
     gc.releaseResources();
   }

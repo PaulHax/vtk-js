@@ -1,7 +1,7 @@
 import { it, expect } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
 import testUtils, {
-  countDifferingPixels,
+  countChangedPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
 import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -134,45 +134,71 @@ const PROPS = {
   'a volume': [vtkVolume, vtkVolumeMapper, createVolumes],
 };
 
+// draw() renders a step and returns the picture, prepare() uploads its geometry
+// without a frame.
+function createScene(gc, { Prop, Mapper, outputs, connect }) {
+  const source = gc.registerResource(newStepSource({ outputs, step: 0 }));
+  const mapper = gc.registerResource(Mapper.newInstance());
+  if (connect) {
+    connect(mapper, source.getOutputPort());
+  } else {
+    mapper.setInputConnection(source.getOutputPort());
+  }
+  const prop = gc.registerResource(Prop.newInstance());
+  prop.setMapper(mapper);
+  const { renderer, renderWindow, view } = createTrackedRenderView(gc);
+  renderer.addViewProp(prop);
+  renderer.resetCamera([-1, 1, -1, 1, -1, 1]);
+  return {
+    prepare(step) {
+      source.setStep(step);
+      view.preparePolygonalGeometry(renderer, prop);
+    },
+    draw(step) {
+      source.setStep(step);
+      renderWindow.render();
+      const gl = view.getContext();
+      const [width, height] = view.getSize();
+      const picture = new ImageData(width, height);
+      const pixels = new Uint8Array(picture.data.buffer);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      return picture;
+    },
+  };
+}
+
 it.skipIf(__VTK_TEST_NO_WEBGL__).each(Object.entries(PROPS))(
   'draws %s from an input that is older than the last frame',
   (name, [Prop, Mapper, createOutputs, connect]) => {
     const gc = testUtils.createGarbageCollector();
-    const outputs = createOutputs();
+    const content = { Prop, Mapper, outputs: createOutputs(), connect };
+    const expected = [0, 1].map((step) => createScene(gc, content).draw(step));
+    expect(countChangedPixels(...expected)).toBeGreaterThan(100);
 
-    // Returns a function that draws a step and reads the picture.
-    function createScene() {
-      const source = gc.registerResource(newStepSource({ outputs, step: 0 }));
-      const mapper = gc.registerResource(Mapper.newInstance());
-      if (connect) {
-        connect(mapper, source.getOutputPort());
-      } else {
-        mapper.setInputConnection(source.getOutputPort());
-      }
-      const prop = gc.registerResource(Prop.newInstance());
-      prop.setMapper(mapper);
-      const { renderer, renderWindow, view } = createTrackedRenderView(gc);
-      renderer.addViewProp(prop);
-      renderer.resetCamera([-1, 1, -1, 1, -1, 1]);
-      return (step) => {
-        source.setStep(step);
-        renderWindow.render();
-        const gl = view.getContext();
-        const [width, height] = view.getSize();
-        const picture = new ImageData(width, height);
-        const pixels = new Uint8Array(picture.data.buffer);
-        gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-        return picture;
-      };
-    }
-
-    const expected = [createScene()(0), createScene()(1)];
-    expect(countDifferingPixels(...expected)).toBeGreaterThan(100);
-
-    const draw = createScene();
+    const { draw } = createScene(gc, content);
     [0, 1, 0].forEach((step) => {
-      expect(countDifferingPixels(draw(step), expected[step])).toBe(0);
+      expect(countChangedPixels(draw(step), expected[step])).toBe(0);
     });
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each(['a mesh', 'glyphs'])(
+  'draws %s from an older input that was prepared after the last frame',
+  (name) => {
+    const gc = testUtils.createGarbageCollector();
+    const [Prop, Mapper, createOutputs, connect] = PROPS[name];
+    const { draw, prepare } = createScene(gc, {
+      Prop,
+      Mapper,
+      outputs: createOutputs(),
+      connect,
+    });
+    const expected = draw(0);
+    expect(countChangedPixels(draw(1), expected)).toBeGreaterThan(100);
+
+    prepare(0);
+    expect(countChangedPixels(draw(0), expected)).toBe(0);
     gc.releaseResources();
   }
 );
