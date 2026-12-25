@@ -178,6 +178,60 @@ it('maps the same scalars again when they come back', () => {
   );
 });
 
+function createColoredMapper(values, numberOfComponents = 1) {
+  const polydata = vtkPolyData.newInstance();
+  const scalars = vtkDataArray.newInstance({
+    name: 'data',
+    numberOfComponents,
+    values,
+  });
+  polydata.getPointData().setScalars(scalars);
+  const mapper = vtkMapper.newInstance();
+  mapper.setInputData(polydata);
+  mapper.setLookupTable(vtkLookupTable.newInstance());
+  mapper.mapScalars(polydata, 1.0);
+  return { mapper, polydata, scalars };
+}
+
+it('maps scalars again when they change, but not when the points move', () => {
+  const { mapper, polydata, scalars } = createColoredMapper(
+    new Float32Array([0.0, 0.5, 1.0])
+  );
+  const colors = mapper.getColorMapColors();
+
+  polydata.getPoints().modified();
+  polydata.modified();
+  mapper.mapScalars(polydata, 1.0);
+  expect(mapper.getColorMapColors()).toBe(colors);
+
+  scalars.getData()[0] = 1.0;
+  scalars.modified();
+  mapper.mapScalars(polydata, 1.0);
+  const newColors = mapper.getColorMapColors();
+  expect(newColors.getTuple(0)).toEqual(colors.getTuple(2));
+  expect(newColors.getTuple(0)).not.toEqual(colors.getTuple(0));
+});
+
+it('shows RGBA scalars edited in place without mapping them', () => {
+  const { mapper, polydata, scalars } = createColoredMapper(
+    new Uint8Array([10, 20, 30, 255]),
+    4
+  );
+  scalars.getData()[0] = 200;
+  polydata.modified();
+  mapper.mapScalars(polydata, 1.0);
+  expect(Array.from(mapper.getColorMapColors().getData())).toEqual([
+    200, 20, 30, 255,
+  ]);
+});
+
+it('keeps one copy of the scalars in the state of a mapper', () => {
+  const values = [0.125, 0.5, 0.75];
+  const { mapper } = createColoredMapper(new Float32Array(values));
+  const state = JSON.stringify(mapper.getState());
+  expect(state.split(JSON.stringify(values))).toHaveLength(2);
+});
+
 it('vtkMapper (3D) uses vertex coloring for point data by default (interpolateScalarsBeforeMapping = false)', () => {
   const polydata = vtkPolyData.newInstance();
   polydata.getPointData().setScalars(
