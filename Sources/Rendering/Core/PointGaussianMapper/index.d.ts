@@ -4,7 +4,7 @@ import type { GaussianDepthSorter } from '../../WebGPU/PointGaussianMapper/depth
 import type { vtkWebGPUGaussianPageStorage } from '../../WebGPU/GaussianPageStorage';
 import vtkPiecewiseFunction from '../../../Common/DataModel/PiecewiseFunction';
 import vtkDataArray from '../../../Common/Core/DataArray';
-import vtkMapper, { IMapperInitialValues } from '../Mapper';
+import vtkMapper, { IMapperInitialValues, IPrimitiveCount } from '../Mapper';
 import type vtkOpenGLRenderWindow from '../../OpenGL/RenderWindow';
 import type vtkShaderProgram from '../../OpenGL/ShaderProgram';
 
@@ -148,6 +148,12 @@ export type vtkPointGaussianMapper = vtkMapper & {
    */
   setPreparedPointPages(pages: PreparedPointPages | null): void;
   getPreparedPointPages(): PreparedPointPages | null;
+
+  /**
+   * Get the number of points, and of the cells of a vtkPolyData input. With
+   * prepared pages, the points are those of their order or ranges.
+   */
+  getPrimitiveCount(): IPrimitiveCount;
 
   /**
    * Get the name of the point data array that scales the splats.

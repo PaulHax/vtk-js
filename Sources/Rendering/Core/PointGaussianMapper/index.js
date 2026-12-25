@@ -12,6 +12,10 @@ import {
 
 const { vtkWarningMacro } = macro;
 
+const countPreparedPoints = ({ order, ranges = [] }) =>
+  order?.getNumberOfTuples() ??
+  ranges.reduce((sum, value, i) => (i % 3 === 2 ? sum + value : sum), 0);
+
 // ----------------------------------------------------------------------------
 // vtkPointGaussianMapper methods
 // ----------------------------------------------------------------------------
@@ -142,6 +146,18 @@ function vtkPointGaussianMapper(publicAPI, model) {
     } else {
       vtkBoundingBox.reset(model.bounds);
     }
+  };
+
+  // Prepared pages need no input, and a vtkPointSet has no cells.
+  publicAPI.getPrimitiveCount = () => {
+    const input = preparedPages ? null : publicAPI.getInputData();
+    if (input?.isA('vtkPolyData')) {
+      return superClass.getPrimitiveCount();
+    }
+    const points = preparedPages
+      ? countPreparedPoints(preparedPages)
+      : (input?.getNumberOfPoints() ?? 0);
+    return { points, verts: 0, lines: 0, triangles: 0 };
   };
 
   // Each point or splat carries a single colour, so there is nothing to

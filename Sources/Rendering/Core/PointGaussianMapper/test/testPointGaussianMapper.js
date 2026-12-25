@@ -44,6 +44,35 @@ it('vtkPointGaussianMapper has the VTK defaults', () => {
   other.delete();
 });
 
+it('vtkPointGaussianMapper counts the points of its input or prepared pages', () => {
+  const gc = testUtils.createGarbageCollector();
+  const mapper = gc.registerResource(vtkPointGaussianMapper.newInstance());
+  const noCells = { verts: 0, lines: 0, triangles: 0 };
+  expect(mapper.getPrimitiveCount()).toEqual({ points: 0, ...noCells });
+
+  const pointSet = gc.registerResource(vtkPointSet.newInstance());
+  pointSet.getPoints().setData(new Float32Array(6), 3);
+  mapper.setInputData(pointSet);
+  expect(mapper.getPrimitiveCount()).toEqual({ points: 2, ...noCells });
+
+  const polyData = createPolyData(gc, [0, 0, 0, 1, 0, 0, 2, 0, 0]);
+  polyData.getVerts().setData(Uint16Array.of(2, 0, 1));
+  mapper.setInputData(polyData);
+  expect(mapper.getPrimitiveCount()).toEqual({
+    ...noCells,
+    points: 3,
+    verts: 2,
+  });
+
+  mapper.setPreparedPointPages({ ranges: Uint32Array.of(0, 5, 7, 1, 0, 4) });
+  expect(mapper.getPrimitiveCount()).toEqual({ points: 11, ...noCells });
+  mapper.setPreparedPointPages({
+    order: vtkDataArray.newInstance({ values: Uint32Array.of(3, 1, 2, 0) }),
+  });
+  expect(mapper.getPrimitiveCount()).toEqual({ points: 4, ...noCells });
+  gc.releaseResources();
+});
+
 it('vtkPointGaussianMapper reports translucency from emissive, splat shape and opacities', () => {
   const gc = testUtils.createGarbageCollector();
   const polyData = createPolyData(gc, [0, 0, 0, 1, 0, 0]);
@@ -178,6 +207,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     scene.actor.getProperty().setPointSize(4);
     lookDownZ(scene.renderer, 1);
     expect(countLitPixels(await capture(scene))).toBe(16);
+    expect(scene.renderWindow.getStatistics().points).toBe(1);
     gc.releaseResources();
   }
 );
