@@ -5,9 +5,11 @@ view. It extends the simple points of vtkWebGPUPointGaussianMapper: it scales
 the point size by `pointSizeScale`, discards the corners of round points when
 `circle` is set, and sizes points in model units with `worldSize`, using the
 active viewport and projection, including explicit projection matrices. The
-scaled actor point size is the smallest drawn diameter. Opaque points write
-depth. Every draw, of points or splats, is limited to `maximumPointCount`: a
-negative count draws every point and zero draws none.
+scaled actor point size is the smallest drawn diameter. A point with a size
+above zero is at least one rendered pixel wide, so distant points stay
+visible, also when the forward pass renders a reduced image. Opaque points
+write depth. Every draw, of points or splats, is limited to
+`maximumPointCount`: a negative count draws every point and zero draws none.
 
 Opaque sprites skip blending and fragment discards. A sprite draw is opaque
 when it is in the opaque pass, is not emissive, uses the compact sprite
@@ -19,8 +21,7 @@ drawn as a single WebGPU point primitive instead of a quad. A point
 primitive covers the one pixel that contains its projected center, while the
 quad covers the pixels whose centers fall inside it. So a single-pixel
 square point whose center lies on or near a pixel boundary can land on the
-neighbouring pixel compared with the quad path, and a sprite smaller than one
-pixel always lights exactly one pixel.
+neighbouring pixel compared with the quad path.
 
 Import the WebGPU Geometry or All rendering profile to register it.
 

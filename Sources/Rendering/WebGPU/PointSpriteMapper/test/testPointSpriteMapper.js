@@ -16,6 +16,7 @@ import {
   createWebGPUView,
   rgbaAt,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
+import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 96;
@@ -68,6 +69,30 @@ function addPlane(gc, renderer, z, halfWidth = 0.3) {
   renderer.addActor(actor);
   return actor;
 }
+
+// Points on a grid of canvas pixels, 8 apart and each at another offset from the
+// pixel centers, for a camera from setPixelCamera().
+const GRID = Array.from({ length: 100 }, (_, i) => [
+  12 + 8 * (i % 10) + 0.05 + (i % 10) / 10,
+  12 + 8 * Math.floor(i / 10) + 0.05 + Math.floor(i / 10) / 10,
+]);
+const GRID_COORDINATES = GRID.flatMap(([x, y]) => [x - CENTER, y - CENTER, 0]);
+
+// One world unit is one canvas pixel, with the origin at the canvas center.
+function setPixelCamera(camera) {
+  camera.setParallelProjection(true);
+  camera.setParallelScale(CENTER);
+}
+
+// The points of the grid that light a pixel around them.
+const litGridPoints = (image) =>
+  GRID.filter(([x, y]) =>
+    [-1, 0, 1].some((dx) =>
+      [-1, 0, 1].some(
+        (dy) => rgbaAt(image, Math.floor(x) + dx, Math.floor(y) + dy)[0] > 40
+      )
+    )
+  ).length;
 
 const isRed = ([r, g, b]) => r > 180 && g < 40 && b < 40;
 const redPixels = (image) => countLitPixels(image, isRed);
@@ -356,6 +381,63 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       mapper.setScalarVisibility(false);
       actor.getProperty().setColor(0, 1, 0);
       expect(color(await capture(scene), -18)).toEqual([0, 255, 0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 2, 3])(
+  'WebGPU world-sized sprites stay visible in an image reduced by %s',
+  async (factor) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc, GRID_COORDINATES, {
+        worldSize: 0.001,
+      });
+      setPixelCamera(scene.camera);
+      scene.view.setMultiSample(1);
+      const forwardPass = gc.registerResource(
+        vtkWebGPUForwardPass.newInstance()
+      );
+      forwardPass.setImageReductionFactor(factor);
+      scene.view.setRenderPasses([forwardPass]);
+      for (const pointSize of [1, 0.5]) {
+        scene.actor.getProperty().setPointSize(pointSize);
+        expect(litGridPoints(await capture(scene))).toBe(GRID.length);
+      }
+      scene.mapper.setWorldSize(0);
+      scene.actor.getProperty().setPointSize(0);
+      scene.mapper.setCircle(true);
+      expect(litGridPoints(await capture(scene))).toBe(0);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU sprites stay visible in a viewport that the reduced image rounds down',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      // The viewport covers 10 of the 96 canvas pixels and 2 of the 25 pixels of
+      // the reduced image, so one of those is 5 canvas pixels wide here and 3.84
+      // in the whole image.
+      const scene = await createScene(gc, [0, 0, 0]);
+      setPixelCamera(scene.camera);
+      scene.renderer.setViewport(48 / SIZE, 0, 58 / SIZE, 1);
+      scene.view.setMultiSample(1);
+      const forwardPass = gc.registerResource(
+        vtkWebGPUForwardPass.newInstance()
+      );
+      forwardPass.setImageReductionFactor(3.9);
+      scene.view.setRenderPasses([forwardPass]);
+      scene.actor.getProperty().setPointSize(2);
+      for (let x = 0.25; x < 5; x += 0.5) {
+        scene.actor.setPosition(x, 0, 0);
+        expect(redPixels(await capture(scene))).toBeGreaterThan(0);
+      }
     } finally {
       gc.releaseResources();
     }

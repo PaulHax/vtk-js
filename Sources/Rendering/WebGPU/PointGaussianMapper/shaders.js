@@ -173,7 +173,12 @@ fn quaternionMatrix(raw: vec4f) -> mat3x3f {
     // The point diameter in pixels.
     var pointSize = splatUBO.PointSize;
     //VTK::PointSize::Impl
-    quadOffset = corner * pointSize / max(rendererUBO.viewportSize, vec2f(1.0));
+    // A square of less than one rendered pixel can miss every pixel center.
+    let viewport = max(rendererUBO.viewportSize, vec2f(1.0));
+    let imageScale = max(rendererUBO.imageSize, vec2f(1.0)) / viewport;
+    let renderScale = min(imageScale.x, imageScale.y);
+    if (pointSize > 0.0) { pointSize = max(pointSize, 1.0 / renderScale); }
+    quadOffset = corner * pointSize / viewport;
   } else {
     // Derivative of the perspective divide, including off-axis and explicit
     // projections. Clamp only the derivative well outside the viewport.

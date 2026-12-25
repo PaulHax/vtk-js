@@ -165,9 +165,8 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
   // Half the viewport height times the projection's vertical scale gives
   // pixels per view unit at unit depth, and the first column of the model to
   // view matrix carries the actor's scale, assumed isotropic. The scaled
-  // point size is the floor that keeps distant points visible. With range
-  // rows, the row of the tuple's page replaces the actor point size and the
-  // mapper world size.
+  // point size is the floor of a world size. With range rows, the row of the
+  // tuple's page replaces the actor point size and the mapper world size.
   model.shaderReplacements.set('replaceShaderPointSize', (hash, pipeline) => {
     const vertex = pipeline.getShaderDescription('vertex');
     vertex.addOutput('vec2<f32>', 'pointCoord');

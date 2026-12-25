@@ -5,7 +5,8 @@ with a `WebGPU` view. The native view renders one quad per Gaussian with
 perspective or parallel projection, isotropic or quaternion-oriented scales,
 scalar scale and opacity functions, mapped point colors or Float32 RGBA, the
 low-pass covariance filter, and the actor transform and opacity. With
-`scaleFactor` zero, the quads have the actor's point size in pixels.
+`scaleFactor` zero, the quads have the actor's point size in pixels, and at
+least that of one rendered pixel.
 
 With splatting enabled, `pointOrder` selects and sequences Uint32 point ids
 without repacking the tuple buffer. Non-emissive splats participate in
