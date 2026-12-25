@@ -169,7 +169,8 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
   // tuple's page replaces the actor point size and the mapper world size.
   model.shaderReplacements.set('replaceShaderPointSize', (hash, pipeline) => {
     const vertex = pipeline.getShaderDescription('vertex');
-    vertex.addOutput('vec2<f32>', 'pointCoord');
+    const circle = model.renderable.getCircle();
+    if (circle) vertex.addOutput('vec2<f32>', 'pointCoord');
     const dithered = isDithered();
     if (dithered) vertex.addOutput('f32', 'fade', 'flat');
     vertex.setCode(
@@ -186,7 +187,7 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
           '    }',
           '    pointSize = pointSize * splatUBO.PointSizeScale;',
           '    if (worldSize > 0.0) {',
-          '      let actorScale = length(modelToView[0].xyz);',
+          '      let actorScale = length((rendererUBO.SCVCMatrix * splatUBO.MCSC[0]).xyz);',
           '      let pixelsPerUnit = 0.5 * rendererUBO.viewportSize.y * abs(projection[1].y);',
           '      pointSize = max(worldSize * splatUBO.PointSizeScale * actorScale * pixelsPerUnit / center.w, pointSize);',
           '    }',
@@ -195,15 +196,14 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     );
     // A disc of less than about 1.5 rendered pixels can hold no pixel center.
     // Such a point fills its square, unless a mask tests samples instead.
+    const pointCoord = usesDiscMask()
+      ? 'corner'
+      : 'select(vec2f(0.0), corner, pointSize * renderScale >= 1.5)';
     vertex.setCode(
       vtkWebGPUShaderCache.substitute(
         vertex.getCode(),
         '//VTK::PointCoord::Impl',
-        usesDiscMask()
-          ? ['output.pointCoord = corner;']
-          : [
-              'output.pointCoord = select(vec2f(0.0), corner, splatUBO.Circle != 0u && pointSize * renderScale >= 1.5);',
-            ]
+        circle ? [`output.pointCoord = ${pointCoord};`] : []
       ).result
     );
   });
@@ -282,7 +282,6 @@ function vtkWebGPUPointSpriteMapper(publicAPI, model) {
     }
     model.UBO.setValue('PointSizeScale', mapper.getPointSizeScale());
     model.UBO.setValue('WorldSize', mapper.getWorldSize());
-    model.UBO.setValue('Circle', Number(Boolean(mapper.getCircle())));
     model.UBO.setValue('PageRows', Number(activeRows() !== null));
     superClass.updateBuffers();
   };
@@ -296,7 +295,6 @@ export function extend(publicAPI, model, initialValues = {}) {
   vtkWebGPUPointGaussianMapper.extend(publicAPI, model, initialValues);
   model.UBO.addEntry('PointSizeScale', 'f32');
   model.UBO.addEntry('WorldSize', 'f32');
-  model.UBO.addEntry('Circle', 'u32');
   model.UBO.addEntry('PageRows', 'u32');
 
   vtkWebGPUPointSpriteMapper(publicAPI, model);
