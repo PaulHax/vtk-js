@@ -2,6 +2,7 @@
 
 import { vec3 } from 'gl-matrix';
 import vtkWebGPUBuffer from 'vtk.js/Sources/Rendering/WebGPU/Buffer';
+import { getStorageBufferLimit } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/StorageArray';
 
 import {
   BLOCK_SIZE,
@@ -95,7 +96,7 @@ function scratchSizes(count, rangeCount, pageCount, alignment, keyBits) {
 
 const sum = (values) => values.reduce((total, value) => total + value, 0);
 
-// Buffers sized by the splat count; the rest are fixed or per range/page.
+// The first buffers grow with the splats, ranges and pages. The rest are fixed.
 const GROWABLE = 6;
 
 // Least headroom of these, because half of a table with one entry is too little
@@ -128,10 +129,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
   const generation = vtkDevice.getGeneration();
   const { limits } = device;
   const alignment = limits.minUniformBufferOffsetAlignment;
-  const storageLimit = Math.min(
-    limits.maxBufferSize,
-    limits.maxStorageBufferBindingSize
-  );
+  const storageLimit = getStorageBufferLimit(vtkDevice);
   let shared = null;
   // At most two workspaces are live. `drawn` wrote the last returned order,
   // which callers may keep drawing until a newer workspace returns one.
@@ -401,7 +399,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
       maxScratchBytes,
       keyBits
     );
-    if (!state?.ready) return null;
+    if (!state) return null;
     bindingsFor(state, tupleBuffer);
     return state;
   }

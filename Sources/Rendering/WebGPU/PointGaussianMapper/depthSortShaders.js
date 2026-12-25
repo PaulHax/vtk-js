@@ -266,11 +266,11 @@ fn scatter(@builtin(global_invocation_id) invocation: vec3u,
     bin = bucket(item);
     atomicOr(&masks[bin * WORDS + word], bit);
   }
-  // Each bin starts after the totals of all smaller bins.
-  scan[lane] = select(0u, offsets[address(min(lane, BINS - 1u), params.sizes.y)], lane < BINS);
+  if (lane < BINS) { scan[lane] = offsets[address(lane, params.sizes.y)]; }
   workgroupBarrier();
-  scanWorkgroup(lane);
-  let start = scan[bin] + offsets[address(bin, group.x)];
+  // Each bin starts after the totals of all smaller bins.
+  var start = offsets[address(bin, group.x)];
+  for (var smaller = 0u; smaller < bin; smaller++) { start += scan[smaller]; }
   if (live) {
     var rank = countOneBits(atomicLoad(&masks[bin * WORDS + word]) & (bit - 1u));
     for (var preceding = 0u; preceding < word; preceding++) {
