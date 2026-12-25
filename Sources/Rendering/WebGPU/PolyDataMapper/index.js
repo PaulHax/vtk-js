@@ -32,9 +32,6 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       }
 
       const poly = model.renderable.getInputData();
-      model.input = poly;
-      model.inputMTime = poly?.getMTime();
-
       // The mapper keeps the colors while its scalars are the same. The time
       // of the input does not tell, as an older array can replace the scalars.
       model.renderable.mapScalars(poly, 1.0);
@@ -72,11 +69,6 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     handler?.(false, renderPass);
   };
 
-  // The modified time of a data set, read once for the input in the build
-  // pass and shared by everything the build pass derives from the input.
-  publicAPI.getDataSetMTime = (dataSet) =>
-    dataSet === model.input ? model.inputMTime : dataSet?.getMTime();
-
   publicAPI.updateCellArrayMappers = (poly) => {
     if (!poly) {
       vtkErrorMacro('No input!');
@@ -90,7 +82,7 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       .getProperty()
       .getEdgeVisibility();
     const cellInputs = model.cellInputs;
-    const polyMTime = publicAPI.getDataSetMTime(poly);
+    const polyMTime = poly.getMTime();
     if (
       cellInputs[0] === poly &&
       cellInputs[1] === polyMTime &&
@@ -205,12 +197,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.primitives = [];
   // input, input mtime, edge visibility, renderable of the cell mappers
   model.cellInputs = [];
-  model.input = null;
-  model.inputMTime = undefined;
   // the parent node the WebGPU actor was found from
   model.actorParent = null;
-
-  macro.get(publicAPI, model, ['currentInput']);
 
   macro.get(publicAPI, model, ['currentInput']);
 

@@ -251,11 +251,12 @@ function vtkWebGPUStickMapper(publicAPI, model) {
     vDesc.setCode(code);
   };
 
+  // This mapper has an updateBuffers of its own.
+  model.comparesInputs = false;
+
   // compute a unique hash for a pipeline, this needs to be unique enough to
   // capture any pipeline code changes (which includes shader changes)
   // or vertex input changes/ bind groups/ etc
-  // This one is short, so it costs less than comparing what it depends on.
-  model.comparesInputs = false;
   publicAPI.computePipelineHash = () => {
     model.pipelineHash = 'stm';
     if (model.vertexInput.hasAttribute(`colorVI`)) {

@@ -970,7 +970,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   }
 
   // A mapper draws with one encoder per pass. What it prepared for each of them
-  // is kept until its inputs change.
+  // is kept until its inputs change. New textures or vertex buffers drop it for
+  // all encoders, also for one that is no longer drawn with.
   function getEncoderState(renderEncoder) {
     let state = model.encoderStates.get(renderEncoder);
     if (!state) {
@@ -985,21 +986,26 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     return state;
   }
 
-  // Everything that the pipeline hash is computed from, for the current
-  // render encoder. The entries of a storage buffer are part of the shader,
-  // and a buffer that was laid out again has a new bind group time.
+  // The device, the pass and the coordinate system of a draw.
+  function readPassInputs(inputs, renderEncoder) {
+    inputs[0] = model.device;
+    inputs[1] = renderEncoder.getPipelineHash();
+    inputs[2] = model.depthOnlyPass;
+    inputs[3] = model.selectionPass;
+    inputs[4] = model.useRendererMatrix;
+    inputs[5] = model.forceZValue;
+    return 6;
+  }
+
+  // Everything that the pipeline hash is computed from besides the textures and
+  // the vertex input, for the current render encoder. The entries of a storage
+  // buffer are part of the shader, and a buffer that was laid out again has a
+  // new bind group time.
   function readPipelineInputs(inputs) {
     const renderer = model.WebGPURenderer;
     const selector = renderer?.getSelector?.();
     const property = model.WebGPUActor?.getRenderable?.()?.getProperty?.();
-    let n = 0;
-    inputs[n++] = model.device;
-    inputs[n++] = model.renderEncoder.getPipelineHash();
-    inputs[n++] = model.depthOnlyPass;
-    inputs[n++] = model.selectionPass;
-    inputs[n++] = model.useRendererMatrix;
-    inputs[n++] = model.forceZValue;
-    inputs[n++] = model.buffersVersion;
+    let n = readPassInputs(inputs, model.renderEncoder);
     inputs[n++] = property;
     inputs[n++] = property?.getMTime();
     inputs[n++] = publicAPI.getCullMode();
@@ -1037,8 +1043,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   publicAPI.releaseGraphicsResources = () => {
     model.textureInputs.current.length = 0;
     model.vertexInputs.current.length = 0;
-    model.drawRecord = null;
     model.encoderStates = new WeakMap();
+    model.drawRecord = null;
     superReleaseGraphicsResources();
     // Texture entries pair with the released views by index.
     model.textures.length = 0;
@@ -1069,53 +1075,39 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     const actor = model.WebGPUActor.getRenderable();
     const property = actor.getProperty();
     const mapper = model.renderable;
-    const renderer = model.WebGPURenderer;
 
     // handle textures if not edges
     if (!publicAPI.isEdgePrimitive()) {
-      const opaqueView = renderer.getOpaqueColorTextureView?.();
       const inputs = model.textureInputs.next;
-      let n = 0;
-      inputs[n++] = model.device;
-      inputs[n++] = mapper.getColorTextureMap?.();
-      inputs[n++] = actor.getTextures()[0];
-      inputs[n++] = property;
-      inputs[n++] = property.getMTime();
-      inputs[n++] = renderer.getRenderable().getEnvironmentTexture?.();
-      inputs[n++] = opaqueView;
-      inputs[n++] = opaqueView?.getTexture();
-      inputs.length = readSourceTextures(inputs, n);
+      inputs[0] = model.device;
+      inputs[1] = actor.getTextures()[0];
+      inputs[2] = property;
+      inputs[3] = property.getMTime();
+      inputs.length = readTextureInputs(inputs, 4);
       if (model.texturesPending || haveInputsChanged(model.textureInputs)) {
         publicAPI.updateTextures();
         // The update lists the source textures again.
-        inputs.length = readSourceTextures(inputs, n);
+        inputs.length = readTextureInputs(inputs, 4);
         keepInputs(model.textureInputs);
-        model.buffersVersion++;
+        model.encoderStates = new WeakMap();
       }
     }
 
     const representation = property.getRepresentation();
-    const shift = model.WebGPUActor.getBufferShift(renderer);
-    const selector = renderer.getSelector?.();
+    const selector = model.WebGPURenderer.getSelector?.();
     const inputs = model.vertexInputs.next;
     let n = 0;
     inputs[n++] = model.device;
     inputs[n++] = model.currentInput;
-    inputs[n++] = model.inputMTime;
     inputs[n++] = model.cellArray;
     inputs[n++] = model.primitiveType;
     inputs[n++] = model.cellOffset;
     inputs[n++] = mapper;
-    inputs[n++] = mapper.getColorMapColors?.();
-    inputs[n++] = mapper.getColorCoordinates?.();
     inputs[n++] = representation;
     inputs[n++] = usesNormals(model, property);
     inputs[n++] = selector;
     inputs[n++] = selector?.getFieldAssociation();
-    inputs[n++] = shift[0];
-    inputs[n++] = shift[1];
-    inputs[n++] = shift[2];
-    n = readPointArrays(inputs, n);
+    n = readVertexInputs(inputs, n);
     // This time includes the lookup table.
     inputs[n] = mapper.getMTime();
     inputs.length = n + 1;
@@ -1133,25 +1125,42 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       // The first use gives a mapper its lookup table.
       inputs[n] = mapper.getMTime();
       keepInputs(model.vertexInputs);
-      model.buffersVersion++;
+      model.encoderStates = new WeakMap();
     }
   }
 
+  // The inputs of the vertex input that change without a setter of this mapper.
   // An array that is older than the data set comes and goes without a new time
   // of the data set.
-  function readPointArrays(inputs, start) {
+  function readVertexInputs(inputs, start) {
+    const mapper = model.renderable;
+    const shift = model.WebGPUActor.getBufferShift(model.WebGPURenderer);
     const pointData = model.currentInput.getPointData();
-    const count = pointData.getNumberOfArrays();
-    for (let i = 0; i < count; i++) {
-      inputs[start + i] = pointData.getArrayByIndex(i);
+    const numberOfArrays = pointData.getNumberOfArrays();
+    let n = start;
+    inputs[n++] = model.inputMTime;
+    inputs[n++] = mapper.getColorMapColors?.();
+    inputs[n++] = mapper.getColorCoordinates?.();
+    inputs[n++] = shift[0];
+    inputs[n++] = shift[1];
+    inputs[n++] = shift[2];
+    for (let i = 0; i < numberOfArrays; i++) {
+      inputs[n++] = pointData.getArrayByIndex(i);
     }
-    return start + count;
+    return n;
   }
 
+  // The inputs of the textures that change without the actor or its property.
   // Image data that feeds a texture changes without the texture. A cube map has
   // an image for each face, in the ports after the first.
-  function readSourceTextures(inputs, start) {
+  function readTextureInputs(inputs, start) {
+    const renderer = model.WebGPURenderer;
+    const opaqueView = renderer.getOpaqueColorTextureView?.();
     let n = start;
+    inputs[n++] = model.renderable.getColorTextureMap?.();
+    inputs[n++] = renderer.getRenderable().getEnvironmentTexture?.();
+    inputs[n++] = opaqueView;
+    inputs[n++] = opaqueView?.getTexture();
     for (let i = 0; i < model.sourceTextures.length; i++) {
       const texture = model.sourceTextures[i];
       inputs[n++] = texture;
@@ -1165,59 +1174,30 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     return n;
   }
 
-  // Everything that prepareToDraw reads for one encoder and does not change
-  // itself. An actor does not count as modified when it is given a property
-  // object that it had before.
+  // Everything that prepareToDraw reads for one encoder, and what it changes
+  // for all of them, so that a preparation for another encoder in between does
+  // not go unnoticed. The time of this mapper includes all that its setters
+  // change, as the cell array and the renderable. The time of an actor includes
+  // those of its property and backface property, but the actor does not count as
+  // modified when it is given a property object that it had before.
   function readDrawInputs(inputs, renderEncoder) {
     const { actor } = model;
     const mapper = model.renderable;
     const renderer = model.WebGPURenderer;
-    const shift = model.WebGPUActor.getBufferShift(renderer);
-    const opaqueView = renderer.getOpaqueColorTextureView?.();
-    let n = 0;
-    inputs[n++] = renderEncoder.getPipelineHash();
-    inputs[n++] = model.depthOnlyPass;
-    inputs[n++] = model.selectionPass;
-    inputs[n++] = model.useRendererMatrix;
-    inputs[n++] = model.forceZValue;
-    inputs[n++] = model.device;
-    inputs[n++] = model.currentInput;
-    inputs[n++] = model.inputMTime;
-    inputs[n++] = model.cellArray;
-    inputs[n++] = model.primitiveType;
-    inputs[n++] = model.cellOffset;
-    inputs[n++] = mapper;
+    let n = readPassInputs(inputs, renderEncoder);
+    inputs[n++] = publicAPI.getMTime();
+    inputs[n++] = mapper.getMTime();
     inputs[n++] = mapper.getClippingPlanesMTime();
-    inputs[n++] = mapper.getColorMapColors?.();
-    inputs[n++] = mapper.getColorCoordinates?.();
-    inputs[n++] = mapper.getColorTextureMap?.();
+    inputs[n++] = actor.getMTime();
     inputs[n++] = actor.getProperty();
     inputs[n++] = actor.getBackfaceProperty?.();
     inputs[n++] = renderer;
     inputs[n++] = renderer.getStabilizedTime();
-    inputs[n++] = renderer.getRenderable().getEnvironmentTexture?.();
-    inputs[n++] = opaqueView;
-    inputs[n++] = opaqueView?.getTexture();
-    inputs[n++] = shift[0];
-    inputs[n++] = shift[1];
-    inputs[n++] = shift[2];
-    return readPointArrays(inputs, n);
-  }
-
-  // What prepareToDraw changes itself, some of it for all encoders, so that a
-  // preparation for another encoder in between does not go unnoticed. The
-  // first use gives a mapper its lookup table and an actor its property. The
-  // time of an actor includes those of its property and backface property.
-  function readDrawState(inputs, start) {
-    let n = start;
-    inputs[n++] = model.renderable.getMTime();
-    inputs[n++] = model.actor.getMTime();
-    inputs[n++] = publicAPI.getMTime();
     inputs[n++] = model.SSBO;
     inputs[n++] = model.additionalBindables;
-    inputs[n++] = model.buffersVersion;
     inputs[n++] = model.UBO.getSendTime();
-    inputs.length = readSourceTextures(inputs, n);
+    n = readVertexInputs(inputs, n);
+    inputs.length = readTextureInputs(inputs, n);
   }
 
   // Selection, skinning and textures still loading update every frame.
@@ -1243,12 +1223,10 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     // Read here and not in the build pass: a composite actor can rewrite
     // the geometry of its helper actors when a later pass begins.
     model.inputMTime = model.currentInput?.getMTime();
-    const state = canReuseDraw() ? getEncoderState(renderEncoder) : null;
-    let n = 0;
-    if (state) {
-      const { next } = state.drawInputs;
-      n = readDrawInputs(next, renderEncoder);
-      readDrawState(next, n);
+    const canReuse = canReuseDraw();
+    if (canReuse) {
+      const state = getEncoderState(renderEncoder);
+      readDrawInputs(state.drawInputs.next, renderEncoder);
       if (state.pipeline && !haveInputsChanged(state.drawInputs)) {
         model.renderEncoder = renderEncoder;
         model.pipelineHash = state.pipelineHash;
@@ -1260,9 +1238,13 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     model.drawRecord = null;
     model.drawRecordAllowed = false;
     superPrepareToDraw(renderEncoder);
-    if (state) {
-      readDrawState(state.drawInputs.next, n);
-      keepInputs(state.drawInputs);
+    if (canReuse) {
+      // The preparation changes some of the inputs: the first use gives a
+      // mapper its lookup table and an actor its property. It also starts a new
+      // state for new buffers.
+      const { drawInputs } = getEncoderState(renderEncoder);
+      readDrawInputs(drawInputs.next, renderEncoder);
+      keepInputs(drawInputs);
     }
   };
 
@@ -1362,7 +1344,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   };
 
   function sameValues(a, b) {
-    if (!a || a.length !== b.length) {
+    if (a.length !== b.length) {
       return false;
     }
     for (let i = 0; i < a.length; i++) {
@@ -1415,8 +1397,9 @@ const DEFAULT_VALUES = {
   renderEncoder: null,
   textures: null,
   usePrimitiveIndex: false,
-  // Reuse buffers and pipelines until one of their inputs changes. Subclasses
-  // that look up their own cost less than the comparison do without.
+  // Reuse buffers and pipelines until one of their inputs changes. A subclass
+  // that replaces updateBuffers must turn this off, because only the
+  // updateBuffers of this class drops the pipelines of older buffers.
   comparesInputs: true,
 };
 
@@ -1570,7 +1553,6 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.uboProperty = null;
   model.uboBackfaceProperty = null;
   model._uboSelector = null;
-  model.buffersVersion = 0;
   // the last draw, repeated while prepareToDraw reuses everything
   model.drawRecord = null;
   model.drawRecordAllowed = false;
