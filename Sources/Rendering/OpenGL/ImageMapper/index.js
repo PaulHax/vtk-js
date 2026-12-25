@@ -14,6 +14,7 @@ import {
   Filter,
 } from 'vtk.js/Sources/Rendering/OpenGL/Texture/Constants';
 import { InterpolationType } from 'vtk.js/Sources/Rendering/Core/ImageProperty/Constants';
+import { hasScalars } from 'vtk.js/Sources/Rendering/Core/AbstractMapper3D/ImageInputHelper';
 
 import { getTransferFunctionsHash } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/resourceSharingHelper';
 
@@ -971,7 +972,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
       vtkErrorMacro('No input!');
       return;
     }
-    if (!model.currentInput.getPointData().getScalars()) {
+    if (!hasScalars(model.currentInput)) {
       publicAPI.releaseGraphicsResources();
       return;
     }
@@ -1003,18 +1004,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
 
   publicAPI.buildBufferObjects = (ren, actor) => {
     const image = model.currentInput;
-
-    if (!image) {
-      return;
-    }
-
-    const imgScalars =
-      image.getPointData() && image.getPointData().getScalars();
-
-    if (!imgScalars) {
-      return;
-    }
-
+    const imgScalars = image.getPointData().getScalars();
     const dataType = imgScalars.getDataType();
     const numComp = imgScalars.getNumberOfComponents();
 

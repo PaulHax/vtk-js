@@ -230,10 +230,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     const centerline = model.currentCenterlineInput;
 
     // Rebuild the volumeTexture if the data has changed
-    const scalars = image?.getPointData()?.getScalars();
-    if (!scalars) {
-      return;
-    }
+    const scalars = image.getPointData().getScalars();
     const { coreObject, oglObject } = updateScalarTexture({
       openGLRenderWindow: model._openGLRenderWindow,
       imageData: image,

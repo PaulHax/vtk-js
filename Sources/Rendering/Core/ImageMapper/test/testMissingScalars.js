@@ -217,6 +217,21 @@ it.skipIf(__VTK_TEST_NO_WEBGL__ && !webGPU)(
   }
 );
 
+it.skipIf(__VTK_TEST_NO_WEBGL__ || webGPU)(
+  'image draws nothing once its input is deleted',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderer, capture } = await createScene(gc);
+    const empty = await capture();
+    const image = testUtils.createImage([8, 8, 8], [1, 1, 1]);
+    renderer.addViewProp(createProp(gc, 'image', [image]));
+    renderer.resetCamera();
+    expect(await capture()).not.toBe(empty);
+    image.delete();
+    expect(await capture()).toBe(empty);
+  }
+);
+
 it.each([
   ['reslice', vtkImageResliceMapper],
   ['volume', vtkVolumeMapper],
