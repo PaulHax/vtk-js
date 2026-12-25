@@ -1,4 +1,4 @@
-import { it, expect, onTestFinished } from 'vitest';
+import { it, expect, onTestFinished, vi } from 'vitest';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
@@ -54,6 +54,36 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(errors).toEqual(['filter failed']);
 
     filter.setFailing(false);
+    expect(await renderToImage(view, nextFrame)).toBe(await expected);
+
+    interactor.cancelAnimation('test', true);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'keeps drawing an animation after a frame rate listener throws',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, view } = createFailingScene(gc);
+    const expected = view.captureNextImage();
+    renderWindow.render();
+    const errors = collectUncaughtErrors();
+
+    const interactor = renderWindow.getInteractor();
+    interactor.onAnimationFrameRateUpdate(() => {
+      throw new Error('filter failed');
+    });
+    // The interactor measures the frame rate once a second.
+    const now = vi.spyOn(Date, 'now');
+    onTestFinished(() => now.mockRestore());
+    now.mockReturnValue(1000);
+    interactor.requestAnimation('test');
+    onTestFinished(() => interactor.cancelAnimation('test', true));
+    await nextFrame();
+    now.mockReturnValue(3000);
+    await nextFrame();
+    expect(errors).toEqual(['filter failed']);
     expect(await renderToImage(view, nextFrame)).toBe(await expected);
 
     interactor.cancelAnimation('test', true);

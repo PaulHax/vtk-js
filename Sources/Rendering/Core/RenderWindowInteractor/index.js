@@ -856,19 +856,19 @@ function vtkRenderWindowInteractor(publicAPI, model) {
   publicAPI.handleAnimation = () => {
     const currTime = Date.now();
     model._animationFrameCount++;
-    if (
-      currTime - model._animationStartTime > 1000.0 &&
-      model._animationFrameCount > 1
-    ) {
-      model.recentAnimationFrameRate =
-        (1000.0 * (model._animationFrameCount - 1)) /
-        (currTime - model._animationStartTime);
-      model.lastFrameTime = 1.0 / model.recentAnimationFrameRate;
-      publicAPI.animationFrameRateUpdateEvent();
-      model._animationStartTime = currTime;
-      model._animationFrameCount = 1;
-    }
     try {
+      if (
+        currTime - model._animationStartTime > 1000.0 &&
+        model._animationFrameCount > 1
+      ) {
+        model.recentAnimationFrameRate =
+          (1000.0 * (model._animationFrameCount - 1)) /
+          (currTime - model._animationStartTime);
+        model.lastFrameTime = 1.0 / model.recentAnimationFrameRate;
+        model._animationStartTime = currTime;
+        model._animationFrameCount = 1;
+        publicAPI.animationFrameRateUpdateEvent();
+      }
       publicAPI.animationEvent();
       forceRender();
     } finally {
