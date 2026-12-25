@@ -2,6 +2,7 @@ import { it, expect } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
 import vtkAppendPolyData from 'vtk.js/Sources/Filters/General/AppendPolyData';
 import vtkConeSource from 'vtk.js/Sources/Filters/Sources/ConeSource';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkTransform from 'vtk.js/Sources/Common/Transform/Transform';
 import vtkTransformPolyDataFilter from 'vtk.js/Sources/Filters/General/TransformPolyDataFilter';
 
@@ -345,4 +346,25 @@ it('repeats a request that threw', () => {
 
   consumer.requestData = requestData;
   expect(consumer.getOutputData().input).toBe(older);
+});
+
+it('fills its output again when it returns to an input after a request that threw', () => {
+  const [good, bad] = [4, 8].map((resolution) =>
+    vtkConeSource.newInstance({ resolution })
+  );
+  const filter = newFilter();
+  filter.requestData = ([input], output) => {
+    output[0] = output[0]?.initialize() ?? vtkPolyData.newInstance();
+    if (input === bad.getOutputData()) {
+      throw new Error('request failed');
+    }
+    output[0].shallowCopy(input);
+  };
+
+  filter.setInputConnection(good.getOutputPort());
+  expect(filter.getOutputData().getNumberOfPoints()).toBe(5);
+  filter.setInputConnection(bad.getOutputPort());
+  expect(() => filter.update()).toThrow('request failed');
+  filter.setInputConnection(good.getOutputPort());
+  expect(filter.getOutputData().getNumberOfPoints()).toBe(5);
 });
