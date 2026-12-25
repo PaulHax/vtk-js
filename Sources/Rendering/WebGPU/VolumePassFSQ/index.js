@@ -154,6 +154,18 @@ fn getLabelOutlineThickness(vNum: i32, segmentIndex: i32) -> i32
   return i32(round(textureLoad(labelOutlineThicknessTexture, vec2<i32>(x, y), 0).r * 255.0));
 }
 
+// The viewport tcoord distance between the neighbors that the outline of a
+// segment compares: a canvas pixel, or more when so many of them do not reach
+// the next ray and the next pixel of the image. Both can be fewer than the
+// canvas pixels, and the image keeps only some of the rays in a renderer that
+// covers a part of the canvas.
+fn getLabelOutlineStep(thickness: i32) -> vec2<f32>
+{
+  return max(1.0 / rendererUBO.viewportSize,
+    1.0 / (f32(thickness) *
+      min(mapperUBO.RayCastSize, rendererUBO.imageSize)));
+}
+
 // project a viewport tcoord (0..1) at the given NDC depth into the volume's
 // texture coordinates.
 fn labelFragToTPos(vNum: i32, tcoord: vec2<f32>, fragZ: f32) -> vec4<f32>
@@ -205,8 +217,7 @@ fn getColorForLabelOutline(vTex: texture_3d<f32>, tcoord: vec2<f32>, fragZ: f32,
     return vec4<f32>(color, opacity);
   }
 
-  // one fragment in viewport tcoord units
-  let fragStep = vec2<f32>(1.0, 1.0) / rendererUBO.viewportSize;
+  let outlineStep = getLabelOutlineStep(actualThickness);
 
   for (var i = -actualThickness; i <= actualThickness; i = i + 1)
   {
@@ -217,7 +228,7 @@ fn getColorForLabelOutline(vTex: texture_3d<f32>, tcoord: vec2<f32>, fragZ: f32,
         continue;
       }
 
-      let neighborTcoord = tcoord + vec2<f32>(f32(i), f32(j)) * fragStep;
+      let neighborTcoord = tcoord + vec2<f32>(f32(i), f32(j)) * outlineStep;
       let neighborTPos = labelFragToTPos(vNum, neighborTcoord, fragZ);
       let neighborValue = getTextureValue(vTex, neighborTPos, vNum);
       if (any(neighborValue != centerValue))
@@ -1741,21 +1752,9 @@ fn traverseLabelEdge(vTex: texture_3d<f32>, vNum: i32, rowIdx: i32, segRowIdx: i
     return;
   }
 
-  // SC offsets of one fragment step in x and y at the ray entry depth; the
-  // neighbor rays reuse the center ray's step direction and length
-  let fragStep: vec2<f32> = vec2<f32>(1.0, 1.0) / rendererUBO.viewportSize;
   let baseSC: vec4<f32> = labelEdgeTcoordToSC(tcoord, fragZ);
-  let deltaXSC: vec4<f32> =
-    labelEdgeTcoordToSC(tcoord + vec2<f32>(fragStep.x, 0.0), fragZ) - baseSC;
-  let deltaYSC: vec4<f32> =
-    labelEdgeTcoordToSC(tcoord + vec2<f32>(0.0, fragStep.y), fragZ) - baseSC;
-
-  // used to skip the full neighborhood scan when the fragments are small
-  // relative to the voxels (zoomed out), in which case the four corner
-  // checks below already catch every edge fragment
   let volSpacing: vec4<f32> = volumeSSBO.values[vNum].spacing;
   let minVoxelSpacing: f32 = min(volSpacing.x, min(volSpacing.y, volSpacing.z));
-  let minFragSpacing: f32 = min(length(deltaXSC.xyz), length(deltaYSC.xyz));
 
   for (var s: i32 = 1; s < 256; s = s + 1)
   {
@@ -1771,6 +1770,15 @@ fn traverseLabelEdge(vTex: texture_3d<f32>, vNum: i32, rowIdx: i32, segRowIdx: i
       continue;
     }
 
+    // SC offsets of one outline step in x and y at the ray entry depth; the
+    // neighbor rays reuse the center ray's step direction and length
+    let outlineStep: vec2<f32> = getLabelOutlineStep(actualThickness);
+    let deltaXSC: vec4<f32> =
+      labelEdgeTcoordToSC(tcoord + vec2<f32>(outlineStep.x, 0.0), fragZ) - baseSC;
+    let deltaYSC: vec4<f32> =
+      labelEdgeTcoordToSC(tcoord + vec2<f32>(0.0, outlineStep.y), fragZ) - baseSC;
+    let minStepLength: f32 = min(length(deltaXSC.xyz), length(deltaYSC.xyz));
+
     // check the extreme corners of the neighborhood first since there is a
     // better chance of finding the edge there, letting us bail out before
     // the full neighborhood scan
@@ -1781,11 +1789,11 @@ fn traverseLabelEdge(vTex: texture_3d<f32>, vNum: i32, rowIdx: i32, segRowIdx: i
       labelEdgeNeighborMissesSegment(vTex, vNum, s, minPosSC + t*deltaXSC - t*deltaYSC, rayStepSC, numSteps) ||
       labelEdgeNeighborMissesSegment(vTex, vNum, s, minPosSC - t*deltaXSC + t*deltaYSC, rayStepSC, numSteps);
 
-    // the full scan runs only when the fragments are small enough relative
-    // to the voxels that an edge can pass between the corners; otherwise the
-    // corner checks above already caught every edge fragment (zoomed out)
+    // the full scan runs only when the steps are large enough relative to
+    // the voxels that an edge can pass between the corners (zoomed out);
+    // otherwise the corner checks above already caught every edge fragment
     if (!onEdge &&
-        minVoxelSpacing <= (2.0 * t - 1.0) * minFragSpacing)
+        minVoxelSpacing <= (2.0 * t - 1.0) * minStepLength)
     {
       // loop through the rest, skipping the processed corners and the center
       for (var i: i32 = -actualThickness; i <= actualThickness && !onEdge; i = i + 1)
@@ -3166,6 +3174,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.UBO.addEntry('SampleDistance', 'f32');
   model.UBO.addEntry('CamNear', 'f32');
   model.UBO.addEntry('CamFar', 'f32');
+  // The number of rays across the renderer viewport, set by the volume pass.
+  model.UBO.addEntry('RayCastSize', 'vec2<f32>');
 
   model.SSBO = vtkWebGPUStorageBuffer.newInstance({ label: 'volumeSSBO' });
 

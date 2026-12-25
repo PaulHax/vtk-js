@@ -391,6 +391,7 @@ function vtkWebGPUVolumePass(publicAPI, model) {
 
     quad.setWebGPURenderer(renNode);
     quad.setVolumes(volumes);
+    quad.getUBO().setArray('RayCastSize', [width, height]);
     quad.prepareAndDraw(encoder);
     encoder.end();
   };
