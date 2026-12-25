@@ -1158,8 +1158,12 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     return model._glInformation;
   };
 
+  // The children can be the views of child windows too, and their getSelector()
+  // makes a new selector.
   const isSelecting = () =>
-    model.children.some((oglRenderer) => !!oglRenderer.getSelector?.());
+    model.children.some(
+      (child) => child.isA('vtkOpenGLRenderer') && !!child.getSelector()
+    );
 
   publicAPI.traverseAllPasses = () => {
     if (model.renderPasses) {
