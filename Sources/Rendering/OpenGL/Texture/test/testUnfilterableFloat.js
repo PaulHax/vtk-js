@@ -1,16 +1,18 @@
-import { afterEach, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkGenericRenderWindow from 'vtk.js/Sources/Rendering/Misc/GenericRenderWindow';
+import vtkImageCPRMapper from 'vtk.js/Sources/Rendering/Core/ImageCPRMapper';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkImageMapper from 'vtk.js/Sources/Rendering/Core/ImageMapper';
 import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
 
@@ -249,6 +251,19 @@ function createReslice(left, right, options) {
   return createImageSlice(mapper, options);
 }
 
+function createCurvedSlice(left, right, options) {
+  const mapper = gc.registerResource(vtkImageCPRMapper.newInstance());
+  mapper.setInputData(createImageData(Float32Array, left, right, 2));
+  const centerline = vtkPolyData.newInstance();
+  centerline.getPoints().setData(Float32Array.of(0.5, 0, 0.5, 0.5, 1, 0.5));
+  centerline.getLines().setData(Uint16Array.of(2, 0, 1));
+  mapper.setCenterlineData(centerline);
+  mapper.setUseUniformOrientation(true);
+  // Wider than the image, so both columns show
+  mapper.setWidth(3);
+  return createImageSlice(mapper, options);
+}
+
 // Black at the value `left`, white at `right`
 function createOpaqueVolume(left, right) {
   const mapper = gc.registerResource(vtkVolumeMapper.newInstance());
@@ -267,32 +282,31 @@ function createOpaqueVolume(left, right) {
   return volume;
 }
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'filters a Float32 reslice when 32-bit float cannot be filtered',
-  () => {
+describe.each([
+  ['reslice', createReslice],
+  ['curved slice', createCurvedSlice],
+])('Float32 %s when 32-bit float cannot be filtered', (_, createSlice) => {
+  it.skipIf(__VTK_TEST_NO_WEBGL__)('is smooth with linear filtering', () => {
     const { renderer, renderRow } = createScene();
     renderer.addActor(
-      createReslice(LOW, HIGH, {
+      createSlice(LOW, HIGH, {
         window: HIGH - LOW,
         level: (LOW + HIGH) / 2,
       })
     );
     expectSmooth(renderRow());
-  }
-);
+  });
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'keeps exact values for a nearest Float32 reslice',
-  () => {
+  it.skipIf(__VTK_TEST_NO_WEBGL__)('keeps exact values with nearest', () => {
     const { renderer, renderRow } = createScene();
     renderer.addActor(
-      createReslice(4096, 4097, { nearest: true, window: 1, level: 4096.5 })
+      createSlice(4096, 4097, { nearest: true, window: 1, level: 4096.5 })
     );
     const row = renderRow();
     expect(row[0]).toBe(0);
     expect(row[row.length - 1]).toBe(255);
-  }
-);
+  });
+});
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'keeps exact values for a nearest Float32 volume',

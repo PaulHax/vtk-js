@@ -7,7 +7,9 @@ import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
+import vtkImageCPRMapper from 'vtk.js/Sources/Rendering/Core/ImageCPRMapper';
 import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkOpenGLRenderWindow from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow';
@@ -78,6 +80,15 @@ function createVolume(gc, image, maxValue) {
   return { actor, recolor: () => color.addRGBPoint(maxValue / 2, 0, 1, 0) };
 }
 
+function createImageSlice(gc, mapper, maxValue) {
+  const actor = gc.registerResource(vtkImageSlice.newInstance());
+  actor.setMapper(mapper);
+  const property = actor.getProperty();
+  property.setColorWindow(maxValue);
+  property.setColorLevel(maxValue / 2);
+  return { actor, recolor: () => property.setColorWindow(maxValue / 2) };
+}
+
 function createObliqueSlice(gc, image, maxValue) {
   const mapper = gc.registerResource(vtkImageResliceMapper.newInstance());
   mapper.setInputData(image);
@@ -90,18 +101,30 @@ function createObliqueSlice(gc, image, maxValue) {
       })
     )
   );
-  const actor = gc.registerResource(vtkImageSlice.newInstance());
-  actor.setMapper(mapper);
-  const property = actor.getProperty();
-  property.setColorWindow(maxValue);
-  property.setColorLevel(maxValue / 2);
-  return { actor, recolor: () => property.setColorWindow(maxValue / 2) };
+  return createImageSlice(gc, mapper, maxValue);
+}
+
+function createCurvedSlice(gc, image, maxValue) {
+  const mapper = gc.registerResource(vtkImageCPRMapper.newInstance());
+  mapper.setInputData(image);
+  // The centerline runs through every z slice.
+  const center = size / 2;
+  const centerline = gc.registerResource(vtkPolyData.newInstance());
+  centerline
+    .getPoints()
+    .setData(Float32Array.of(center, center, 0, center, center, size - 1));
+  centerline.getLines().setData(Uint16Array.of(2, 0, 1));
+  mapper.setCenterlineData(centerline);
+  mapper.setUseUniformOrientation(true);
+  mapper.setWidth(size);
+  return createImageSlice(gc, mapper, maxValue);
 }
 
 describe.each([
-  ['volume', createVolume],
-  ['reslice', createObliqueSlice],
-])('%s streaming', (name, createActor) => {
+  ['volume', createVolume, ['duplicate input']],
+  ['reslice', createObliqueSlice, ['duplicate input']],
+  ['curved slice', createCurvedSlice, []],
+])('%s streaming', (name, createActor, moreStates) => {
   it
     .skipIf(__VTK_TEST_NO_WEBGL__)
     .each([
@@ -109,8 +132,8 @@ describe.each([
       'resource release',
       'texture release',
       'scalar replacement',
-      'duplicate input',
       'input removal',
+      ...moreStates,
     ])('streams scalar updates after %s', async (state) => {
     const gc = testUtils.createGarbageCollector();
     onTestFinished(() => gc.releaseResources());
@@ -154,7 +177,7 @@ describe.each([
           );
       } else {
         mapper.setInputData(null);
-        allowLogs('error', /No input!/);
+        allowLogs('error', /No (input!|image data input)/);
         renderWindow.render();
         mapper.setInputData(image);
       }
