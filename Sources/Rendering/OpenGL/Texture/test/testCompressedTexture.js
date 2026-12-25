@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import * as macro from 'vtk.js/Sources/macros';
+import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import vtkOpenGLTexture from 'vtk.js/Sources/Rendering/OpenGL/Texture';
@@ -218,42 +223,6 @@ describe('vtkOpenGLTexture compressed uploads', () => {
     openGLTexture.setOpenGLRenderWindow(renderWindow);
   });
 
-  it.each([
-    ['astc-4x4', false, 0x93b0],
-    ['astc-4x4', true, 0x93d0],
-    ['bc7', false, 0x8e8c],
-    ['bc7', true, 0x8e8d],
-    ['etc2-rgba8', false, 0x9278],
-    ['etc2-rgba8', true, 0x9279],
-    ['s3tc-dxt5', false, 0x83f3],
-    ['s3tc-dxt5', true, 0x8c4f],
-  ])(
-    'uploads every %s srgb=%s mip exactly once',
-    (format, srgb, internalFormat) => {
-      const payload = makePayload(format, srgb);
-
-      expect(openGLTexture.create2DFromCompressed(payload)).toBe(true);
-
-      expect(context.compressedTexImage2D).toHaveBeenCalledTimes(3);
-      payload.levels.forEach((level, index) => {
-        expect(context.compressedTexImage2D).toHaveBeenNthCalledWith(
-          index + 1,
-          context.TEXTURE_2D,
-          index,
-          internalFormat,
-          level.width,
-          level.height,
-          0,
-          level.data
-        );
-      });
-      expect(context.texImage2D).not.toHaveBeenCalled();
-      expect(context.generateMipmap).not.toHaveBeenCalled();
-      expect(context.pixelStorei).not.toHaveBeenCalled();
-      expect(openGLTexture.getAllocatedGPUMemoryInBytes()).toBe(48);
-    }
-  );
-
   it('fails closed before allocation when the requested variant is unsupported', () => {
     const unsupportedContext = makeContext({ extensions: {}, webgl2: false });
     const texture = vtkOpenGLTexture.newInstance();
@@ -291,36 +260,6 @@ describe('vtkOpenGLTexture compressed uploads', () => {
     expect(openGLTexture.create2DFromCompressed(payload)).toBe(taken);
     expect(context.compressedTexImage2D).toHaveBeenCalledTimes(taken ? 1 : 0);
     expect(reported).toHaveBeenCalledTimes(taken ? 0 : 1);
-  });
-
-  it('uses supplied mips and normal interpolation/repeat sampler state', () => {
-    const renderable = vtkTexture.newInstance({
-      interpolate: true,
-      repeat: true,
-    });
-    renderable.setCompressedData(makePayload());
-    openGLTexture.setRenderable(renderable);
-
-    openGLTexture.render(renderWindow);
-
-    expect(openGLTexture.getGenerateMipmap()).toBe(false);
-    expect(openGLTexture.getMinificationFilter()).toBe(
-      Filter.LINEAR_MIPMAP_LINEAR
-    );
-    expect(openGLTexture.getMagnificationFilter()).toBe(Filter.LINEAR);
-    expect(openGLTexture.getWrapS()).toBe(Wrap.REPEAT);
-    expect(openGLTexture.getWrapT()).toBe(Wrap.REPEAT);
-    expect(context.generateMipmap).not.toHaveBeenCalled();
-    expect(context.texParameteri).toHaveBeenCalledWith(
-      context.TEXTURE_2D,
-      context.TEXTURE_MAX_LEVEL,
-      2
-    );
-    expect(context.texParameteri).toHaveBeenCalledWith(
-      context.TEXTURE_2D,
-      context.TEXTURE_MIN_FILTER,
-      context.LINEAR_MIPMAP_LINEAR
-    );
   });
 
   it('maps the exact independent sampler including mirrored repeat', () => {
@@ -367,37 +306,6 @@ describe('vtkOpenGLTexture compressed uploads', () => {
     );
   });
 
-  it('uploads an incomplete mip prefix with a non-mipmap minification filter', () => {
-    const renderable = vtkTexture.newInstance();
-    renderable.setSampler({
-      magFilter: 'linear',
-      minFilter: 'linear-mipmap-linear',
-      wrapS: 'clamp-to-edge',
-      wrapT: 'clamp-to-edge',
-    });
-    renderable.setCompressedData({
-      ...makePayload(),
-      levels: makePayload().levels.slice(0, 2),
-    });
-    openGLTexture.setRenderable(renderable);
-
-    openGLTexture.render(renderWindow);
-    openGLTexture.render(renderWindow);
-
-    expect(context.compressedTexImage2D).toHaveBeenCalledTimes(2);
-    expect(openGLTexture.getMinificationFilter()).toBe(Filter.LINEAR);
-    expect(context.texParameteri).toHaveBeenCalledWith(
-      context.TEXTURE_2D,
-      context.TEXTURE_MAX_LEVEL,
-      1
-    );
-    expect(context.texParameteri).toHaveBeenCalledWith(
-      context.TEXTURE_2D,
-      context.TEXTURE_MIN_FILTER,
-      context.LINEAR
-    );
-  });
-
   it('reads the compressed mips once, without a copy, on steady renders', () => {
     const renderable = vtkTexture.newInstance();
     renderable.setCompressedData(makePayload());
@@ -431,44 +339,6 @@ describe('vtkOpenGLTexture compressed uploads', () => {
         level.data
       );
     });
-  });
-
-  it('deletes compressed storage before rebuilding from another source', () => {
-    const renderable = vtkTexture.newInstance({ resizable: true });
-    renderable.setCompressedData(makePayload());
-    openGLTexture.setRenderable(renderable);
-    openGLTexture.render(renderWindow);
-    const compressedHandle = openGLTexture.getHandle();
-
-    renderable.setJsImageData({
-      width: 1,
-      height: 1,
-      data: new Uint8ClampedArray([1, 2, 3, 4]),
-    });
-    openGLTexture.render(renderWindow);
-
-    expect(context.deleteTexture).toHaveBeenCalledWith(compressedHandle);
-    expect(context.texImage2D).toHaveBeenCalledTimes(1);
-    expect(context.texParameteri).toHaveBeenCalledWith(
-      context.TEXTURE_2D,
-      context.TEXTURE_MAX_LEVEL,
-      1000
-    );
-  });
-
-  it('deletes and replaces an existing compressed texture', () => {
-    const renderable = vtkTexture.newInstance();
-    renderable.setCompressedData(makePayload());
-    openGLTexture.setRenderable(renderable);
-    openGLTexture.render(renderWindow);
-    const firstHandle = openGLTexture.getHandle();
-
-    renderable.setCompressedData(makePayload('bc7', true, 10));
-    openGLTexture.render(renderWindow);
-
-    expect(context.deleteTexture).toHaveBeenCalledWith(firstHandle);
-    expect(openGLTexture.getHandle()).not.toBe(firstHandle);
-    expect(context.compressedTexImage2D).toHaveBeenCalledTimes(6);
   });
 
   it('rebuilds on context change and fails closed on an unsupported new context', () => {
@@ -621,4 +491,181 @@ describe('vtkOpenGLTexture compressed uploads', () => {
       context.NEAREST
     );
   });
+});
+
+// Blocks of 4x4 pixels, encoded by hand: all red, and two red rows before two
+// rows in a blue of about half intensity
+const BLOCKS = {
+  'astc-4x4': {
+    red: '42 00 01 fe 01 00 0a 01 00 00 00 00 ff ff ff ff',
+    redAndBlue: '42 00 01 fe 01 00 0a 01 00 00 00 00 00 00 ff ff',
+  },
+  bc7: {
+    red: 'c0 3f 00 00 00 08 ff ff 01 00 00 00 00 00 00 00',
+    redAndBlue: 'c0 3f 00 00 00 08 ff ff 01 00 00 00 ff ff ff ff',
+  },
+  'etc2-rgba8': {
+    red: 'ff 10 92 49 24 92 49 24 ff 00 00 01 00 00 00 00',
+    redAndBlue: 'ff 10 92 49 24 92 49 24 f0 00 08 01 cc cc 00 00',
+  },
+  's3tc-dxt5': {
+    red: 'ff ff 00 00 00 00 00 00 00 f8 10 00 00 00 00 00',
+    redAndBlue: 'ff ff 00 00 00 00 00 00 00 f8 10 00 00 00 55 55',
+  },
+};
+const VARIANTS = Object.keys(BLOCKS).flatMap((format) => [
+  [format, false],
+  [format, true],
+]);
+
+// Levels of 8x4, 4x2, 2x1 and 1x1 pixels. Only the first one has blue pixels.
+function createChain(format, srgb) {
+  const { red, redAndBlue } = BLOCKS[format];
+  const levels = [[redAndBlue, red], [red], [red], [red]].map(
+    (blocks, index) => ({
+      width: 8 >> index,
+      height: Math.max(1, 4 >> index),
+      data: Uint8Array.from(blocks.join(' ').split(' '), (byte) =>
+        parseInt(byte, 16)
+      ),
+    })
+  );
+  return { format, srgb, width: 8, height: 4, levels };
+}
+
+const MIPMAP_SAMPLER = {
+  magFilter: 'linear',
+  minFilter: 'linear-mipmap-linear',
+  wrapS: 'repeat',
+  wrapT: 'repeat',
+};
+
+const COLORS = {
+  R: [255, 0, 0],
+  B: [0, 0, 133],
+  // The same blue, decoded from sRGB
+  b: [0, 0, 60],
+  // Red and full blue in equal parts
+  P: [128, 0, 128],
+};
+const nameColor = (pixel) =>
+  Object.keys(COLORS).find((name) =>
+    COLORS[name].every((value, i) => Math.abs(pixel[i] - value) <= 3)
+  ) ?? '?';
+
+// Fills the view with the texture, as often as `repeats` in each direction.
+// draw() returns the colors of evenly spread pixels, in rows from the bottom of
+// the view, where a texture has its first row.
+function createTexturedSquare(gc, texture, repeats = 1) {
+  const { tracker, renderer, renderWindow, view } = createTrackedRenderView(gc);
+  const plane = gc.registerResource(vtkPlaneSource.newInstance());
+  const square = plane.getOutputData();
+  const tcoords = square.getPointData().getTCoords();
+  tcoords.setData(tcoords.getData().map((value) => value * repeats));
+  const mapper = gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputData(square);
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  actor.getProperty().setLighting(false);
+  actor.addTexture(texture);
+  renderer.addActor(actor);
+  const camera = renderer.getActiveCamera();
+  camera.setParallelProjection(true);
+  renderer.resetCamera();
+  camera.setParallelScale(0.5);
+
+  const gl = view.getContext();
+  const [width, height] = view.getSize();
+  const centers = (count, size) =>
+    Array.from({ length: count }, (_, i) =>
+      Math.floor(((i + 0.5) / count) * size)
+    );
+  const draw = (columns = width, rows = height) => {
+    renderWindow.render();
+    const pixels = new Uint8Array(4 * width * height);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    expect(gl.getError()).toBe(gl.NO_ERROR);
+    return centers(rows, height).map((y) =>
+      centers(columns, width)
+        .map((x) => nameColor(pixels.subarray(4 * (y * width + x))))
+        .join('')
+    );
+  };
+  const supports = (format, srgb) =>
+    !!getCompressedTextureInternalFormat(gl, format, srgb);
+  return { draw, supports, tracker, view };
+}
+
+describe('compressed textures on a real context', () => {
+  it.skipIf(__VTK_TEST_NO_WEBGL__).for(VARIANTS)(
+    'draws the levels of %s (srgb: %s)',
+    ([format, srgb], { skip }) => {
+      const gc = testUtils.createGarbageCollector();
+      onTestFinished(() => gc.releaseResources());
+      const texture = gc.registerResource(vtkTexture.newInstance());
+      const { draw, supports, view } = createTexturedSquare(gc, texture);
+      if (!supports(format, srgb)) skip();
+
+      const chain = createChain(format, srgb);
+      const blue = srgb ? 'b' : 'B';
+      texture.setCompressedData(chain);
+      expect(draw(8, 4)).toEqual([
+        'RRRRRRRR',
+        'RRRRRRRR',
+        `${blue.repeat(4)}RRRR`,
+        `${blue.repeat(4)}RRRR`,
+      ]);
+      expect(view.getViewNodeFor(texture).getAllocatedGPUMemoryInBytes()).toBe(
+        80
+      );
+
+      // Each repeat is about three pixels wide, so a mipmap filter takes the
+      // red levels. A chain that stops early is drawn from its first level.
+      const start = { ...chain, levels: chain.levels.slice(0, 2) };
+      const { draw: drawTiles } = createTexturedSquare(gc, texture, 64);
+      texture.setInterpolate(true);
+      texture.setRepeat(true);
+      [null, MIPMAP_SAMPLER].forEach((sampler) => {
+        texture.setSampler(sampler);
+        texture.setCompressedData(chain);
+        expect(new Set(drawTiles().join(''))).toEqual(new Set('R'));
+        texture.setCompressedData(start);
+        expect(drawTiles().join('')).toContain(blue);
+      });
+    }
+  );
+
+  it.skipIf(__VTK_TEST_NO_WEBGL__).for([false, true])(
+    'leaves nothing of a compressed texture behind when its source changes (resizable: %s)',
+    (resizable, { skip }) => {
+      const gc = testUtils.createGarbageCollector();
+      onTestFinished(() => gc.releaseResources());
+      const texture = gc.registerResource(
+        vtkTexture.newInstance({ resizable })
+      );
+      texture.setSampler(MIPMAP_SAMPLER);
+      const { draw, supports, tracker } = createTexturedSquare(gc, texture, 64);
+      const variant = VARIANTS.find((candidate) => supports(...candidate));
+      if (!variant) skip();
+
+      const chain = createChain(...variant);
+      texture.setCompressedData(chain);
+      expect(new Set(draw().join(''))).toEqual(new Set('R'));
+      const objects = tracker.count();
+
+      texture.setCompressedData({ ...chain, levels: chain.levels.slice(0, 1) });
+      expect(draw().join('')).toContain(variant[1] ? 'b' : 'B');
+      expect(tracker.count()).toBe(objects);
+
+      // Red and blue pixels in turn, which the mip levels of the image mix
+      const pixels = Array.from({ length: 64 }, (_, i) =>
+        (i + (i >> 3)) % 2 ? [255, 0, 0, 255] : [0, 0, 255, 255]
+      );
+      texture.setJsImageData(
+        new ImageData(Uint8ClampedArray.from(pixels.flat()), 8, 8)
+      );
+      expect(new Set(draw().join(''))).toEqual(new Set('P'));
+      expect(tracker.count()).toBe(objects);
+    }
+  );
 });
