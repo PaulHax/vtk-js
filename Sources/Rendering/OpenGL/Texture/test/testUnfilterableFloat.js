@@ -182,7 +182,8 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   () => {
     const { renderer, renderRow } = createScene();
     const mapper = gc.registerResource(vtkVolumeMapper.newInstance());
-    mapper.setInputData(createImageData(Float32Array, 0, 1e6, 2));
+    const imageData = createImageData(Float32Array, 0, 1e6, 2);
+    mapper.setInputData(imageData);
     const volume = gc.registerResource(vtkVolume.newInstance());
     volume.setMapper(mapper);
     const color = gc.registerResource(vtkColorTransferFunction.newInstance());
@@ -202,6 +203,8 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expectDarkToBright(row);
     // Brightness only grows from the dark column to the bright one
     expect(row.every((r, i) => i === 0 || r >= row[i - 1])).toBe(true);
+    // Only the uploaded copy is clamped
+    expect(imageData.getPointData().getScalars().getData()).toContain(1e6);
   }
 );
 
