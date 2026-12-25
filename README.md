@@ -18,7 +18,7 @@ The review and the fixes were done on a machine without a GPU. Everything below 
 - Each of the 15 commits of `renderer-features-next` passes the type check, the linter and its own tests.
 - The newest commit of the three branches (a captured image of a window with child windows) came after these runs. It was tested with the render window, selector and host canvas tests.
 - `tiled-vtkjs` against c76dc538c8 of `renderer-features-next`: the type check passes, and so do 127 browser tests (webgpuScene, packedScene, splatPages, gaussianTiles, pointView, surfaceRelief).
-- The pictures of all scenes of `bench/` against Kitware master, except volumes with WebGPU.
+- Pictures and times of all scenes of `bench/` against Kitware master, except volumes with WebGPU. Nothing was slower, beyond noise of 5 to 10 %.
 
 ## Not checked
 

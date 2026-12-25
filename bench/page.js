@@ -1,6 +1,16 @@
 // One vtk.js tree in an iframe of index.html. Results go to the parent window.
 import { runAll, sceneNames } from './scenes';
 
+// Volumes jitter their rays with random numbers, so every picture starts with the same ones.
+let seed = 1;
+Math.random = () => {
+  seed = (seed * 16807) % 2147483647;
+  return seed / 2147483647;
+};
+window.restartRandom = () => {
+  seed = 1;
+};
+
 const query = new URLSearchParams(window.location.search);
 const names = query.get('scenes')?.split(',').filter(Boolean) ?? sceneNames;
 const send = (message) => window.parent.postMessage(message, '*');

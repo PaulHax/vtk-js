@@ -711,6 +711,7 @@ async function runScene(name, size, frames, counting) {
 
 // The first frame, and the frame after a few edits of every kind, as PNG data URLs.
 async function takePictures(name, size) {
+  window.restartRandom();
   const v = createView(size);
   try {
     const edits = scenes[name](v);

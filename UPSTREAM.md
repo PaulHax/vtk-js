@@ -82,16 +82,24 @@ Send them in this order. Commits 8 and 9 come before the point mappers because t
 
 ## Speed so far
 
-CPU times and a software renderer only. Against Kitware master:
+`renderer-features-next` at c98cfb4d7e against Kitware master, with the scenes of `bench/` at 300 x 300 pixels. CPU times and a software renderer only.
 
 | Case | Master | New |
 | --- | --- | --- |
-| Three reslice planes with label outlines, first frame | 54 ms, 18 shader compiles | 28 ms, 6 compiles |
-| WebGL slab / its label outline | 1 | 0.92 / 0.62 to 0.82 |
-| WebGPU slab | 1 | 0.67 |
+| WebGL, three reslice planes with label outlines, first frame | 157 ms, 18 shader compiles | 71 ms, 6 compiles |
+| WebGL slab | 15.9 ms | 10.3 ms |
+| WebGL slab with label outlines | 24.0 ms | 11.5 ms |
+| WebGPU slab | 36.0 ms | 30.2 ms |
+| WebGPU, unchanged frame of 200 actors, CPU time | 9.8 ms | 4.5 ms |
+
+All other steps took the same time or less, within the noise of 5 to 10 %.
+
+Measured on their own:
+
+| Case | Master | New |
+| --- | --- | --- |
 | WebGPU, camera move close to 100 000 points | 8.0 ms, 3.3 MB uploaded | 1.0 ms, nothing uploaded |
 | WebGPU, 1 million unlit triangles | 32.1 MB | 28.1 MB, first frame with a third less CPU time |
-| WebGPU, unchanged frame of 200 actors | 20.8 ms | 5.9 ms |
 | WebGL, 200 actors of which 180 are hidden | 1 | 0.4 |
 | Resizing a view with an orientation marker | 2 renders | 1 render |
 
