@@ -921,23 +921,23 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     const pointOrder = model.renderable.getPointOrder();
     const order = pointOrder.getData();
     const prepared = preparedTextures();
-    let maximumId = prepared?.maximumId ?? -1;
-    let invalid =
-      !(order instanceof Uint32Array) ||
-      pointOrder.getNumberOfComponents() !== 1 ||
-      !!getVerts(poly)?.getNumberOfCells();
-    for (let i = 0; !prepared && !invalid && i < order.length; i++) {
-      invalid = order[i] >= count;
-      maximumId = Math.max(maximumId, order[i]);
-    }
-    if (invalid) {
-      vtkErrorMacro(
-        'pointOrder requires one-component Uint32 input point ids and no verts cells.'
-      );
-      cabo.setElementCount(0);
-      return false;
-    }
-    if (reselect || stale.includes('order')) {
+    if (stale.includes('order')) {
+      let maximumId = prepared?.maximumId ?? -1;
+      let invalid =
+        !(order instanceof Uint32Array) ||
+        pointOrder.getNumberOfComponents() !== 1 ||
+        !!getVerts(poly)?.getNumberOfCells();
+      for (let i = 0; !prepared && !invalid && i < order.length; i++) {
+        invalid = order[i] >= count;
+        maximumId = Math.max(maximumId, order[i]);
+      }
+      if (invalid) {
+        vtkErrorMacro(
+          'pointOrder requires one-component Uint32 input point ids and no verts cells.'
+        );
+        cabo.setElementCount(0);
+        return false;
+      }
       model.selection = {
         count: order.length,
         pointIds: order,
@@ -1001,7 +1001,20 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
         );
       }
     });
-    if (stale.includes('order')) dataTextures.upload('pointOrder', order, 1);
+    if (stale.includes('order')) {
+      // Room for a longer subset of the points, which then needs no new texture.
+      const capacity = Math.min(
+        2 ** Math.ceil(Math.log2(order.length)),
+        Math.max(count, order.length)
+      );
+      dataTextures.upload(
+        'pointOrder',
+        order,
+        1,
+        [[0, order.length]],
+        capacity
+      );
+    }
     cabo.setElementCount(order.length);
     return true;
   }

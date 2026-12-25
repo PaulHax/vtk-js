@@ -210,6 +210,48 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'vtkPointGaussianMapper reuses the order texture for a longer and a shorter subset',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const columns = [10, 20, 30, 40, 50];
+    const order = gc.registerResource(orderArray([0, 1, 2]));
+    const scene = createScene(
+      gc,
+      vtkPointGaussianMapper.newInstance({
+        emissive: false,
+        scaleFactor: 0.1,
+        splatShaderCode: DISC,
+        pointOrder: order,
+      }),
+      createPolyData(
+        gc,
+        columns.flatMap((column) => [column / 20 - 1.5, 0, 0])
+      ),
+      60
+    );
+    lookDownZ(scene.renderer, 1.5);
+    const drawn = async () => {
+      const image = await capture(scene);
+      return columns.filter((column) => countLitAlong(image, { column }) > 0);
+    };
+    expect(await drawn()).toEqual([10, 20, 30]);
+
+    const gl = scene.view.getContext();
+    const allocate = vi.spyOn(gl, 'texImage2D');
+    try {
+      order.setData(Uint32Array.of(1, 2, 3, 4));
+      expect(await drawn()).toEqual([20, 30, 40, 50]);
+      order.setData(Uint32Array.of(0, 2, 4));
+      expect(await drawn()).toEqual([10, 30, 50]);
+      expect(allocate.mock.calls).toHaveLength(0);
+    } finally {
+      allocate.mockRestore();
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'vtkPointGaussianMapper keeps its shaders when only the order changes',
   () => {
     const gc = testUtils.createGarbageCollector();
