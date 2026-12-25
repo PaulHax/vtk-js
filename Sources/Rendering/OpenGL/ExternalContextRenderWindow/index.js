@@ -1,5 +1,8 @@
 import macro from 'vtk.js/Sources/macros';
-import { extend as extendOpenGLRenderWindow } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow';
+import {
+  applyDefaultBlendAndDepth,
+  extend as extendOpenGLRenderWindow,
+} from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow';
 import vtkExternalContextRenderer from 'vtk.js/Sources/Rendering/OpenGL/ExternalContextRenderer';
 import createHostDepth from 'vtk.js/Sources/Rendering/OpenGL/ExternalContextRenderWindow/hostDepth';
 
@@ -21,23 +24,20 @@ const PIXEL_STORE_STATE = [
   ['UNPACK_SKIP_IMAGES', 0],
 ];
 
-// Supported pixel-store params and limits never change for a given context;
-// resetGLState runs in the host's render loop, so compute them once.
-const contextConstantsCache = new WeakMap();
+// The limits never change for a given context; resetGLState runs in the host's
+// render loop, so read them once.
+const contextLimitsCache = new WeakMap();
 
-function getContextConstants(gl) {
-  let constants = contextConstantsCache.get(gl);
-  if (!constants) {
-    constants = {
-      pixelStoreState: PIXEL_STORE_STATE.filter(
-        ([paramName]) => gl[paramName] !== undefined
-      ),
-      maxDrawBuffers: gl.drawBuffers ? gl.getParameter(gl.MAX_DRAW_BUFFERS) : 0,
+function getContextLimits(gl) {
+  let limits = contextLimitsCache.get(gl);
+  if (!limits) {
+    limits = {
+      maxDrawBuffers: gl.getParameter(gl.MAX_DRAW_BUFFERS),
       textureUnits: gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS),
     };
-    contextConstantsCache.set(gl, constants);
+    contextLimitsCache.set(gl, limits);
   }
-  return constants;
+  return limits;
 }
 
 function isWebGL2Context(gl) {
@@ -70,24 +70,9 @@ function clearFramebuffer(gl, color) {
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 }
 
-// The blend enable, blend function and depth function vtk.js draws with. They
-// are the only pieces of GL state resetGLState leaves at a non-GL default, so
-// this is where all three are set.
-function applyVTKRenderDefaults(gl) {
-  gl.blendFuncSeparate(
-    gl.SRC_ALPHA,
-    gl.ONE_MINUS_SRC_ALPHA,
-    gl.ONE,
-    gl.ONE_MINUS_SRC_ALPHA
-  );
-  gl.depthFunc(gl.LEQUAL);
-  gl.enable(gl.BLEND);
-}
-
 function readDrawBuffers(gl) {
-  return Array.from(
-    { length: getContextConstants(gl).maxDrawBuffers },
-    (_, i) => gl.getParameter(gl.DRAW_BUFFER0 + i)
+  return Array.from({ length: getContextLimits(gl).maxDrawBuffers }, (_, i) =>
+    gl.getParameter(gl.DRAW_BUFFER0 + i)
   );
 }
 
@@ -117,15 +102,11 @@ function bindHostFramebuffer(gl, hostState) {
 
 // Only writes: reading most of this state back waits for the GPU process.
 function resetGLState(gl, shaderCache) {
-  const { pixelStoreState, textureUnits } = getContextConstants(gl);
-
   gl.disable(gl.CULL_FACE);
   gl.disable(gl.DEPTH_TEST);
   gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.disable(gl.STENCIL_TEST);
-  if (gl.SAMPLE_ALPHA_TO_COVERAGE) {
-    gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-  }
+  gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
   // Hosts using transform feedback can leave RASTERIZER_DISCARD enabled,
   // which silently produces blank vtk frames. Force-clear it.
   gl.disable(gl.RASTERIZER_DISCARD);
@@ -156,19 +137,18 @@ function resetGLState(gl, shaderCache) {
 
   gl.activeTexture(gl.TEXTURE0);
   // A sampler object overrides the filters and wrapping of a texture
+  const { textureUnits } = getContextLimits(gl);
   for (let unit = 0; unit < textureUnits; unit++) {
     gl.bindSampler(unit, null);
   }
 
-  pixelStoreState.forEach(([paramName, defaultValue]) => {
+  PIXEL_STORE_STATE.forEach(([paramName, defaultValue]) => {
     const value =
       typeof defaultValue === 'string' ? gl[defaultValue] : defaultValue;
     gl.pixelStorei(gl[paramName], value);
   });
 
-  if (gl.bindRenderbuffer) {
-    gl.bindRenderbuffer(gl.RENDERBUFFER, null);
-  }
+  gl.bindRenderbuffer(gl.RENDERBUFFER, null);
 
   // Unbind PBOs. A bound PIXEL_UNPACK_BUFFER turns texImage2D's data argument
   // into a buffer offset (silent corruption); a bound PIXEL_PACK_BUFFER
@@ -183,11 +163,9 @@ function resetGLState(gl, shaderCache) {
   resetScissorToGLDefault(gl);
   gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
 
-  if (gl.bindVertexArray) {
-    gl.bindVertexArray(null);
-  }
+  gl.bindVertexArray(null);
 
-  applyVTKRenderDefaults(gl);
+  applyDefaultBlendAndDepth(gl);
 
   if (shaderCache) {
     shaderCache.setLastShaderProgramBound(null);
@@ -428,7 +406,6 @@ export function createFromContext(canvas, gl, options = {}) {
     canvas,
     context: gl,
     manageCanvas: false,
-    webgl2: true,
   });
 }
 

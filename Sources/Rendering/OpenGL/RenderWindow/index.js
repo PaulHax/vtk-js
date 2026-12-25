@@ -166,6 +166,17 @@ function _preventDefault(e) {
   e.preventDefault();
 }
 
+export function applyDefaultBlendAndDepth(gl) {
+  gl.blendFuncSeparate(
+    gl.SRC_ALPHA,
+    gl.ONE_MINUS_SRC_ALPHA,
+    gl.ONE,
+    gl.ONE_MINUS_SRC_ALPHA
+  );
+  gl.depthFunc(gl.LEQUAL);
+  gl.enable(gl.BLEND);
+}
+
 // ----------------------------------------------------------------------------
 // vtkOpenGLRenderWindow methods
 // ----------------------------------------------------------------------------
@@ -254,14 +265,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
 
   // The state every pass starts from and restores after changing it.
   function applyDefaultState(gl) {
-    gl.blendFuncSeparate(
-      gl.SRC_ALPHA,
-      gl.ONE_MINUS_SRC_ALPHA,
-      gl.ONE,
-      gl.ONE_MINUS_SRC_ALPHA
-    );
-    gl.depthFunc(gl.LEQUAL);
-    gl.enable(gl.BLEND);
+    applyDefaultBlendAndDepth(gl);
     publicAPI.disableCullFace();
   }
   const withBufferBindings = (run) => {

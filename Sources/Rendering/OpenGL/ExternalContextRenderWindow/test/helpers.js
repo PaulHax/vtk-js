@@ -143,7 +143,7 @@ export function dirtyHostGLState(gl, resources) {
   gl.bindBuffer(gl.PIXEL_PACK_BUFFER, resources.pixelPackBuffer);
   gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER, resources.pixelUnpackBuffer);
 
-  // Defaults that applyVTKRenderDefaults should restore.
+  // Defaults that applyDefaultBlendAndDepth should restore.
   gl.disable(gl.BLEND);
   gl.blendFuncSeparate(gl.ONE, gl.ZERO, gl.ONE, gl.ZERO);
   gl.depthFunc(gl.GREATER);
