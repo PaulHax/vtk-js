@@ -332,7 +332,9 @@ function buildSlabSampleLines(model) {
     '      var endpoints: vec4<f32> = vec4<f32>(0.0);',
     '      var numSamples: f32 = 1.0;',
     '      for (var side: f32 = -1.0; side <= 1.0; side += 2.0) {',
-    '        let lastStep: f32 = min(numSteps, floor(slabBoxSteps(slabTC0, side * slabStep0)));',
+    // No steps are left where the plane is outside of the image. A flat image is
+    // drawn there too.
+    '        let lastStep: f32 = clamp(floor(slabBoxSteps(slabTC0, side * slabStep0)), 0.0, numSteps);',
     '        var endpoint: vec4<f32> = planeSample;',
     '        for (var i: f32 = 1.0; i <= lastStep; i += 1.0) {',
     `          endpoint = ${sampleAt('side * i')};`,

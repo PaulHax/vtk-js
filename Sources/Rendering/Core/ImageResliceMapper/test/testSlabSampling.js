@@ -258,6 +258,20 @@ it.skipIf(skip)(
   }
 );
 
+// The WebGL mapper draws nothing where the plane misses the image.
+it.skipIf(!webGPU)(
+  'keeps the mean of an image with one slice wherever the plane is',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    for (const center of [0, 0.4, 1, 2, 3, -3]) {
+      const scene = createSlabScene(gc, [90], { center });
+      await scene.expectProjection(SlabTypes.MEAN, 4, 90);
+      await scene.expectProjection(SlabTypes.MEAN, 4, 90, 1);
+    }
+    gc.releaseResources();
+  }
+);
+
 it.skipIf(skip)(
   'keeps the sample count when slab thickness and spacing round differently',
   async () => {
