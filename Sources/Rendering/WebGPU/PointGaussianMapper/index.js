@@ -1,4 +1,4 @@
-import { mat4 } from 'gl-matrix';
+import { mat4, vec3 } from 'gl-matrix';
 import macro from 'vtk.js/Sources/macros';
 import {
   determinant3x3,
@@ -639,9 +639,16 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       actor.getCoordinateSystem() === vtkProp.CoordinateSystem.WORLD
         ? model.WebGPURenderer.getStabilizedCenterByReference()
         : [0, 0, 0];
-    const eyePosition = model.WebGPURenderer.getRenderable()
-      .getActiveCamera()
-      .getPositionByReference();
+    const camera = model.WebGPURenderer.getRenderable().getActiveCamera();
+    const eyePosition = [...camera.getPositionByReference()];
+    // The camera is placed after its model transform, and the page bases start
+    // from world coordinates before it. A transform that flattens the scene has
+    // no inverse and leaves the eye where it is.
+    const transform = camera.getModelTransformMatrix();
+    const inverse = transform && mat4.invert([], transform);
+    if (inverse) {
+      vec3.transformMat4(eyePosition, eyePosition, inverse);
+    }
     const relativeEye = new Float32Array([
       eyePosition[0] - midpoint[0],
       eyePosition[1] - midpoint[1],
@@ -729,9 +736,14 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       }
 
       actor.computeMatrix();
-      const actorMatrix = actor.getMatrix();
       const camera = model.WebGPURenderer.getRenderable().getActiveCamera();
       const eye = camera.getPositionByReference();
+      // The camera is placed after its model transform, so the splats need it
+      // too. Both matrices are in row-major order here.
+      const transform = camera.getModelTransformMatrix();
+      const sortMatrix = transform
+        ? mat4.multiply([], actor.getMatrix(), mat4.transpose([], transform))
+        : actor.getMatrix();
       let distanceRange = null;
       if (gpuSort.keyBits) {
         distanceRange = gpuSort.distanceRange
@@ -744,7 +756,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         compactRanges,
         gpuSort,
         distanceRange,
-        ...actorMatrix,
+        ...sortMatrix,
       ];
       nextSortKey.distanceRange = distanceRange;
       nextSortKey.eye = [...eye];
@@ -815,11 +827,11 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
       const anchorFromEye = eye.map((coordinate, row) => {
         const m = row * 4;
         return (
-          actorMatrix[m + 3] -
+          sortMatrix[m + 3] -
           coordinate +
-          actorMatrix[m] * originX +
-          actorMatrix[m + 1] * originY +
-          actorMatrix[m + 2] * originZ
+          sortMatrix[m] * originX +
+          sortMatrix[m + 1] * originY +
+          sortMatrix[m + 2] * originZ
         );
       });
       for (let page = 0; page < allocated.length; page++) {
@@ -830,9 +842,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           for (let row = 0; row < 3; row++) {
             const m = row * 4;
             const translated =
-              actorMatrix[m] * x +
-              actorMatrix[m + 1] * y +
-              actorMatrix[m + 2] * z;
+              sortMatrix[m] * x + sortMatrix[m + 1] * y + sortMatrix[m + 2] * z;
             const index = page * 8 + row;
             sortTranslations[index] = translated;
             sortTranslations[index + 4] = translated - sortTranslations[index];
@@ -861,7 +871,7 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
         storage.getPageTupleCount(),
         entries,
         sortTranslations,
-        actorMatrix,
+        sortMatrix,
         anchorFromEye,
         {
           ...gpuSort,

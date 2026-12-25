@@ -189,8 +189,8 @@ fraction only nearly tied splats can be drawn out of order. Measuring the neares
 copies four bytes back to the CPU after each sort; with the default 0 there
 is no readback. Until the first measurement arrives, every eye translation
 re-sorts. A change to `ranges`, page allocation or contents, page origins,
-the actor matrix, the quantization range or the `gpuSort` object always
-re-sorts and discards the measured distance.
+the actor matrix, the camera's model transform, the quantization range or the
+`gpuSort` object always re-sorts and discards the measured distance.
 
 ### Diagnostics and prepared workspaces
 

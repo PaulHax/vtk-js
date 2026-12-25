@@ -1,3 +1,4 @@
+import { mat4 } from 'gl-matrix';
 import { expect, it, vi } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
@@ -301,6 +302,38 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         sampleRGB(fixture, await capture(fixture), [0, 0, 0]),
         [128, 0, 128]
       );
+    } finally {
+      resources.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'views splats from before the model transform of the camera',
+  async () => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const fixture = await buildScene(resources, {
+        degree: 1,
+        splats: ORIGIN_SPLAT,
+        eye: [10, 0, 0],
+      });
+      const camera = fixture.renderer.getActiveCamera();
+      const center = async () =>
+        sampleRGB(fixture, await capture(fixture), [0, 0, 0]);
+      const colorAlong = (direction) =>
+        rgbBytes(evaluateBasis(VIOLET, RED_ALONG_X, 1, direction));
+
+      // Half a turn shows the other side of the splat.
+      camera.setModelTransformMatrix(mat4.fromZRotation([], Math.PI));
+      expectRGB(await center(), colorAlong([1, 0, 0]));
+
+      camera.setModelTransformMatrix(mat4.fromScaling([], [1, 1, 2]));
+      fixture.lookFrom([10, 0, 20], [0, 1, 0]);
+      expectRGB(await center(), colorAlong([-10, 0, -10]));
+
+      camera.setModelTransformMatrix(mat4.fromScaling([], [1, 1, 0]));
+      expectRGB(await center(), colorAlong([-10, 0, -20]));
     } finally {
       resources.releaseResources();
     }

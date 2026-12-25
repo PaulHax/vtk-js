@@ -1,5 +1,6 @@
 /* eslint-disable no-undef */
 
+import { mat4, vec3 } from 'gl-matrix';
 import { expect, it, vi } from 'vitest';
 
 import macro from 'vtk.js/Sources/macros';
@@ -251,6 +252,69 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         })
       );
       expect(await readOrder(scene)).toEqual(Uint32Array.of(3, 4));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'sorts by the distances that the model transform of the camera leaves',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const count = 64;
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: count });
+      const { storage, mapper, camera, actor } = scene;
+      const points = Array.from({ length: count }, (_, i) => [
+        ((i * 37) % 101) / 10,
+        ((i * 53) % 97) / 10,
+        ((i * 71) % 89) / 10,
+      ]);
+      const page = storage.allocatePage();
+      const origin = [3, -2, 1];
+      storage.setPageOrigin(page, origin);
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({
+          count,
+          positions: points.flat(),
+          opacities: points.map(() => 0),
+        })
+      );
+      actor.setPosition(5, -3, 2);
+      actor.rotateZ(30);
+      const eye = [4, 7, 60];
+      camera.setPosition(...eye);
+      mapper.setPreparedPointPages({
+        storage,
+        ranges: Uint32Array.of(page, 0, count),
+        gpuSort: {},
+      });
+      const farthestFirst = (transform) => {
+        const matrix = mat4.transpose([], actor.getMatrix());
+        if (transform) mat4.multiply(matrix, transform, matrix);
+        const distances = points.map((point) =>
+          vec3.distance(
+            eye,
+            vec3.transformMat4([], vec3.add([], point, origin), matrix)
+          )
+        );
+        return Uint32Array.from(points.keys()).sort(
+          (left, right) => distances[right] - distances[left]
+        );
+      };
+      const turned = mat4.fromTranslation([], [1, 2, 100]);
+      mat4.rotateX(turned, turned, 2);
+      for (const transform of [
+        mat4.fromScaling([], [1, 1, 10]),
+        turned,
+        null,
+      ]) {
+        camera.setModelTransformMatrix(transform);
+        expect(await readOrder(scene)).toEqual(farthestFirst(transform));
+      }
     } finally {
       gc.releaseResources();
     }
