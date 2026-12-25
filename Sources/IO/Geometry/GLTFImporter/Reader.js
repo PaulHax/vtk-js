@@ -361,21 +361,18 @@ async function createPolyDataFromGLTFMesh(primitive) {
   return polyData;
 }
 
-// The colours with alpha that the RGB colours of opaque materials were made
-// from. A blended or masked material variant needs them back.
-const rgbaColors = new WeakMap();
-
 /**
  * Takes the alpha off the vertex colours for an opaque material, or puts it
  * back for another one.
+ * @param {object} model - The vtk model object
  * @param {vtkActor} actor - The VTK actor
  * @param {boolean} isOpaque - Whether the material of the actor is opaque
  */
-function updateVertexColors(actor, isOpaque) {
+function updateVertexColors(model, actor, isOpaque) {
   const pointData = actor.getMapper().getInputData()?.getPointData();
   const colors = pointData?.getScalars();
   if (!isOpaque) {
-    const rgba = rgbaColors.get(colors);
+    const rgba = model.rgbaColors.get(colors);
     if (rgba) {
       pointData.setScalars(rgba);
     }
@@ -396,7 +393,7 @@ function updateVertexColors(actor, isOpaque) {
     values,
     numberOfComponents: 3,
   });
-  rgbaColors.set(rgb, colors);
+  model.rgbaColors.set(rgb, colors);
   pointData.setScalars(rgb);
 }
 
@@ -746,7 +743,7 @@ async function createPropertyFromGLTFMaterial(
   if (isOpaque) {
     property.setOpacity(1);
   }
-  updateVertexColors(actor, isOpaque);
+  updateVertexColors(model, actor, isOpaque);
 
   // Reset translucency (may be re-enabled below for BLEND/transmission)
   actor.setForceTranslucent(false);
@@ -860,7 +857,7 @@ async function createActorFromGTLFPrimitive(
     }
   } else {
     // The default material is opaque.
-    updateVertexColors(actor, true);
+    updateVertexColors(model, actor, true);
   }
 
   if (primitive.extensions != null) {
