@@ -31,6 +31,11 @@ function vtkPointPicker(publicAPI, model) {
   model.intersectActorWithLine = (p1, p2, tolerance, mapper) => {
     // Get dataset
     const input = mapper.getInputData();
+    // A mapper can have bounds without an input, when it draws prepared pages,
+    // and a vtkPointSet has no cells.
+    if (!input || (model.useCells && !input.getPolys)) {
+      return Number.MAX_VALUE;
+    }
 
     // Determine appropriate info
     let ptId = 0;

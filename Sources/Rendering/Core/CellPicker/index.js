@@ -389,6 +389,10 @@ function vtkCellPicker(publicAPI, model) {
     let subId = null;
     const x = [];
     const data = mapper.getInputData();
+    // A mapper can have bounds without an input, when it draws prepared pages.
+    if (!data) {
+      return tMin;
+    }
     const isPolyData = 1;
 
     // Make a new p1 and p2 using the clipped t1 and t2
