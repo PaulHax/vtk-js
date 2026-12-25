@@ -149,6 +149,13 @@ function vtkOpenGLTexture(publicAPI, model) {
     // Only a mode that came from the renderable is taken back: an application
     // may have set the wrap modes of this node itself.
     model._wrapFromRenderable = repeat || sampler !== null;
+    // The filter of a sampler is set already
+    const useMipmaps = () => {
+      model.generateMipmap = true;
+      if (!sampler) {
+        publicAPI.setMinificationFilter(Filter.LINEAR_MIPMAP_LINEAR);
+      }
+    };
     // clear image if input data is set
     if (model.renderable.getInputData()) {
       model.renderable.setImage(null);
@@ -199,9 +206,7 @@ function vtkOpenGLTexture(publicAPI, model) {
       }
       if (model.renderable.getImageBitmap() !== null) {
         if (wantsMipmaps) {
-          model.generateMipmap = true;
-          if (!sampler)
-            publicAPI.setMinificationFilter(Filter.LINEAR_MIPMAP_LINEAR);
+          useMipmaps();
         }
         // Have an Image which may not be complete
         if (
@@ -217,9 +222,7 @@ function vtkOpenGLTexture(publicAPI, model) {
       // if we have an Image
       if (model.renderable.getImage() !== null) {
         if (wantsMipmaps) {
-          model.generateMipmap = true;
-          if (!sampler)
-            publicAPI.setMinificationFilter(Filter.LINEAR_MIPMAP_LINEAR);
+          useMipmaps();
         }
         // Have an Image which may not be complete
         if (model.renderable.getImage() && model.renderable.getImageLoaded()) {
@@ -235,9 +238,7 @@ function vtkOpenGLTexture(publicAPI, model) {
       // if we have a canvas
       if (model.renderable.getCanvas() !== null) {
         if (wantsMipmaps) {
-          model.generateMipmap = true;
-          if (!sampler)
-            publicAPI.setMinificationFilter(Filter.LINEAR_MIPMAP_LINEAR);
+          useMipmaps();
         }
         const canvas = model.renderable.getCanvas();
         publicAPI.create2DFromRaw({
@@ -256,9 +257,7 @@ function vtkOpenGLTexture(publicAPI, model) {
       if (model.renderable.getJsImageData() !== null) {
         const jsid = model.renderable.getJsImageData();
         if (wantsMipmaps) {
-          model.generateMipmap = true;
-          if (!sampler)
-            publicAPI.setMinificationFilter(Filter.LINEAR_MIPMAP_LINEAR);
+          useMipmaps();
         }
         publicAPI.create2DFromRaw({
           width: jsid.width,
@@ -294,9 +293,7 @@ function vtkOpenGLTexture(publicAPI, model) {
             ? samplerMipmaps
             : wantsMipmaps && inScalars.getNumberOfComponents() === 4
         ) {
-          model.generateMipmap = true;
-          if (!sampler)
-            publicAPI.setMinificationFilter(Filter.LINEAR_MIPMAP_LINEAR);
+          useMipmaps();
         }
         if (vtkTexture.useCubeMap(model.renderable)) {
           publicAPI.createCubeFromRaw({
