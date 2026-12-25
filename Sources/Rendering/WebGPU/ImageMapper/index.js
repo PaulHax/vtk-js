@@ -838,13 +838,19 @@ function vtkWebGPUImageMapper(publicAPI, model) {
             '      let actualThickness: i32 = i32(round(thicknessValue * 255.0));',
             '      var pixelOnBorder: bool = false;',
             '      if (actualThickness > 0) {',
+            // The thickness is in canvas pixels and the derivatives are per
+            // pixel of the image that is drawn, which can be reduced. An
+            // outline has at least one of its pixels.
+            '        let minScale: f32 = 1.0 / f32(actualThickness);',
+            '        let stepI = max(rendererUBO.renderScale.x, minScale) * stepX;',
+            '        let stepJ = max(rendererUBO.renderScale.y, minScale) * stepY;',
             '        for (var i: i32 = -actualThickness; i <= actualThickness; i++) {',
             '          for (var j: i32 = -actualThickness; j <= actualThickness; j++) {',
             '            if (i == 0 && j == 0) {',
             '              continue;',
             '            }',
             '            let neighborCoord = clamp(',
-            '              centerCoord + f32(i) * stepX + f32(j) * stepY,',
+            '              centerCoord + f32(i) * stepI + f32(j) * stepJ,',
             '              clampMin,',
             '              clampMax);',
             '            let neighborValue: f32 = textureSampleLevel(',

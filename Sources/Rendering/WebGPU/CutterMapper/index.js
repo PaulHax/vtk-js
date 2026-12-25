@@ -170,15 +170,13 @@ function vtkWebGPUCutterCellArrayMapper(publicAPI, model) {
     const fDesc = pipeline.getShaderDescription('fragment');
     code = fDesc.getCode();
     code = vtkWebGPUShaderCache.substitute(code, '//VTK::Position::Impl', [
-      '  if (abs(input.cutDistanceVS) > max(fwidth(input.cutDistanceVS) * mapperUBO.CutWidth, 1.0e-6)) { discard; }',
+      // The width is in canvas pixels and the derivatives are per pixel of the
+      // image that is drawn, which can be reduced. Half of such a pixel to each
+      // side keeps the cut without gaps.
+      '  let cutWidth: vec2<f32> = max(rendererUBO.renderScale * mapperUBO.CutWidth, vec2<f32>(min(mapperUBO.CutWidth, 0.5)));',
+      '  let cutDistanceStep: vec2<f32> = abs(vec2<f32>(dpdx(input.cutDistanceVS), dpdy(input.cutDistanceVS)));',
+      '  if (abs(input.cutDistanceVS) > max(dot(cutDistanceStep, cutWidth), 1.0e-6)) { discard; }',
       '//VTK::Position::Impl',
-    ]).result;
-    code = vtkWebGPUShaderCache.substitute(code, '//VTK::RenderEncoder::Impl', [
-      '  let cutterDistanceDx: f32 = dpdx(input.cutDistanceVS);',
-      '  let cutterDistanceDy: f32 = dpdy(input.cutDistanceVS);',
-      '  let cutterDistanceGradient: f32 = length(vec2<f32>(cutterDistanceDx, cutterDistanceDy));',
-      '  if (cutterDistanceGradient <= 0.0 && abs(input.cutDistanceVS) > 1.0e-6) { discard; }',
-      '//VTK::RenderEncoder::Impl',
     ]).result;
     fDesc.setCode(code);
   };
