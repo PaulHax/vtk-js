@@ -93,6 +93,19 @@ fn main(
 }
 `;
 
+// The canvas holds premultiplied colors, and so does the color texture, where
+// everything is blended over transparent black.
+function finalBlitSettings(format, overwrites) {
+  const over = { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' };
+  const target = overwrites
+    ? { format }
+    : { format, blend: { color: over, alpha: over } };
+  return {
+    primitive: { cullMode: 'none' },
+    fragment: { targets: [target] },
+  };
+}
+
 // The size of the image a reduction factor renders: the canvas size divided
 // by the factor and rounded up, per axis.
 function reducedImageSizeOf(canvas, factor) {
@@ -284,13 +297,25 @@ function vtkForwardPass(publicAPI, model) {
     );
 
     model._finalBlitEncoder.attachTextureViews();
-    // The first blit of a frame clears the whole canvas, outside every
-    // viewport too. Later blits draw over it.
-    model._finalBlitEncoder.getDescription().colorAttachments[0].loadOp =
-      viewNode.beginPresentationWrite();
-    model._finalBlitEncoder.begin(viewNode.getCommandEncoder());
     // The blit writes the canvas, so it covers the unscaled viewport.
     const tsize = renNode.getYInvertedTiledSizeAndOrigin();
+    // The first blit of a frame replaces the whole canvas, outside every
+    // viewport too. Some GPUs take long to clear a canvas, so a blit that
+    // covers it all overwrites it instead. Later blits draw over it.
+    const loadOp = viewNode.beginPresentationWrite();
+    const canvas = viewNode.getCanvas();
+    const overwrites =
+      loadOp === 'clear' &&
+      tsize.usize === canvas.width &&
+      tsize.vsize === canvas.height;
+    model._finalBlitEncoder.getDescription().colorAttachments[0].loadOp =
+      overwrites ? 'load' : loadOp;
+    if (model._finalBlitEncoder.setPipelineHash(overwrites ? 'fpfo' : 'fpf')) {
+      model._finalBlitEncoder.setPipelineSettings(
+        finalBlitSettings(viewNode.getPresentationFormat(), overwrites)
+      );
+    }
+    model._finalBlitEncoder.begin(viewNode.getCommandEncoder());
     const handle = model._finalBlitEncoder.getHandle();
     handle.setViewport(
       tsize.lowerLeftU,
@@ -331,24 +356,6 @@ function vtkForwardPass(publicAPI, model) {
           storeOp: 'store',
         },
       ],
-    });
-    model._finalBlitEncoder.setPipelineHash('fpf');
-    model._finalBlitEncoder.setPipelineSettings({
-      primitive: { cullMode: 'none' },
-      fragment: {
-        targets: [
-          {
-            format: viewNode.getPresentationFormat(),
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-              },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-            },
-          },
-        ],
-      },
     });
     model._fsqSampler = vtkWebGPUSampler.newInstance({
       label: 'finalPassSampler',

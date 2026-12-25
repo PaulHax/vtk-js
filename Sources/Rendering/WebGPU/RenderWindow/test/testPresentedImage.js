@@ -204,6 +204,31 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a renderer without a background shows nothing of an earlier render in the same task',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const renderer = addRenderer(gc, scene, [0, 0, 1, 1], [1, 0, 0]);
+      addSquare(gc, renderer, 10, 0, [0, 1, 0]);
+      expect(rgbaAt(show(scene), 2, 2)).toEqual([255, 0, 0, 255]);
+
+      // The same task: the canvas texture is the one the first render drew.
+      // The new forward pass has an empty color texture to preserve.
+      renderer.setPreserveColorBuffer(true);
+      scene.view.setRenderPasses([
+        gc.registerResource(vtkWebGPUForwardPass.newInstance()),
+      ]);
+      const second = show(scene);
+      expect(rgbaAt(second, 2, 2)).toEqual(TRANSPARENT);
+      expect(rgbaAt(second, WIDTH / 2, HEIGHT / 2)).toEqual([0, 255, 0, 255]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'pixels and screenshots read the canvas in the task of the frame, and frames keep no copy of it',
   async () => {
     const gc = testUtils.createGarbageCollector();

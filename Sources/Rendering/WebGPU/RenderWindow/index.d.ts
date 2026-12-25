@@ -112,7 +112,8 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * `'clear'` for the first such pass of a frame, `'load'` for later ones.
    * The pass clears to transparent black, `[0, 0, 0, 0]`, so each frame
    * starts from a cleared canvas, outside every renderer viewport too, even
-   * when an earlier render in the same task drew to the same texture.
+   * when an earlier render in the same task drew to the same texture. The
+   * first pass may load instead if it overwrites every pixel of the canvas.
    */
   beginPresentationWrite(): 'clear' | 'load';
 
