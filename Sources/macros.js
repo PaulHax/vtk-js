@@ -900,10 +900,18 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
     return model.output[port];
   }
 
+  let isRequesting = false;
+  let requestTime = 0;
   let dataComputeTime = 0;
   let lastInputs;
+  let lastProducerRequests;
 
   publicAPI.shouldUpdate = () => {
+    // requestData() can update a filter downstream, which then asks for the
+    // output that is being computed.
+    if (isRequesting) {
+      return false;
+    }
     const localMTime = publicAPI.getMTime();
     let minOutputMTime = Infinity;
 
@@ -952,13 +960,13 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
         ) {
           return true;
         }
+        // A producer may rewrite its output in place, without modifying it or
+        // by modifying arrays that our output shares.
+        if (producer?.getRequestTime() !== lastProducerRequests[count]) {
+          return true;
+        }
       }
       if (input?.getMTime?.() > minOutputMTime) {
-        return true;
-      }
-      // A producer may rewrite its output in place, without modifying it or
-      // by modifying arrays that our output shares.
-      if (producer?.getComputeTime() > minOutputMTime) {
         return true;
       }
     }
@@ -973,7 +981,7 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       outputPortAccess.filter = publicAPI;
       outputPortReaders.set(outputPortAccess, {
         getOutput: () => model.output[port],
-        getComputeTime: () => dataComputeTime,
+        getRequestTime: () => requestTime,
       });
       outputPorts[port] = outputPortAccess;
     }
@@ -1017,12 +1025,23 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       !publicAPI.isDeleted() &&
       publicAPI.shouldUpdate()
     ) {
-      publicAPI.requestData(ins, model.output);
-      // A unique time orders this request against later ones downstream.
+      // Set first, so that a filter that requestData() updates downstream
+      // records this request as the one that it used.
+      requestTime = ++globalMTime;
+      isRequesting = true;
+      try {
+        publicAPI.requestData(ins, model.output);
+      } finally {
+        isRequesting = false;
+      }
       dataComputeTime = ++globalMTime;
-      if (ins.length) {
+      // A listener can delete the filter during its request
+      if (ins.length && !publicAPI.isDeleted()) {
         lastInputs = ins.map((input) =>
           input && typeof input === 'object' ? new WeakRef(input) : input
+        );
+        lastProducerRequests = ins.map((_, port) =>
+          outputPortReaders.get(model.inputConnection[port])?.getRequestTime()
         );
       }
     }
