@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest';
 import testUtils, {
+  centerPixel,
   countDifferingPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
 
@@ -11,6 +12,7 @@ import createExternalContextWindow, {
   deleteHostFramebuffer,
   dirtyHostGLState,
   paintHost,
+  readHost,
 } from './helpers';
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
@@ -170,6 +172,59 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     ).toBeTruthy();
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    deleteHostFramebuffer(gl, hostFramebuffer);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([['declares'], ['does not declare']])(
+  'Test renderExternal draws into a framebuffer with two targets that the host %s',
+  (name) => {
+    const gc = testUtils.createGarbageCollector();
+    const { gl, externalWindow } = createExternalContextWindow(gc);
+    const hostFramebuffer = createHostFramebuffer(gl, 400, 400);
+    const { framebuffer } = hostFramebuffer;
+    const picture = paintHost(gl, externalWindow, framebuffer);
+
+    const ids = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, ids);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 400, 400);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(
+      gl.FRAMEBUFFER,
+      gl.COLOR_ATTACHMENT1,
+      gl.TEXTURE_2D,
+      ids,
+      0
+    );
+    const drawBuffers = [gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1];
+    gl.drawBuffers(drawBuffers);
+    const clear = (color) => {
+      gl.clearColor(...color);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    };
+    const readIds = () => {
+      gl.readBuffer(gl.COLOR_ATTACHMENT1);
+      return centerPixel(readHost(gl));
+    };
+
+    clear([1, 0, 0, 1]);
+    // The host reads the ids back
+    gl.readBuffer(gl.COLOR_ATTACHMENT1);
+    externalWindow.renderExternal(
+      name === 'declares' ? { framebuffer, drawBuffers } : { framebuffer }
+    );
+    expect(centerPixel(readHost(gl))).toEqual([255, 0, 0, 255]);
+    gl.readBuffer(gl.COLOR_ATTACHMENT0);
+    expect(countDifferingPixels(readHost(gl), picture)).toBe(0);
+
+    // The host draws into both again
+    clear([0, 0, 1, 1]);
+    expect(readIds()).toEqual([0, 0, 255, 255]);
+    expect(gl.getError()).toBe(gl.NO_ERROR);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.deleteTexture(ids);
     deleteHostFramebuffer(gl, hostFramebuffer);
     gc.releaseResources();
   }

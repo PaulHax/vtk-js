@@ -23,8 +23,10 @@ export interface IHostGLState {
   framebuffer?: WebGLFramebuffer | null;
 
   /**
-   * The draw-buffer list to (re)apply for that framebuffer. When omitted and
-   * framebuffer is non-null, vtk.js falls back to querying DRAW_BUFFERi.
+   * The draw-buffer list of that framebuffer. vtk.js draws into the first color
+   * attachment only, and renderExternal() applies this list again at its end.
+   * When omitted and framebuffer is non-null, vtk.js falls back to querying
+   * DRAW_BUFFERi.
    */
   drawBuffers?: GLenum[];
 }
@@ -63,7 +65,8 @@ export interface vtkExternalContextRenderWindow extends vtkOpenGLRenderWindow {
    * Called by renderExternal(); exposed for hosts that drive the render pass
    * themselves. Such a host owns the exit side of renderExternal's contract
    * too: renderer clears narrow SCISSOR_TEST to the renderer's rect, and
-   * nothing disables it or unbinds the program and VAO again on this path.
+   * nothing disables it, unbinds the program and VAO or applies the draw
+   * buffers of the host's framebuffer again on this path.
    */
   prepareExternalRender(hostState?: IHostGLState): void;
 

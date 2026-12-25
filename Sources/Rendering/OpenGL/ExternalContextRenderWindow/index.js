@@ -46,21 +46,6 @@ function isWebGL2Context(gl) {
   );
 }
 
-function getDefaultDrawBuffers(gl, framebuffer, max) {
-  if (!framebuffer) return [gl.BACK];
-  const buffers = [];
-  for (let i = 0; i < max; i += 1) {
-    buffers.push(gl.getParameter(gl.DRAW_BUFFER0 + i));
-  }
-  // gl.drawBuffers requires bufs[i] to be NONE or COLOR_ATTACHMENTi, so
-  // dropping a NONE in the middle of the array would shift later attachments
-  // to the wrong slots. Trim trailing NONEs only.
-  while (buffers.length > 1 && buffers[buffers.length - 1] === gl.NONE) {
-    buffers.pop();
-  }
-  return buffers[0] === gl.NONE ? [gl.COLOR_ATTACHMENT0] : buffers;
-}
-
 // Renderer clears enable SCISSOR_TEST and narrow the box to the renderer's
 // tiled rect, and nothing in the render path turns it back off. Scissor is the
 // one piece of state whose leak silently clips the *host*: a host that does not
@@ -98,8 +83,15 @@ function applyVTKRenderDefaults(gl) {
   gl.enable(gl.BLEND);
 }
 
-// Binds the framebuffer that the host wants the picture in, with draw and read
-// buffers that vtk.js can use.
+function readDrawBuffers(gl) {
+  return Array.from(
+    { length: getContextConstants(gl).maxDrawBuffers },
+    (_, i) => gl.getParameter(gl.DRAW_BUFFER0 + i)
+  );
+}
+
+// Binds the framebuffer that the host wants the picture in. Its draw buffers
+// are part of it, so this returns a function that sets those of the host again.
 function bindHostFramebuffer(gl, hostState) {
   const framebuffer =
     hostState && 'framebuffer' in hostState
@@ -107,17 +99,19 @@ function bindHostFramebuffer(gl, hostState) {
       : gl.getParameter(gl.FRAMEBUFFER_BINDING);
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
-  gl.readBuffer(framebuffer ? gl.COLOR_ATTACHMENT0 : gl.BACK);
-  if (gl.drawBuffers) {
-    gl.drawBuffers(
-      hostState?.drawBuffers ??
-        getDefaultDrawBuffers(
-          gl,
-          framebuffer,
-          getContextConstants(gl).maxDrawBuffers
-        )
-    );
+  if (!framebuffer) {
+    gl.readBuffer(gl.BACK);
+    gl.drawBuffers([gl.BACK]);
+    return () => {};
   }
+  const drawBuffers = hostState?.drawBuffers ?? readDrawBuffers(gl);
+  // WebGL draws nothing while a color attachment is active that the shader does
+  // not write, and most shaders of vtk.js write only the first
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  return () => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.drawBuffers(drawBuffers);
+  };
 }
 
 // Only writes: reading most of this state back waits for the GPU process.
@@ -210,6 +204,7 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   let selecting = false;
   let drawing = false;
   let depthCaptured = false;
+  let returnDrawBuffers = null;
   const superGet3DContext = publicAPI.get3DContext;
   const superTraverseAllPasses = publicAPI.traverseAllPasses;
 
@@ -337,6 +332,8 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
       }
     } finally {
       holdsRequests = false;
+      returnDrawBuffers?.();
+      returnDrawBuffers = null;
       returnContext();
       if (renderRequested) {
         renderRequested = false;
@@ -374,7 +371,7 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
   publicAPI.prepareExternalRender = (hostState) => {
     publicAPI.syncSizeFromCanvas();
     if (!model.context) return;
-    bindHostFramebuffer(model.context, hostState);
+    returnDrawBuffers = bindHostFramebuffer(model.context, hostState);
     takeContext();
   };
 
