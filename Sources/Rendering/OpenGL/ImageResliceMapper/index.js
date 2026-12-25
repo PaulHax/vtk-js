@@ -656,7 +656,8 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       publicAPI.updateLabelOutlineOpacityTexture(model.labelOutlineProperties);
     }
 
-    const vboString = `${model.resliceGeom.getMTime()}A${model.renderable.getSlabThickness()}`;
+    const useSlab = model.renderable.getSlabThickness() > 0.0;
+    const vboString = `${model.resliceGeom.getMTime()}A${useSlab}`;
     if (
       !model.tris.getCABO().getElementCount() ||
       model.VBOBuildString !== vboString
@@ -677,7 +678,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         // (non indexed) vertex layout where elementCount matches the vertices.
         forceFlatten: true,
       };
-      if (model.renderable.getSlabThickness() > 0.0) {
+      if (useSlab) {
         const n = model.resliceGeom.getPointData().getNormals();
         if (!n) {
           vtkErrorMacro('Slab mode requested without normals');
@@ -1066,9 +1067,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     );
     const iComp = firstActorProperty.getIndependentComponents();
     const useLabelOutline = model.labelOutlineProperties.length > 0;
-    const slabTh = model.renderable.getSlabThickness();
-    const slabType = model.renderable.getSlabType();
-    const slabTrap = model.renderable.getSlabTrapezoidIntegration();
+    const useSlab = model.renderable.getSlabThickness() > 0.0;
 
     // has the render pass shader replacement changed? Two options
     let needRebuild = false;
@@ -1093,9 +1092,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       model.lastIndependentComponents !== iComp ||
       model.lastUseLabelOutline !== useLabelOutline ||
       model.lastNumValidInputs !== numValidInputs ||
-      model.lastSlabThickness !== slabTh ||
-      model.lastSlabType !== slabType ||
-      model.lastSlabTrapezoidIntegration !== slabTrap
+      model.lastUseSlab !== useSlab
     ) {
       model.lastHaveSeenDepthRequest = model.haveSeenDepthRequest;
       model.lastNumberOfComponents = model.numberOfComponents;
@@ -1104,9 +1101,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       model.lastIndependentComponents = iComp;
       model.lastUseLabelOutline = useLabelOutline;
       model.lastNumValidInputs = numValidInputs;
-      model.lastSlabThickness = slabTh;
-      model.lastSlabType = slabType;
-      model.lastSlabTrapezoidIntegration = slabTrap;
+      model.lastUseSlab = useSlab;
       return true;
     }
 
@@ -2099,9 +2094,7 @@ const DEFAULT_VALUES = {
   lastNumValidInputs: 0,
   lastNumberOfComponents: 0,
   lastMultiTexturePerVolumeEnabled: false,
-  lastSlabThickness: 0,
-  lastSlabTrapezoidIntegration: 0,
-  lastSlabType: -1,
+  lastUseSlab: false,
   scalarTextures: [],
   _scalarTexturesCore: [],
   colorTexture: null,

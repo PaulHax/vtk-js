@@ -40,9 +40,7 @@ export interface IOpenGLImageResliceMapperInitialValues extends IViewNodeInitial
   lastNumValidInputs?: number;
   lastNumberOfComponents?: number;
   lastMultiTexturePerVolumeEnabled?: boolean;
-  lastSlabThickness?: number;
-  lastSlabTrapezoidIntegration?: number;
-  lastSlabType?: number;
+  lastUseSlab?: boolean;
   scalarTextures?: vtkOpenGLTexture[];
   colorTexture?: Nullable<vtkOpenGLTexture>;
   pwfTexture?: Nullable<vtkOpenGLTexture>;
