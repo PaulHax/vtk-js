@@ -1148,14 +1148,19 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     return start + count;
   }
 
-  // Image data that feeds a texture changes without the texture.
+  // Image data that feeds a texture changes without the texture. A cube map has
+  // an image for each face, in the ports after the first.
   function readSourceTextures(inputs, start) {
     let n = start;
     for (let i = 0; i < model.sourceTextures.length; i++) {
       const texture = model.sourceTextures[i];
       inputs[n++] = texture;
       inputs[n++] = texture.getMTime();
-      inputs[n++] = texture.getInputData?.()?.getMTime();
+      let image = texture.getInputData();
+      for (let port = 1; image; port++) {
+        inputs[n++] = image.getMTime();
+        image = texture.getInputData(port);
+      }
     }
     return n;
   }

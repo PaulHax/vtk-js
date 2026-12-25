@@ -772,6 +772,49 @@ webgpuIt(
 );
 
 webgpuIt(
+  'WebGPU meshes follow each face of a cube map edited in place',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const { gc, actor } = scene;
+      actor.getProperty().setColor(1, 1, 1);
+      const texture = gc.registerResource(
+        vtkTexture.newInstance({ cubeMap: true })
+      );
+      const faces = Array.from({ length: 6 }, (_, face) => {
+        const scalars = vtkDataArray.newInstance({
+          numberOfComponents: 4,
+          values: new Uint8Array(64),
+        });
+        fill(scalars, [...RED, 255]);
+        const image = gc.registerResource(vtkImageData.newInstance());
+        image.setDimensions(4, 4, 1);
+        image.getPointData().setScalars(scalars);
+        texture.setInputData(image, face);
+        return scalars;
+      });
+      actor.addTexture(texture);
+      const count = scene.polyData.getPoints().getNumberOfPoints();
+      const directions = vtkDataArray.newInstance({
+        name: 'TextureCoordinates',
+        numberOfComponents: 3,
+        values: new Float32Array(3 * count),
+      });
+      scene.polyData.getPointData().setTCoords(directions);
+
+      for (let face = 0; face < 6; face++) {
+        // The faces are in the order +x, -x, +y, -y, +z and -z.
+        const direction = [0, 0, 0];
+        direction[Math.floor(face / 2)] = face % 2 ? -1 : 1;
+        fill(directions, direction);
+        await expectFrames(scene, RED);
+        fill(faces[face], [...GREEN, 255]);
+        await expectFrames(scene, GREEN);
+      }
+    });
+  }
+);
+
+webgpuIt(
   'WebGPU glyphs follow instance colors that appear after the first frame',
   async () => {
     await withScene({ texture: false }, async (scene) => {
