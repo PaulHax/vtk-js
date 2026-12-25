@@ -877,8 +877,9 @@ function vtkWebGPUPointGaussianMapper(publicAPI, model) {
           ...gpuSort,
           distanceRange,
           readNearest: gpuSort.resortDistance > 0,
-          // An eye movement alone keeps earlier nearest distances usable.
-          forgetNearest: !sameInputs,
+          // An eye movement alone keeps an earlier nearest distance usable. A
+          // sorter taken over from another node has that node's distance.
+          forgetNearest: !sameInputs || resultSorter !== sorter,
         }
       );
       if (!buffer) {

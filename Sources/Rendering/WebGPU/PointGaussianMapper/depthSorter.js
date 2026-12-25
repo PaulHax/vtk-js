@@ -1,5 +1,6 @@
 /* eslint-disable no-undef */
 
+import { vec3 } from 'gl-matrix';
 import vtkWebGPUBuffer from 'vtk.js/Sources/Rendering/WebGPU/Buffer';
 
 import {
@@ -138,7 +139,11 @@ export function createDepthSorter(vtkDevice, onSettled) {
   let drawn = null;
   let resources = null;
   let pending = null;
+  // The last measured nearest distance, and the anchor from the eye at the sort
+  // that it was measured for.
   let nearest = null;
+  // The anchor from the eye at the last sort.
+  let sortedAnchor = null;
   // Counts the times the nearest distance was forgotten, so that a readback
   // started before then is not taken for a current measurement.
   let nearestEpoch = 0;
@@ -403,6 +408,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
   const resetNearest = Uint32Array.of(0x7f800000);
 
   function mapNearest(state) {
+    const anchor = sortedAnchor;
     readback ??= device.createBuffer({
       size: 4,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
@@ -418,7 +424,9 @@ export function createDepthSorter(vtkDevice, onSettled) {
           if (readback === target) {
             const squared = new Float32Array(target.getMappedRange())[0];
             if (epoch === nearestEpoch) {
-              nearest = Number.isFinite(squared) ? Math.sqrt(squared) : null;
+              nearest = Number.isFinite(squared)
+                ? { distance: Math.sqrt(squared), anchor }
+                : null;
             }
             target.unmap();
             readbackBusy = false;
@@ -465,6 +473,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
       keyBits
     );
     if (!state) return null;
+    sortedAnchor = Array.from(anchorToEye);
     const rangeBuffer = state.buffers[4].getHandle();
     const translationBuffer = state.buffers[5].getHandle();
     const params = state.buffers[6].getHandle();
@@ -554,8 +563,14 @@ export function createDepthSorter(vtkDevice, onSettled) {
     release,
     getFailure,
     getScratchBytes: () => live().reduce((sum, state) => sum + state.bytes, 0),
-    // Distance from the eye to the nearest splat center at a recent sort that
-    // requested it, or null before the first such readback completes.
-    getNearestDistance: () => nearest,
+    // A sort that starts while an earlier measurement is read back is not
+    // measured itself. The nearest splat is closer to its eye by at most the
+    // distance that the eye has moved since the measurement.
+    getNearestDistance: () =>
+      nearest &&
+      Math.max(
+        0,
+        nearest.distance - vec3.distance(nearest.anchor, sortedAnchor)
+      ),
   };
 }

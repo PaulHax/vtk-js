@@ -42,7 +42,10 @@ export interface GaussianDepthSorter {
       distanceRange?: [number, number] | null;
       /** Copy the nearest distance back for getNearestDistance(). */
       readNearest?: boolean;
-      /** Forget the nearest distance, for a sort of other splats. */
+      /**
+       * Forget the nearest distance, for a sort of other splats. Without it,
+       * only the eye may have changed since the last sort.
+       */
       forgetNearest?: boolean;
     }
   ): vtkWebGPUBuffer | null;
@@ -51,9 +54,10 @@ export interface GaussianDepthSorter {
   /** Bytes of the live workspaces, both of them while one grows. */
   getScratchBytes(): number;
   /**
-   * Distance from the eye to the nearest splat center at a recent sort that
-   * requested it with readNearest, or null before the first readback
-   * completes.
+   * Distance from the eye of the last sort to the nearest splat center, or null
+   * before the first readback that readNearest requested completes. After a
+   * sort that was not measured, because an earlier readback was under way, it
+   * is a lower bound: the earlier distance less the movement of the eye.
    */
   getNearestDistance(): number | null;
   release(): void;

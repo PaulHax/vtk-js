@@ -713,6 +713,144 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'sorts again after a jump that outran the measurement of the nearest distance',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 2 });
+      const { storage, mapper, camera, view, renderWindow } = scene;
+      const page = storage.allocatePage();
+      storage.writeTuples(
+        page,
+        0,
+        packGaussianTuples({ count: 2, positions: [0, 0, 0, 1, 0, 0] })
+      );
+      const maxScratchBytes = 16 * 1024;
+      const sorter = await createReadySorter(
+        view,
+        storage,
+        [2, 1, 1],
+        maxScratchBytes
+      );
+      try {
+        mapper.setPreparedPointPages({
+          storage,
+          ranges: Uint32Array.of(page, 0, 2),
+          gpuSort: {
+            preparedSorter: sorter,
+            maxScratchBytes,
+            resortDistance: 0.01,
+          },
+        });
+        // Both frames are drawn before the distance measured for the first
+        // one, 1000, can arrive.
+        camera.setFocalPoint(0.51, 0, 0);
+        camera.setPosition(0.51, 0, 1000);
+        renderWindow.render();
+        camera.setPosition(0.51, 0, 10);
+        renderWindow.render();
+        const { queue } = view.getDevice().getHandle();
+        while (sorter.getNearestDistance() === null) {
+          await queue.onSubmittedWorkDone();
+        }
+        expect(sorter.getNearestDistance()).toBeLessThanOrEqual(10.1);
+        expect(await readOrder(scene)).toEqual(Uint32Array.of(0, 1));
+
+        // Small against 1000, but not against 10.
+        camera.setPosition(0.3, 0, 10);
+        expect(await readOrder(scene)).toEqual(Uint32Array.of(1, 0));
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'forgets the nearest distance of the actor that had a shared workspace before',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const options = { pageCount: 1, pageTupleCount: 2 };
+      const scene = await setup(gc, options);
+      const { renderer, renderWindow, camera, view } = scene;
+      const near = {
+        storage: gc.registerResource(
+          vtkWebGPUGaussianPageStorage.newInstance(options)
+        ),
+        mapper: gc.registerResource(
+          vtkPointGaussianMapper.newInstance({ emissive: false })
+        ),
+        actor: gc.registerResource(vtkActor.newInstance()),
+      };
+      near.storage.attachDevice(view.getDevice());
+      near.actor.setMapper(near.mapper);
+      renderer.addActor(near.actor);
+
+      const maxScratchBytes = 16 * 1024;
+      const sorter = await createReadySorter(
+        view,
+        scene.storage,
+        [2, 1, 1],
+        maxScratchBytes
+      );
+      try {
+        const gpuSort = {
+          preparedSorter: sorter,
+          maxScratchBytes,
+          resortDistance: 0.01,
+        };
+        [
+          [scene, -990],
+          [near, 0],
+        ].forEach(([{ storage, mapper }, z]) => {
+          const page = storage.allocatePage();
+          storage.writeTuples(
+            page,
+            0,
+            packGaussianTuples({ count: 2, positions: [0, 0, z, 1, 0, z] })
+          );
+          mapper.setPreparedPointPages({
+            storage,
+            ranges: Uint32Array.of(page, 0, 2),
+            gpuSort,
+          });
+        });
+        const nearScene = {
+          ...scene,
+          viewMapper: () => view.getViewNodeFor(near.mapper),
+        };
+        // The far actor is drawn first and gets the shared workspace, the near
+        // one sorts in a workspace of its own.
+        camera.setFocalPoint(0.51, 0, 0);
+        camera.setPosition(0.51, 0, 10);
+        expect(await readOrder(nearScene)).toEqual(Uint32Array.of(0, 1));
+        const { queue } = view.getDevice().getHandle();
+        while (sorter.getNearestDistance() === null) {
+          renderWindow.render();
+          await queue.onSubmittedWorkDone();
+        }
+        expect(sorter.getNearestDistance()).toBeGreaterThan(999);
+
+        // The near actor takes the workspace over. A movement that the far one
+        // would have tolerated sorts it again.
+        scene.actor.setVisibility(false);
+        camera.setPosition(0.8, 0, 10);
+        renderWindow.render();
+        camera.setPosition(0.3, 0, 10);
+        expect(await readOrder(nearScene)).toEqual(Uint32Array.of(1, 0));
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'keeps drawing the last order while the sort workspace grows',
   async () => {
     const gc = testUtils.createGarbageCollector();

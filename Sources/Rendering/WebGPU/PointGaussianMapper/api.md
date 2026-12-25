@@ -185,12 +185,15 @@ By default any eye translation re-sorts. A positive `resortDistance` keeps
 the last order until the eye has moved by that fraction of the distance from
 the eye to the nearest splat center, as measured at that sort. Two splats'
 distances change by at most twice the eye's movement, so with a small
-fraction only nearly tied splats can be drawn out of order. Measuring the nearest distance
-copies four bytes back to the CPU after each sort; with the default 0 there
-is no readback. Until the first measurement arrives, every eye translation
-re-sorts. A change to `ranges`, page allocation or contents, page origins,
-the actor matrix, the camera's model transform, the quantization range or the
-`gpuSort` object always re-sorts and discards the measured distance.
+fraction only nearly tied splats can be drawn out of order. Measuring the
+nearest distance copies four bytes back to the CPU after each sort; with the
+default 0 there is no readback. Until the first measurement arrives, every eye
+translation re-sorts. A sort that starts while an earlier measurement is under
+way is not measured itself. It uses the earlier distance, less the distance
+the eye has moved since. A change to `ranges`, page allocation or contents,
+page origins, the actor matrix, the camera's model transform, the quantization
+range or the `gpuSort` object always re-sorts and discards the measured
+distance.
 
 ### Diagnostics and prepared workspaces
 
