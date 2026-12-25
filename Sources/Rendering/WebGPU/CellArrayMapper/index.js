@@ -436,7 +436,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     if (actor.getProperty().getLineWidth() <= 1.0) {
       return false;
     }
-    if (model.primitiveType === PrimitiveTypes.Verts) {
+    if (model.primitiveType === PrimitiveTypes.Points) {
       return false;
     }
     if (
@@ -505,7 +505,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     ) {
       const primType = model.primitiveType;
       if (
-        primType === PrimitiveTypes.Verts ||
+        primType === PrimitiveTypes.Points ||
         prop.getRepresentation() === Representation.POINTS
       ) {
         cp = model.renderable.getCoincidentTopologyPointOffsetParameter();
