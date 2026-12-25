@@ -1553,6 +1553,9 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       model.currentValidInputs[0].inputIndex
     );
     const iComps = firstActorPropertyForIComps.getIndependentComponents();
+    // A slab of outlined labels projects the labels, not their values
+    const useSlabLabelOutline =
+      slabThickness > 0.0 && useLabelOutline && !iComps && tNumComp === 1;
 
     const numInputs = model.scalarTextures.length;
     let tcoordFSDec = [
@@ -1673,21 +1676,25 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       }
     }
     if (slabThickness > 0.0) {
-      tcoordFSDec = tcoordFSDec.concat([
-        'uniform vec3 spacing;',
-        'uniform float slabThickness;',
-        'uniform int slabType;',
-        'uniform int slabTrapezoid;',
-        'uniform vec3 vboScaling;',
-      ]);
       tcoordFSDec = tcoordFSDec.concat(
-        getSlabBoxStepsDecLines(),
-        getSlabCompositeDecLines()
+        [
+          'uniform vec3 spacing;',
+          'uniform float slabThickness;',
+          'uniform vec3 vboScaling;',
+        ],
+        getSlabBoxStepsDecLines()
       );
-      if (useLabelOutline && !iComps && tNumComp === 1) {
+      if (useSlabLabelOutline) {
         // view matrix used to resolve which slab end faces the camera
-        tcoordFSDec = tcoordFSDec.concat(['uniform mat4 MCVCMatrix;']);
-        tcoordFSDec = tcoordFSDec.concat(getSlabLabelMaskDecLines());
+        tcoordFSDec = tcoordFSDec.concat(
+          ['uniform mat4 MCVCMatrix;'],
+          getSlabLabelMaskDecLines()
+        );
+      } else {
+        tcoordFSDec = tcoordFSDec.concat(
+          ['uniform int slabType;', 'uniform int slabTrapezoid;'],
+          getSlabCompositeDecLines()
+        );
       }
     }
     FSSource = vtkShaderProgram.substitute(
@@ -1707,9 +1714,6 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       '}',
       'vec4 tvalue = rawSampleTexture(fragWorldPos);',
     ];
-    // A slab of outlined labels projects the labels, not their values
-    const useSlabLabelOutline =
-      slabThickness > 0.0 && useLabelOutline && !iComps && tNumComp === 1;
     if (slabThickness > 0.0) {
       tcoordFSImpl = tcoordFSImpl.concat(getSlabSetupLines());
       if (!useSlabLabelOutline) {
