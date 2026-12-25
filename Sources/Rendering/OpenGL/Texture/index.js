@@ -987,23 +987,23 @@ function vtkOpenGLTexture(publicAPI, model) {
       model.openGLDataType === model.context.FLOAT &&
       publicAPI.useHalfFloat()
     ) {
-      const clamp = (value) =>
-        needsHalfFloatClamp(value)
-          ? Math.sign(value) * MAX_FINITE_HALF_FLOAT
-          : value;
-      const source = pixData.length ? pixData : data;
-      return source.map((array) => {
-        if (!array) {
-          return null;
+      // Converted data is a copy already. Other data belongs to the
+      // application, so a copy of it is clamped.
+      const copyData = (array) =>
+        onlyUpdateExtents
+          ? readExtents(array, imageExtents, Float32Array)
+          : new Float32Array(array.subarray(0, pixCount));
+      const copies = pixData.length
+        ? pixData
+        : data.map((array) => (array ? copyData(array) : null));
+      copies.filter(Boolean).forEach((values) => {
+        for (let i = 0; i < values.length; i++) {
+          if (needsHalfFloatClamp(values[i])) {
+            values[i] = Math.sign(values[i]) * MAX_FINITE_HALF_FLOAT;
+          }
         }
-        let values = array;
-        if (!pixData.length) {
-          values = onlyUpdateExtents
-            ? readExtents(array, imageExtents, Float32Array)
-            : array.subarray(0, pixCount);
-        }
-        return Float32Array.from(values, clamp);
       });
+      return copies;
     }
 
     // The output has to be filled
