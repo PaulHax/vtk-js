@@ -27,7 +27,9 @@ async function getViewNodeClass(mapperName) {
   }
 }
 
-it.skipIf(!__VTK_TEST_WEBGPU__).each(['PointGaussianMapper'])(
+it
+  .skipIf(!__VTK_TEST_WEBGPU__)
+  .each(['PointGaussianMapper', 'PointSpriteMapper'])(
   'registers the view node of the %s',
   async (name) => {
     expect(await getViewNodeClass(name)).toBe(`vtkWebGPU${name}`);

@@ -12,6 +12,7 @@ import './ImageMapper';
 import './ImageSlice';
 import './PixelSpaceCallbackMapper';
 import './PointGaussianMapper';
+import './PointSpriteMapper';
 import './PolyDataMapper';
 import './PolyDataMapper2D';
 import './Renderer';
