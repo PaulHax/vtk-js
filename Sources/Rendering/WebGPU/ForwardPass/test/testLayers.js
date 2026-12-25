@@ -10,6 +10,7 @@ import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
+import vtkWebGPUOpaquePass from 'vtk.js/Sources/Rendering/WebGPU/OpaquePass';
 import {
   capture,
   createWebGPUView,
@@ -75,6 +76,59 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
       renderers.forEach((renderer) => renderer.resetCamera());
 
       // Mixing white with red leaves the red channel full in every pixel.
+      const image = await capture(scene);
+      const channel = (offset) => image.data.filter((_, i) => i % 4 === offset);
+      expect(Math.min(...channel(0))).toBeGreaterThanOrEqual(254);
+      expect(Math.min(...channel(1))).toBe(0);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
+  'renderers without a background blend once with the page, at %i samples',
+  async (multiSample) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderers, ...scene } = await createScene(gc, multiSample, [
+        { preserveColorBuffer: true },
+        { layer: 1, preserveColorBuffer: true },
+      ]);
+      addPlane(gc, renderers[0], { color: [1, 1, 1], opacity: 0.5 });
+      renderers.forEach((renderer) => renderer.resetCamera());
+      const image = await capture(scene);
+      const alpha = image.data.filter((_, i) => i % 4 === 3);
+      expect(Math.abs(Math.max(...alpha) - 128)).toBeLessThanOrEqual(1);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+// An opaque pass that cannot be asked to keep its samples or to start empty.
+const newPlainOpaquePass = macro.newInstance((publicAPI, model, values) => {
+  vtkWebGPUOpaquePass.extend(publicAPI, model, values);
+  delete publicAPI.setPreserveMultisampledColor;
+  delete publicAPI.setClearColor;
+});
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
+  'an overlay keeps the scene of a plain opaque pass after a post-pass, at %i samples',
+  async (multiSample) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderers, forwardPass, ...scene } = await createScene(
+        gc,
+        multiSample,
+        [{ background: [1, 1, 1] }, { layer: 1, preserveColorBuffer: true }]
+      );
+      const [below, overlay] = renderers;
+      forwardPass.setOpaquePass(gc.registerResource(newPlainOpaquePass()));
+      forwardPass.setPostOpaquePasses(below, [{ traverse() {} }]);
+      addPlane(gc, overlay, { color: [1, 0, 0] });
+      overlay.resetCamera();
+
       const image = await capture(scene);
       const channel = (offset) => image.data.filter((_, i) => i % 4 === offset);
       expect(Math.min(...channel(0))).toBeGreaterThanOrEqual(254);

@@ -70,10 +70,8 @@ export interface vtkWebGPURenderer extends vtkViewNode {
   /**
    * Set the viewport and the scissor rectangle of an encoder to this
    * renderer's viewport in the render target, which is the viewport from
-   * `getScaledYInvertedTiledSizeAndOrigin()`. With an image reduction factor
-   * above 1 the viewport can be fractional, and the scissor covers every
-   * pixel it overlaps. A pass that draws into the forward pass
-   * attachments must set its viewport with this method.
+   * `getScaledYInvertedTiledSizeAndOrigin()`. A pass that draws into the
+   * forward pass attachments must set its viewport with this method.
    * @param {vtkWebGPURenderEncoder} encoder
    */
   scissorAndViewport(encoder: vtkWebGPURenderEncoder): void;
@@ -89,8 +87,10 @@ export interface vtkWebGPURenderer extends vtkViewNode {
 
   /**
    * The viewport of `getYInvertedTiledSizeAndOrigin()` multiplied by the
-   * render scale: where this renderer draws in the render target. The values
-   * can be fractional.
+   * render scale and rounded to whole pixels: where this renderer draws in
+   * the render target. Renderers that share an edge on the canvas share it
+   * here too. Shaders read the same values as `rendererUBO.imageOrigin` and
+   * `rendererUBO.imageSize`.
    */
   getScaledYInvertedTiledSizeAndOrigin(): IWebGPUTiledSizeAndOrigin;
 

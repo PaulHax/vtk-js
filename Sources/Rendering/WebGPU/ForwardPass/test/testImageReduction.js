@@ -29,6 +29,7 @@ import vtkWebGPUGaussianPageStorage, {
 import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils, {
+  countDifferingPixels,
   skipVolumesOnSoftware,
 } from 'vtk.js/Sources/Testing/testUtils';
 import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
@@ -763,9 +764,14 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
   }
 );
 
-// Renderers in the given viewports, each filled with its own color, below a
-// transparent renderer that covers the whole canvas.
-async function createOverlaidViews(gc, width, viewports) {
+// Renderers in the given viewports, each filled with its own color, below
+// transparent renderers in the overlay viewports.
+async function createOverlaidViews(
+  gc,
+  width,
+  viewports,
+  overlayViewports = [[0, 0, 1, 1]]
+) {
   const renderWindow = gc.registerResource(
     vtkRenderWindow.newInstance({ numberOfLayers: 2 })
   );
@@ -779,13 +785,16 @@ async function createOverlaidViews(gc, width, viewports) {
       )
     )
   );
-  const overlay = gc.registerResource(
-    vtkRenderer.newInstance({ layer: 1, preserveColorBuffer: true })
-  );
-  renderWindow.addRenderer(overlay);
+  const overlays = overlayViewports.map((viewport) => {
+    const overlay = gc.registerResource(
+      vtkRenderer.newInstance({ layer: 1, preserveColorBuffer: true, viewport })
+    );
+    renderWindow.addRenderer(overlay);
+    return overlay;
+  });
   const { view, forwardPass } = await createView(gc, renderWindow);
   view.setSize(width, HEIGHT);
-  return { renderWindow, view, forwardPass, overlay };
+  return { renderWindow, view, forwardPass, overlays };
 }
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
@@ -803,6 +812,222 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
           [40, 160].every((edge) => Math.abs((i % WIDTH) + 0.5 - edge) > 2)
         );
       expect(flatPixels(reduced)).toEqual(flatPixels(full));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  [201, 2],
+  [205, 2],
+  [201, 3],
+])(
+  'an overlay across two renderers hides no gap between them at %i pixels and a factor of %f',
+  async (width, factor) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createOverlaidViews(gc, width, [
+        [0, 0, 0.5, 1],
+        [0.5, 0, 1, 1],
+      ]);
+      show(scene);
+      await poison(scene, scene.renderWindow.getRenderers().slice(0, 2));
+      scene.forwardPass.setImageReductionFactor(factor);
+      const reduced = show(scene);
+      expect(poisonPixels(reduced)).toBe(0);
+      // Red and green add up to one everywhere, also where they blend.
+      const gaps = [];
+      for (let i = 0; i < reduced.data.length; i += 4) {
+        const [red, green, , alpha] = reduced.data.subarray(i, i + 4);
+        if (alpha !== 255 || Math.abs(red + green - 255) > 1) {
+          gaps.push(i / 4);
+        }
+      }
+      expect(gaps).toEqual([]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  [2, 1],
+  [3, 2],
+])(
+  'at a factor of %i an overlay leaves a view in front that covers %i pixels of the view below it',
+  async (factor, covered) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      // The two views share no texel of the reduced image
+      const width = 121;
+      const back = [0, 0, 60 / width, 1];
+      const front = [(60 - covered) / width, 0, 1, 1];
+      const { forwardPass, ...scene } = await createOverlaidViews(
+        gc,
+        width,
+        [back, front],
+        [back]
+      );
+      const full = show(scene);
+      forwardPass.setImageReductionFactor(factor);
+      expect(countDifferingPixels(show(scene), full)).toBe(0);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  [2, 1],
+  [4, 1],
+  [2, 4],
+  [4, 4],
+])(
+  'an empty overlay does not move the scene below it at a factor of %f with %i samples',
+  async (factor, samples) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createMixedScene(gc);
+      // Its edges lie inside a texel on both axes.
+      const overlay = gc.registerResource(
+        vtkRenderer.newInstance({
+          layer: 1,
+          preserveColorBuffer: true,
+          viewport: [41 / WIDTH, 0.3, 141 / WIDTH, 0.8],
+        })
+      );
+      scene.renderWindow.setNumberOfLayers(2);
+      scene.renderWindow.addRenderer(overlay);
+      scene.view.setMultiSample(samples);
+      scene.forwardPass.setImageReductionFactor(factor);
+      const withOverlay = show(scene);
+      overlay.setDraw(false);
+      expect(countDifferingPixels(withOverlay, show(scene))).toBe(0);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+// A clear pane to the left of the center.
+function addGlass(gc, renderer) {
+  const glass = addRectangle(gc, renderer, [-40, -50], [-10, 50], 0, [1, 1, 1]);
+  glass.setForceTranslucent(true);
+  const property = glass.getProperty();
+  property.setLighting(true);
+  property.setInterpolationToPBR();
+  property.setMetallic(0);
+  property.setRoughness(0);
+  property.setTransmissionFactor(1);
+}
+
+// A blue splat to the right of the center that adds light to what is below it.
+function addEmissiveSplat(gc, renderer) {
+  const mapper = gc.registerResource(
+    vtkPointGaussianMapper.newInstance({ emissive: true, scaleFactor: 15 })
+  );
+  mapper.setInputData(createPolyData(gc, [25, 0, 0], [0, 0, 128]));
+  mapper.setColorModeToDirectScalars();
+  const splats = gc.registerResource(vtkActor.newInstance());
+  splats.setMapper(mapper);
+  splats.getProperty().setLighting(false);
+  renderer.addActor(splats);
+}
+
+const LEFT_HALF = [0, 0, 0.5, 1];
+const RIGHT_HALF = [0.5, 0, 1, 1];
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  [2, 'one overlay', [[0, 0, 1, 1]], [255, 0, 128]],
+  [3, 'one overlay', [[0, 0, 1, 1]], [255, 0, 128]],
+  [2, 'side by side overlays', [LEFT_HALF, RIGHT_HALF], [0, 255, 128]],
+  [3, 'side by side overlays', [LEFT_HALF, RIGHT_HALF], [0, 255, 128]],
+])(
+  'at a factor of %i glass and emissive splats of %s show the scene below',
+  async (factor, _, viewports, splatColor) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { overlays, forwardPass, ...scene } = await createOverlaidViews(
+        gc,
+        WIDTH,
+        viewports,
+        viewports
+      );
+      overlays.forEach(lookDownZ);
+      const last = overlays.length - 1;
+      addGlass(gc, overlays[0]);
+      addEmissiveSplat(gc, overlays[last]);
+
+      const full = show(scene);
+      const colorAt = ([left, , right], x) => {
+        const center = ((left + right) / 2) * WIDTH;
+        const i = ((HEIGHT / 2) * WIDTH + center + x) * 4;
+        return Array.from(full.data.subarray(i, i + 3));
+      };
+      // The red view shows through the glass, and the splat adds blue
+      expect(colorAt(viewports[0], -25)[0]).toBeGreaterThan(200);
+      expect(colorAt(viewports[last], 25)).toEqual(splatColor);
+      forwardPass.setImageReductionFactor(factor);
+      const difference = compareBlocks(full, show(scene));
+      report(`overlay factor ${factor} vs 1`, difference);
+      expect(difference.max).toBeLessThan(5);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([2, 3])(
+  'translucent actors of two overlays with one viewport blend once at a factor of %i',
+  async (factor) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const inset = [0.25, 0.2, 0.75, 0.8];
+      const { overlays, forwardPass, ...scene } = await createOverlaidViews(
+        gc,
+        WIDTH,
+        [[0, 0, 1, 1]],
+        [inset, inset]
+      );
+      // Each covers its whole viewport
+      overlays.forEach((overlay, i) => {
+        lookDownZ(overlay);
+        const color = i ? [0, 0, 1] : [0, 1, 0];
+        addRectangle(gc, overlay, [-90, -90], [90, 90], 0, color, 0.5);
+      });
+      const full = show(scene);
+      forwardPass.setImageReductionFactor(factor);
+      const difference = compareBlocks(full, show(scene));
+      report(`two overlays factor ${factor} vs 1`, difference);
+      expect(difference.max).toBeLessThanOrEqual(1);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
+  'a separator three pixels wide keeps its color at a factor of 3 with %i samples',
+  async (samples) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const {
+        overlays: [overlay],
+        forwardPass,
+        ...scene
+      } = await createOverlaidViews(gc, WIDTH, [
+        [0, 0, 101 / WIDTH, 1],
+        [101 / WIDTH, 0, 104 / WIDTH, 1],
+        [104 / WIDTH, 0, 1, 1],
+      ]);
+      scene.view.setMultiSample(samples);
+      const full = show(scene);
+      forwardPass.setImageReductionFactor(3);
+      [true, false].forEach((isOverlaid) => {
+        overlay.setDraw(isOverlaid);
+        expect(Array.from(show(scene).data)).toEqual(Array.from(full.data));
+      });
     } finally {
       gc.releaseResources();
     }

@@ -278,6 +278,197 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+// An empty overlay above a scene whose left half is blue
+async function createOverlaidScene(gc, sceneOptions) {
+  const renderWindow = gc.registerResource(
+    vtkRenderWindow.newInstance({ numberOfLayers: 2 })
+  );
+  const [scene, overlay] = [
+    sceneOptions,
+    { layer: 1, preserveColorBuffer: true },
+  ].map((options) => {
+    const renderer = gc.registerResource(vtkRenderer.newInstance(options));
+    renderWindow.addRenderer(renderer);
+    return renderer;
+  });
+  const camera = scene.getActiveCamera();
+  camera.setParallelProjection(true);
+  camera.setParallelScale(0.5);
+  const plane = gc.registerResource(
+    vtkPlaneSource.newInstance({
+      origin: [-0.5, -0.5, 0],
+      point1: [0, -0.5, 0],
+      point2: [-0.5, 0.5, 0],
+    })
+  );
+  const mapper = gc.registerResource(vtkMapper.newInstance());
+  mapper.setInputConnection(plane.getOutputPort());
+  const blue = gc.registerResource(vtkActor.newInstance());
+  blue.setMapper(mapper);
+  blue.getProperty().setLighting(false);
+  blue.getProperty().setColor(0, 0, 1);
+  scene.addActor(blue);
+  const views = await createView(gc, renderWindow);
+  return { renderWindow, scene, overlay, ...views };
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  ['before the frame', 1],
+  ['before the frame', 4],
+  ['during the frame', 1],
+  ['during the frame', 4],
+])(
+  'a pre-opaque pass of an overlay, set %s, finds the scene below on the canvas, at %i samples',
+  async (time, multiSample) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderWindow, scene, overlay, view, forwardPass } =
+        await createOverlaidScene(gc, { background: [1, 0, 0] });
+      view.setMultiSample(multiSample);
+      // The overlay shows the left half of the canvas on the right
+      const half = CANVAS_SIZE / 2;
+      const texture = view
+        .getDevice()
+        .getHandle()
+        .createTexture({
+          label: 'canvasCopy',
+          size: [CANVAS_SIZE, CANVAS_SIZE],
+          format: navigator.gpu.getPreferredCanvasFormat(),
+          // eslint-disable-next-line no-bitwise, no-undef
+          usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+        });
+      gc.registerResource({ delete: () => texture.destroy() });
+      const copyCanvas = {
+        traverse: (renNode, viewNode) =>
+          viewNode
+            .getCommandEncoder()
+            .copyTextureToTexture(
+              { texture: viewNode.getCurrentTexture() },
+              { texture, origin: [half, 0] },
+              [half, CANVAS_SIZE]
+            ),
+      };
+      const setPass = () =>
+        forwardPass.setPreOpaquePasses(overlay, [copyCanvas]);
+      if (time === 'before the frame') {
+        setPass();
+      } else {
+        forwardPass.setPostOpaquePasses(scene, [{ traverse: setPass }]);
+      }
+      addTextureCopyActor(gc, overlay, () => texture);
+      const image = await capture({ view, renderWindow });
+      expectRGB(rgbaAt(image, half + half / 2, half), [0, 0, 255]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
+  'a pre-opaque pass can draw with the opaque pass and keeps the scene below, at %i samples',
+  async (multiSample) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderWindow, scene, overlay, view, forwardPass } =
+        await createOverlaidScene(gc, { preserveColorBuffer: true });
+      view.setMultiSample(multiSample);
+      // Makes the overlay continue from the samples of the scene
+      forwardPass.setPostOpaquePasses(scene, [{ traverse() {} }]);
+      const drawOpaque = {
+        traverse: (renNode, viewNode) =>
+          forwardPass.getOpaquePass().traverse(renNode, viewNode),
+      };
+      forwardPass.setPreOpaquePasses(overlay, [drawOpaque]);
+      const image = await capture({ view, renderWindow });
+      expectRGB(rgbaAt(image, CANVAS_SIZE / 4, CANVAS_SIZE / 2), [0, 0, 255]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
+  'a renderer with an empty pre-opaque pass shows no hidden actor of the frame before, at %i samples',
+  async (multiSample) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderWindow, scene, view, forwardPass } =
+        await createOverlaidScene(gc, { preserveColorBuffer: true });
+      view.setMultiSample(multiSample);
+      forwardPass.setPreOpaquePasses(scene, [{ traverse() {} }]);
+      const pixel = async () =>
+        rgbaAt(
+          await capture({ view, renderWindow }),
+          CANVAS_SIZE / 4,
+          CANVAS_SIZE / 2
+        );
+      expect(await pixel()).toEqual([0, 0, 255, 255]);
+      scene.getActors()[0].setVisibility(false);
+      expect(await pixel()).toEqual([0, 0, 0, 0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
+  'an overlay with an empty pre-opaque pass blends a translucent scene below once with the page, at %i samples',
+  async (multiSample) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderWindow, scene, overlay, view, forwardPass } =
+        await createOverlaidScene(gc, { preserveColorBuffer: true });
+      view.setMultiSample(multiSample);
+      scene.getActors()[0].getProperty().setOpacity(0.5);
+      forwardPass.setPreOpaquePasses(overlay, [{ traverse() {} }]);
+      const image = await capture({ view, renderWindow });
+      const [, , , alpha] = rgbaAt(image, CANVAS_SIZE / 4, CANVAS_SIZE / 2);
+      expect(Math.abs(alpha - 127.5)).toBeLessThanOrEqual(1);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a pre-opaque pass can set the post-opaque passes of its frame',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+      const renderer = gc.registerResource(
+        vtkRenderer.newInstance({ background: [0, 0, 1] })
+      );
+      renderWindow.addRenderer(renderer);
+      const { view, forwardPass } = await createView(gc, renderWindow);
+      const paintRed = {
+        traverse: (renNode, viewNode, { colorTextureView }) =>
+          viewNode
+            .getCommandEncoder()
+            .beginRenderPass({
+              colorAttachments: [
+                {
+                  view: colorTextureView.getHandle(),
+                  loadOp: 'clear',
+                  storeOp: 'store',
+                  clearValue: [1, 0, 0, 1],
+                },
+              ],
+            })
+            .end(),
+      };
+      const setPostPass = {
+        traverse: () => forwardPass.setPostOpaquePasses(renderer, [paintRed]),
+      };
+      forwardPass.setPreOpaquePasses(renderer, [setPostPass]);
+      const image = await capture({ view, renderWindow });
+      expectRGB(rgbaAt(image, CANVAS_SIZE / 2, CANVAS_SIZE / 2), [255, 0, 0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'samples the pre-pass texture with and without MSAA',
   async () => {

@@ -37,7 +37,11 @@ export interface vtkWebGPUOpaquePass extends vtkWebGPUOpaquePassBase {
    */
   getColorTextureView(): vtkWebGPUTextureView;
 
-  /** Keep MSAA color samples available to an in-place translucent pass. */
+  /**
+   * Keep the color samples after a draw, for passes that load the color
+   * attachment and for a next draw that continues in it. Otherwise a draw can
+   * discard them.
+   */
   setPreserveMultisampledColor(preserve: boolean): boolean;
 
   /**
@@ -46,7 +50,11 @@ export interface vtkWebGPUOpaquePass extends vtkWebGPUOpaquePassBase {
    */
   setClearColor(clearColor: boolean): boolean;
 
-  /** Get the actual color attachment, whether resolved or multisampled. */
+  /**
+   * Get the view of the texture that this pass draws into. With more than one
+   * sample it is the multisampled texture, otherwise the same view as
+   * `getColorTextureView`.
+   */
   getColorAttachmentTextureView(): vtkWebGPUTextureView;
 
   /**

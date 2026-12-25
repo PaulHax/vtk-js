@@ -82,12 +82,10 @@ fn main(
 
   // The bounds are rasterized over the full texture, while opaque geometry is
   // rasterized in the renderer viewport. Map this fragment to that viewport
-  // before reading the opaque depth. The viewport is in canvas pixels, and
-  // the opaque pass rendered it at the render scale.
+  // before reading the opaque depth.
   let depthTextureSize = vec2<f32>(textureDimensions(opaquePassDepthTexture));
-  let opaqueDepthCoord = vec2<i32>((rendererUBO.viewportOrigin +
-    input.fragPos.xy * rendererUBO.viewportSize / depthTextureSize) *
-    rendererUBO.renderScale);
+  let opaqueDepthCoord = vec2<i32>(rendererUBO.imageOrigin +
+    input.fragPos.xy * rendererUBO.imageSize / depthTextureSize);
 
   // use the maximum (closest) of the current value and the zbuffer
   // the blend func will then take the min to find the farthest stop value

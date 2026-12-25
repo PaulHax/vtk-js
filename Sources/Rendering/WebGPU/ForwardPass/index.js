@@ -66,20 +66,15 @@ fn main(
 {
   var output: fragmentOutput;
 
-  // The renderer drew the reduced image into the top left part of the
-  // texture, renderScale texels per canvas pixel. Magnify it linearly,
-  // keeping the filter footprint on texel centers inside the renderer's
-  // rectangle so that it never reads texels the frame did not draw. An edge
-  // inside a texel leaves the texel to the renderer that covers its center.
-  // The 0.001 keeps rounding in the scale from moving an edge past a center.
-  let renderScale = rendererUBO.renderScale;
-  let first = ceil(rendererUBO.viewportOrigin * renderScale -
-    vec2<f32>(0.501));
-  let end = ceil((rendererUBO.viewportOrigin + rendererUBO.viewportSize) *
-    renderScale - vec2<f32>(0.501));
-  let lower = first + vec2<f32>(0.5);
-  let upper = end - vec2<f32>(0.5);
-  let texel = clamp(input.fragPos.xy * renderScale, lower, max(lower, upper));
+  // Magnify the texels of this renderer linearly to its viewport. The filter
+  // reads only texels that the renderer drew.
+  let position = (input.fragPos.xy - rendererUBO.viewportOrigin) /
+    rendererUBO.viewportSize;
+  let texel = rendererUBO.imageOrigin + clamp(
+    position * rendererUBO.imageSize,
+    vec2<f32>(0.5),
+    rendererUBO.imageSize - vec2<f32>(0.5)
+  );
   let size = vec2<f32>(textureDimensions(opaquePassColorTexture));
   var computedColor: vec4<f32> = clamp(
     textureSampleLevel(
@@ -116,11 +111,34 @@ function reducedImageSizeOf(canvas, factor) {
   return [axis(canvas.width), axis(canvas.height)];
 }
 
+const overlap = (a, b) =>
+  a.lowerLeftU < b.lowerLeftU + b.usize &&
+  b.lowerLeftU < a.lowerLeftU + a.usize &&
+  a.lowerLeftV < b.lowerLeftV + b.vsize &&
+  b.lowerLeftV < a.lowerLeftV + a.vsize;
+
 // ----------------------------------------------------------------------------
 
 function vtkForwardPass(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkForwardPass');
+
+  // Sets the opaque pass up for a renderer. Post-opaque passes, an in-place
+  // translucent pass and a next draw that continues in the same color texture
+  // need the opaque color samples as well as the resolved texture. Without
+  // them, the pass can discard its samples.
+  function prepareOpaquePass(renderer, clearsColor, nextDrawContinues) {
+    const postOpaquePasses = publicAPI.getPostOpaquePasses(renderer);
+    const usesColorAttachment =
+      !!model.translucentPass?.setColorAttachmentTextureView;
+    // An opaque pass without the method may discard its samples in every draw
+    const keepsSamples =
+      !!model.opaquePass.setPreserveMultisampledColor &&
+      (usesColorAttachment || postOpaquePasses.length > 0 || nextDrawContinues);
+    model.opaquePass.setPreserveMultisampledColor?.(keepsSamples);
+    model.opaquePass.setClearColor?.(clearsColor);
+    return { postOpaquePasses, usesColorAttachment, keepsSamples };
+  }
 
   // this pass implements a forward rendering pipeline
   // if both volumes and opaque geometry are present
@@ -151,7 +169,18 @@ function vtkForwardPass(publicAPI, model) {
     // iterate over renderers
     const renderers = viewNode.getChildren();
     const isMultisampled = (viewNode.getMultiSample?.() ?? 1) > 1;
+    const isReduced = viewNode
+      .getActiveRenderScale?.()
+      .some((scale) => scale !== 1);
     let startsEmpty = true;
+    // The last renderer, whose blit is still due, and its canvas area
+    let lastNode = null;
+    let lastArea = null;
+    // The canvas areas where the color texture shows an opaque background, each
+    // with its rectangle on the canvas and, in a reduced image, in the texture.
+    // Rounding can make two overlap in one of them only. In a reduced image, only
+    // renderers of the same area are above such a background.
+    const backgrounds = new Map();
     for (let i = 0; i < numlayers; i++) {
       for (let index = 0; index < renderers.length; index++) {
         const ren = renderables[index];
@@ -168,33 +197,74 @@ function vtkForwardPass(publicAPI, model) {
           publicAPI.setCurrentOperation('cameraPass');
           renNode.traverse(publicAPI);
 
-          publicAPI
-            .getPreOpaquePasses(ren)
-            .forEach((pass) => pass.traverse(renNode, viewNode));
-
-          // Post-opaque passes, an in-place translucent pass and the next
-          // renderer of a captured image need the opaque color samples as well
-          // as the resolved texture. Other passes can discard them.
-          const postOpaquePasses = publicAPI.getPostOpaquePasses(ren);
-          const usesColorAttachment =
-            !!model.translucentPass?.setColorAttachmentTextureView;
-          const keepsSamples =
-            usesColorAttachment ||
-            postOpaquePasses.length > 0 ||
-            parentCaptures;
-          model.opaquePass.setPreserveMultisampledColor?.(keepsSamples);
           // The color texture collects the renderers of a frame. It starts
           // transparent, so that an overlay shows no earlier frame where nothing
           // is drawn.
-          model.opaquePass.setClearColor?.(startsEmpty);
-          // Samples lack what is blended into the resolved color only. The next
-          // renderer then starts empty too, and the canvas joins the two. A
-          // parent that reads the texture still needs both in it.
+          // The blit of a reduced image stretches the whole pixels of a renderer
+          // over its viewport. This would move other renderers in the texture,
+          // unless they have the same area or an opaque background covers them.
+          const canvasArea = renNode.getYInvertedTiledSizeAndOrigin();
+          const area = Object.values(canvasArea).join();
+          const coversOthers =
+            !ren.getTransparent() &&
+            !ren.getTexturedBackground() &&
+            !renNode.getSuppressClear();
+          const clearsColor =
+            startsEmpty ||
+            (isReduced &&
+              !coversOthers &&
+              area !== lastArea &&
+              !backgrounds.has(area));
+          if (clearsColor) {
+            backgrounds.clear();
+          }
+          if (coversOthers) {
+            const areas = isReduced
+              ? [canvasArea, renNode.getScaledYInvertedTiledSizeAndOrigin()]
+              : [canvasArea];
+            backgrounds.forEach((others, key) => {
+              if (areas.some((own, i) => overlap(own, others[i]))) {
+                backgrounds.delete(key);
+              }
+            });
+            backgrounds.set(area, areas);
+          }
+          // The blit of a renderer repeats the one before it if both have the
+          // same area in the same texture, and must not blend that one twice.
+          // Pre-opaque passes can use the canvas. For them, both are made where an
+          // opaque background hides the repetition.
+          const preOpaquePasses = publicAPI.getPreOpaquePasses(ren);
+          if (
+            lastNode &&
+            (clearsColor ||
+              area !== lastArea ||
+              (preOpaquePasses.length > 0 && backgrounds.has(area)))
+          ) {
+            publicAPI.finalPass(viewNode, lastNode);
+          }
+          lastNode = parentCaptures ? null : renNode;
+          lastArea = area;
+          // Pre-opaque passes can draw with the opaque pass and change the other
+          // passes, so it is set up both before and after them. Each draw
+          // continues from the one before it, or clears it if this renderer
+          // starts empty.
+          if (preOpaquePasses.length > 0) {
+            prepareOpaquePass(ren, clearsColor, true);
+            preOpaquePasses.forEach((pass) => pass.traverse(renNode, viewNode));
+          }
+          // The next renderer of a captured image continues in the texture
+          const { postOpaquePasses, usesColorAttachment, keepsSamples } =
+            prepareOpaquePass(ren, clearsColor, parentCaptures);
+          // The next renderer starts empty too, and the canvas joins the two, if
+          // the texture cannot carry this one. Samples lack what is blended into
+          // the resolved color only. A parent reads the texture instead of the
+          // canvas: it gets what the samples hold.
           const samplesLackColor =
-            !keepsSamples ||
-            model.volumes.length > 0 ||
-            (model.translucentActorCount > 0 && !usesColorAttachment);
-          startsEmpty = isMultisampled && samplesLackColor && !parentCaptures;
+            isMultisampled &&
+            (!keepsSamples ||
+              model.volumes.length > 0 ||
+              (model.translucentActorCount > 0 && !usesColorAttachment));
+          startsEmpty = !parentCaptures && samplesLackColor;
           // always do opaque pass to get a valid color and zbuffer, even if empty
           model.opaquePass.traverse(renNode, viewNode);
           if (postOpaquePasses.length) {
@@ -244,14 +314,13 @@ function vtkForwardPass(publicAPI, model) {
             model.volumePass.setVolumes(model.volumes);
             model.volumePass.traverse(renNode, viewNode);
           }
-
-          // blit the result into the swap chain, unless a parent pass reads
-          // our color texture and writes the final image itself
-          if (!parentCaptures) {
-            publicAPI.finalPass(viewNode, renNode);
-          }
         }
       }
+    }
+    // blit the result into the swap chain, unless a parent pass reads our color
+    // texture and writes the final image itself
+    if (lastNode) {
+      publicAPI.finalPass(viewNode, lastNode);
     }
   };
 

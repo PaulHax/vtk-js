@@ -121,6 +121,13 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
    * targets and is unaffected. The factor applies only when this pass writes
    * the final image, not when a parent pass captures its output.
    *
+   * In a reduced image, a renderer without an opaque background can be drawn
+   * on its own, and the canvas joins it with the others. Its transmissive
+   * actors then do not show the renderers below, and its emissive splats cover
+   * them instead of adding light to them. Without multisampling, it always
+   * shares the image with the renderer right before it if both have the same
+   * viewport.
+   *
    * @param {Number} factor The canvas size divided by the rendered size.
    * @returns {Boolean} true when the factor changed.
    */
@@ -199,9 +206,15 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
    * renderer, in every frame and every layer the renderer is drawn. Each
    * pass's `traverse(renNode, viewNode)` is called after the renderer's
    * camera pass and before its opaque pass, with the frame's command encoder
-   * and current canvas texture available from the view node. The passes of
-   * other renderers are not called. An empty array removes the passes. The
-   * forward pass does not delete the passes.
+   * and current canvas texture available from the view node. Unless a parent
+   * pass captures the image, the canvas holds the renderers below. Only
+   * renderers right before this one that have the same viewport and no opaque
+   * background can be missing, if this one has none either. A textured
+   * background does not count as opaque, because its picture can be
+   * translucent. A pass must not change the viewport or the background of its
+   * renderer or the sample count of the view, because the frame already depends
+   * on them. The passes of other renderers are not called. An empty array
+   * removes the passes. The forward pass does not delete the passes.
    *
    * @param {vtkRenderer} renderer The renderer.
    * @param {WebGPUPreOpaquePass[]} [passes] The passes, default none.
@@ -232,7 +245,14 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
   getOpaquePass(): vtkWebGPUOpaquePass | undefined;
 
   /**
-   * Set the opaque pass.
+   * Set the opaque pass. Do not replace it while a frame is drawn, because its
+   * color texture holds the renderers drawn so far.
+   *
+   * The forward pass calls `setPreserveMultisampledColor` and `setClearColor` of
+   * this pass for every renderer, so values that you set have no effect. A pass of
+   * your own that does not follow them can show an earlier frame, or blend the
+   * renderers below twice. With more than one sample, it can also lose the opaque
+   * image.
    */
   setOpaquePass(opaquePass: vtkWebGPUOpaquePass): boolean;
 

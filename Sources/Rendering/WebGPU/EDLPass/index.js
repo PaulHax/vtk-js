@@ -60,18 +60,13 @@ fn main(
   if (pixelDepth == 0.0) { discard; }
 
   let renderScale = rendererUBO.renderScale;
-  let lowerBound = rendererUBO.viewportOrigin * renderScale;
-  let upperBound = (rendererUBO.viewportOrigin + rendererUBO.viewportSize) *
-    renderScale;
-  let firstTexel = vec2i(floor(lowerBound + vec2f(1e-3)));
-  let lastTexel = vec2i(ceil(upperBound - vec2f(1e-3))) - vec2i(1);
+  let firstTexel = vec2i(rendererUBO.imageOrigin);
+  let lastTexel = firstTexel + vec2i(rendererUBO.imageSize) - vec2i(1);
 
   let isPerspective = rendererUBO.VCPCMatrix[2][3] != 0.0;
   let frustumHeight = 2.0 / abs(rendererUBO.VCPCMatrix[1][1]);
-  // The projection uses canvas pixels, even for a reduced target.
-  let clipPerPixel = vec2f(2.0, -2.0) /
-    (rendererUBO.viewportSize * renderScale);
-  let clipOrigin = vec2f(-1.0, 1.0) - lowerBound * clipPerPixel;
+  let clipPerPixel = vec2f(2.0, -2.0) / rendererUBO.imageSize;
+  let clipOrigin = vec2f(-1.0, 1.0) - rendererUBO.imageOrigin * clipPerPixel;
   let center = vec4f(
     input.fragPos.xy * clipPerPixel + clipOrigin, pixelDepth, 1.0);
   let logEyeZ =
