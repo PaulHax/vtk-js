@@ -17,8 +17,9 @@ const centerIndex = [15.5, 15.5, 10];
 const viewSize = 128;
 
 // Label 1 is drawn in red and label 2 in green, over black: 255 on a
-// two-texel outline and 128 on the half-transparent fill. The returned
-// function renders one slab and reads back the whole view.
+// two-texel outline and 102 on the fill, whose opacity of 0.4 gives a whole
+// number that every GPU rounds alike. The returned function renders one slab
+// and reads back the whole view.
 function createLabelScene(gc, { spacing, normal, labelAt }) {
   const image = gc.registerResource(vtkImageData.newInstance());
   image.setDimensions(dimensions);
@@ -54,8 +55,8 @@ function createLabelScene(gc, { spacing, normal, labelAt }) {
   color.addRGBPoint(2, 0, 1, 0);
   const opacity = gc.registerResource(vtkPiecewiseFunction.newInstance());
   opacity.addPoint(0, 0);
-  opacity.addPoint(1, 0.5);
-  opacity.addPoint(2, 0.5);
+  opacity.addPoint(1, 0.4);
+  opacity.addPoint(2, 0.4);
   const actor = gc.registerResource(vtkImageSlice.newInstance());
   actor.setMapper(mapper);
   const property = actor.getProperty();
@@ -147,7 +148,7 @@ for (const spacing of [
           expect(row.filter((value) => value === 255).length).toBeGreaterThan(
             2
           );
-          expect(row.filter((value) => value === 128).length).toBeGreaterThan(
+          expect(row.filter((value) => value === 102).length).toBeGreaterThan(
             2
           );
         });
