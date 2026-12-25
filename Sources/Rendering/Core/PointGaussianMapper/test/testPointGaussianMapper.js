@@ -73,6 +73,25 @@ it('vtkPointGaussianMapper counts the points of its input or prepared pages', ()
   gc.releaseResources();
 });
 
+it('vtkPointGaussianMapper maps colours edited in place once their input is modified', () => {
+  const gc = testUtils.createGarbageCollector();
+  const polyData = createPolyData(gc, [0, 0, 0], [255, 0, 0]);
+  const mapper = gc.registerResource(vtkPointGaussianMapper.newInstance());
+  const getColours = () => {
+    mapper.mapScalars(polyData, 1.0);
+    return mapper.getColorMapColors();
+  };
+  const red = getColours();
+  expect(red.getTuple(0)).toEqual([255, 0, 0, 255]);
+  polyData.getPoints().modified();
+  expect(getColours()).toBe(red);
+
+  polyData.getPointData().getScalars().getData().set([0, 255, 0]);
+  polyData.modified();
+  expect(getColours().getTuple(0)).toEqual([0, 255, 0, 255]);
+  gc.releaseResources();
+});
+
 it('vtkPointGaussianMapper reports translucency from emissive, splat shape and opacities', () => {
   const gc = testUtils.createGarbageCollector();
   const polyData = createPolyData(gc, [0, 0, 0, 1, 0, 0]);

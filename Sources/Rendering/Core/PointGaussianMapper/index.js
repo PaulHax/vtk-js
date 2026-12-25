@@ -164,6 +164,18 @@ function vtkPointGaussianMapper(publicAPI, model) {
   // interpolate across, and texture colouring would drop the colours.
   publicAPI.canUseTextureMapForColoring = () => false;
 
+  // modified() of the input stands for an edit of each of its arrays, so it
+  // maps the scalars again, whatever their own time says.
+  let mappedInputTime = 0;
+  publicAPI.mapScalars = (input, alpha) => {
+    const inputTime = input?.getReferenceByName('mtime');
+    if (inputTime !== mappedInputTime) {
+      mappedInputTime = inputTime;
+      model._colorBuildState = [];
+    }
+    superClass.mapScalars(input, alpha);
+  };
+
   // The point buffers have no room for custom attributes.
   publicAPI.getCustomShaderAttributes = () => [];
   publicAPI.setCustomShaderAttributes = () => {
