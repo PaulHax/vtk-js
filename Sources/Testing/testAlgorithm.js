@@ -321,6 +321,50 @@ it('runs a filter once that its producer updates during a request', () => {
   });
 });
 
+it('runs a filter again that a listener changed during its request', () => {
+  const cone = vtkConeSource.newInstance({ height: 1, radius: 1 });
+  const getHeight = () => {
+    const [xMin, xMax] = cone.getOutputData().getBounds();
+    return xMax - xMin;
+  };
+  expect(getHeight()).toBeCloseTo(1);
+
+  // The source sets the polygons last
+  const polys = cone.getOutputData().getPolys();
+  polys.onModified(() => {
+    if (polys.getNumberOfCells()) {
+      cone.setHeight(2 * cone.getRadius());
+    }
+  });
+  cone.setRadius(3);
+  cone.update();
+  expect(cone.getHeight()).toBe(6);
+  expect(getHeight()).toBeCloseTo(6);
+});
+
+it('runs a filter again whose producer ran during its request', () => {
+  const source = newFilter();
+  let version = 0;
+  source.requestData = (inputs, output) => {
+    output[0] ??= macro.obj({}, {});
+    output[0].version = ++version;
+  };
+  const consumer = newFilter();
+  consumer.setInputConnection(source.getOutputPort());
+  let isChanging = true;
+  consumer.requestData = ([input], output) => {
+    output[0] = `version ${input.version}`;
+    if (isChanging) {
+      isChanging = false;
+      source.modified();
+      source.update();
+    }
+  };
+  consumer.update();
+  expect(version).toBe(2);
+  expect(consumer.getOutputData()).toBe('version 2');
+});
+
 it('can be deleted during its request', () => {
   const producer = newFilter();
   const consumer = newFilter();
