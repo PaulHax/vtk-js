@@ -56,14 +56,15 @@ export interface vtkWebGPURenderer extends vtkViewNode {
   updateLights(): number;
 
   /**
-   * Push the camera matrices, the light count and the viewport size into the
-   * renderer uniform buffer, when anything they depend on has changed.
+   * Push the camera matrices and the viewport size into the renderer uniform
+   * buffer, when anything they depend on has changed.
    */
   updateUBO(): void;
 
   /**
    * Push the light positions, directions, colors and attenuations into the
-   * renderer storage buffer, when the lights have changed.
+   * renderer storage buffer, and the light count into the uniform buffer, when
+   * the lights have changed.
    */
   updateSSBO(): void;
 

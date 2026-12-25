@@ -148,11 +148,6 @@ function vtkWebGPURenderer(publicAPI, model) {
       model.UBO.setArray('VCPCMatrix', keyMats.vcpc);
       model.UBO.setArray('WCVCNormals', keyMats.normalMatrix);
       model.UBO.setValue(
-        'LightCount',
-        model.renderable.getLights().filter((light) => light.getSwitch() > 0)
-          .length
-      );
-      model.UBO.setValue(
         'MaxEnvironmentMipLevel',
         model.renderable.getEnvironmentTexture()?.getMipLevel()
       );
@@ -269,7 +264,6 @@ function vtkWebGPURenderer(publicAPI, model) {
         model.SSBO.addEntry('LightAttenuation', 'vec4<f32>');
         ssboLightCount = lights.length;
 
-        // A light switch modifies only the light, so updateUBO misses it
         model.UBO.setValue('LightCount', lights.length);
         model.UBO.sendIfNeeded(model._parent.getDevice());
       }
