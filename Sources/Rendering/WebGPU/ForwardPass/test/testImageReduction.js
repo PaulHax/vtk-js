@@ -28,7 +28,9 @@ import vtkWebGPUGaussianPageStorage, {
 } from 'vtk.js/Sources/Rendering/WebGPU/GaussianPageStorage';
 import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  skipVolumesOnSoftware,
+} from 'vtk.js/Sources/Testing/testUtils';
 import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
 
 // The canvas is not square and its height divided by 4 / 3 is not a whole
@@ -790,8 +792,6 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
-// SwiftShader loses the device on the volume ray cast shader, so the
-// volume is checked on hardware adapters only.
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'a volume behind and in front of an opaque mesh matches at a reduction factor of 2',
   async (context) => {
@@ -803,14 +803,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       );
       renderWindow.addRenderer(renderer);
       const { view, forwardPass } = await createView(gc, renderWindow);
-      const info = view.getDevice().getHandle().adapterInfo;
-      if (
-        /swiftshader/i.test(
-          `${info?.vendor} ${info?.architecture} ${info?.description}`
-        )
-      ) {
-        context.skip('The volume ray cast needs a hardware adapter.');
-      }
+      skipVolumesOnSoftware(context, view);
       const interactor = gc.registerResource(
         vtkRenderWindowInteractor.newInstance()
       );

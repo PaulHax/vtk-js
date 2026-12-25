@@ -16,7 +16,9 @@ import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
 import { createWebGPUView } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
 import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  skipVolumesOnSoftware,
+} from 'vtk.js/Sources/Testing/testUtils';
 
 const WIDTH = 120;
 const HEIGHT = 90;
@@ -454,22 +456,13 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   );
 });
 
-// SwiftShader loses the device on the volume ray cast shader, so the
-// volume is checked on hardware adapters only.
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'a capture of a volume renderer beside a mesh renderer equals the canvas',
   async (context) => {
     const gc = testUtils.createGarbageCollector();
     try {
       const scene = await createScene(gc);
-      const info = scene.view.getDevice().getHandle().adapterInfo;
-      if (
-        /swiftshader/i.test(
-          `${info?.vendor} ${info?.architecture} ${info?.description}`
-        )
-      ) {
-        context.skip('The volume ray cast needs a hardware adapter.');
-      }
+      skipVolumesOnSoftware(context, scene.view);
       const interactor = gc.registerResource(
         vtkRenderWindowInteractor.newInstance()
       );

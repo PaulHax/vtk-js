@@ -152,27 +152,49 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     if (!model._depthRangeEncoder) {
       publicAPI.createDepthRangeEncoder(viewNode);
     }
+  };
 
-    if (!model.fullScreenQuad) {
-      model.fullScreenQuad = vtkWebGPUVolumePassFSQ.newInstance();
-      model.fullScreenQuad.setDevice(viewNode.getDevice());
-      model.fullScreenQuad.setTextureViews([
-        ...model._depthRangeEncoder.getColorTextureViews(),
-      ]);
-    }
+  const createRayCastQuad = (device) => {
+    const quad = vtkWebGPUVolumePassFSQ.newInstance();
+    quad.setDevice(device);
+    quad.setTextureViews([...model._depthRangeEncoder.getColorTextureViews()]);
+    return quad;
+  };
 
-    if (!model._volumeCopyQuad) {
-      model._volumeCopyQuad = vtkWebGPUFullScreenQuad.newInstance();
-      model._volumeCopyQuad.setPipelineHash('volpassfsq');
-      model._volumeCopyQuad.setDevice(viewNode.getDevice());
-      model._volumeCopyQuad.setFragmentShaderTemplate(volumeCopyFragTemplate);
-      model._copyUBO = vtkWebGPUUniformBuffer.newInstance({
-        label: 'mapperUBO',
+  const createCopyQuad = (device) => {
+    const quad = vtkWebGPUFullScreenQuad.newInstance();
+    quad.setPipelineHash('volpassfsq');
+    quad.setDevice(device);
+    quad.setFragmentShaderTemplate(volumeCopyFragTemplate);
+    const uniforms = vtkWebGPUUniformBuffer.newInstance({ label: 'mapperUBO' });
+    uniforms.addEntry('tscale', 'vec2<f32>');
+    quad.setUBO(uniforms);
+    quad.setTextureViews([model._colorTextureView]);
+    return quad;
+  };
+
+  const releaseQuads = ({ rayCastQuads, copyQuad }) =>
+    [...rayCastQuads, copyQuad].forEach((quad) =>
+      quad.releaseGraphicsResources()
+    );
+
+  // The buffers of a frame are written before its command encoder is
+  // submitted, so a quad can draw only once per frame. Every renderer has a
+  // quad for each group of volumes and one that copies the result.
+  const getQuads = (renNode, device) => {
+    model._quads.forEach((quads, node) => {
+      if (node.isDeleted()) {
+        releaseQuads(quads);
+        model._quads.delete(node);
+      }
+    });
+    if (!model._quads.has(renNode)) {
+      model._quads.set(renNode, {
+        rayCastQuads: [],
+        copyQuad: createCopyQuad(device),
       });
-      model._copyUBO.addEntry('tscale', 'vec2<f32>');
-      model._volumeCopyQuad.setUBO(model._copyUBO);
-      model._volumeCopyQuad.setTextureViews([model._colorTextureView]);
     }
+    return model._quads.get(renNode);
   };
 
   publicAPI.traverse = (renNode, viewNode) => {
@@ -193,8 +215,7 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     // map for all the volumes
     publicAPI.renderDepthBounds(renNode, viewNode);
 
-    // always mark true
-    model._firstGroup = true;
+    model._groupCount = 0;
 
     const device = viewNode.getDevice();
 
@@ -238,7 +259,6 @@ function vtkWebGPUVolumePass(publicAPI, model) {
           publicAPI.rayCastPass(viewNode, renNode, volumesToRender);
           volumesToRender = [];
           chunkSize = maxVolumes;
-          model._firstGroup = false;
         }
       }
     } else {
@@ -246,26 +266,33 @@ function vtkWebGPUVolumePass(publicAPI, model) {
       publicAPI.rayCastPass(viewNode, renNode, model.volumes);
     }
 
+    const { rayCastQuads, copyQuad } = getQuads(renNode, device);
+    rayCastQuads
+      .splice(model._groupCount)
+      .forEach((quad) => quad.releaseGraphicsResources());
+
     // copy back to the original color buffer
 
     // final composite
-    model._volumeCopyQuad.setWebGPURenderer(renNode);
+    copyQuad.setWebGPURenderer(renNode);
     const [rayCastWidth, rayCastHeight] = publicAPI.getRayCastSize(
       viewNode,
       renNode
     );
-    model._copyUBO.setArray('tscale', [
-      rayCastWidth / model._colorTextureView.getTexture().getWidth(),
-      rayCastHeight / model._colorTextureView.getTexture().getHeight(),
-    ]);
-    model._copyUBO.sendIfNeeded(device);
+    copyQuad
+      .getUBO()
+      .setArray('tscale', [
+        rayCastWidth / model._colorTextureView.getTexture().getWidth(),
+        rayCastHeight / model._colorTextureView.getTexture().getHeight(),
+      ]);
+    copyQuad.getUBO().sendIfNeeded(device);
 
     model._copyEncoder.setColorTextureView(0, model.colorTextureView);
     model._copyEncoder.attachTextureViews();
 
     model._copyEncoder.begin(viewNode.getCommandEncoder());
     renNode.scissorAndViewport(model._copyEncoder);
-    model._volumeCopyQuad.prepareAndDraw(model._copyEncoder);
+    copyQuad.prepareAndDraw(model._copyEncoder);
     model._copyEncoder.end();
   };
 
@@ -342,9 +369,12 @@ function vtkWebGPUVolumePass(publicAPI, model) {
   };
 
   publicAPI.rayCastPass = (viewNode, renNode, volumes) => {
-    const encoder = model._firstGroup
-      ? model._clearEncoder
-      : model._mergeEncoder;
+    const device = viewNode.getDevice();
+    const { rayCastQuads } = getQuads(renNode, device);
+    const group = model._groupCount++;
+    rayCastQuads[group] ??= createRayCastQuad(device);
+    const quad = rayCastQuads[group];
+    const encoder = group === 0 ? model._clearEncoder : model._mergeEncoder;
     encoder.attachTextureViews();
     encoder.begin(viewNode.getCommandEncoder());
     const [width, height] = publicAPI.getRayCastSize(viewNode, renNode);
@@ -352,9 +382,9 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     // set scissor
     encoder.getHandle().setScissorRect(0, 0, width, height);
 
-    model.fullScreenQuad.setWebGPURenderer(renNode);
-    model.fullScreenQuad.setVolumes(volumes);
-    model.fullScreenQuad.prepareAndDraw(encoder);
+    quad.setWebGPURenderer(renNode);
+    quad.setVolumes(volumes);
+    quad.prepareAndDraw(encoder);
     encoder.end();
   };
 
@@ -753,8 +783,8 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     }
 
     model._mapper.releaseGraphicsResources?.();
-    model._volumeCopyQuad?.releaseGraphicsResources?.();
-    model.fullScreenQuad?.releaseGraphicsResources?.();
+    model._quads.forEach(releaseQuads);
+    model._quads.clear();
 
     model._clearEncoder = null;
     model._mergeEncoder = null;
@@ -764,9 +794,6 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     model._colorTextureView = null;
     model._depthRangeTexture = null;
     model._depthRangeTexture2 = null;
-    model._volumeCopyQuad = null;
-    model.fullScreenQuad = null;
-    model._copyUBO = null;
     model.colorTextureView = null;
     model.depthTextureView = null;
   };
@@ -801,6 +828,7 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   model._boundsPoly = vtkPolyData.newInstance();
   model._lastMTimes = [];
+  model._quads = new Map();
 
   macro.setGet(publicAPI, model, ['colorTextureView', 'depthTextureView']);
 
