@@ -1,4 +1,5 @@
 import { Nullable } from '../../../types';
+import vtkPolyData from '../../../Common/DataModel/PolyData';
 import vtkActor from '../../Core/Actor';
 import vtkRenderer from '../../Core/Renderer';
 import vtkRenderPass from '../../SceneGraph/RenderPass';
@@ -326,6 +327,19 @@ export interface vtkOpenGLPolyDataMapper extends vtkViewNode {
    * @param {vtkActor} actor
    */
   renderPiece(ren: vtkRenderer, actor: vtkActor): void;
+
+  /**
+   * The poly data whose cells are drawn. A mapper that draws other cells than
+   * those of its input, such as the source of its glyphs, overrides it.
+   */
+  getGeometryInput(): Nullable<vtkPolyData>;
+
+  /**
+   * Upload the geometry of the actor ahead of the frame that draws it.
+   *
+   * @return The GPU memory that the primitives hold then, in bytes.
+   */
+  prepareGeometry(): number;
 
   /**
    * Rebuild the buffer objects when they are out of date.

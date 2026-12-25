@@ -35,49 +35,46 @@ function vtkOpenGLActor(publicAPI, model) {
     ) {
       // A hidden actor keeps its buffers for the time it is shown again, but
       // not those of a mapper or a texture that it no longer has.
-      buildResources();
+      publicAPI.buildPass(true);
     }
   };
 
   // Builds myself.
-  function buildResources() {
-    model._openGLRenderWindow = publicAPI.getLastAncestorOfType(
-      'vtkOpenGLRenderWindow'
-    );
-    model._openGLRenderer =
-      publicAPI.getFirstAncestorOfType('vtkOpenGLRenderer');
-    model.context = model._openGLRenderWindow.getContext();
-    builtMapper = model.renderable.getMapper();
-    builtTextures = model.renderable.getTextures();
-    publicAPI.prepareNodes();
-    publicAPI.addMissingNodes(builtTextures);
-    publicAPI.addMissingNode(builtMapper);
-    publicAPI.removeUnusedNodes();
+  publicAPI.buildPass = (prepass) => {
+    if (prepass) {
+      model._openGLRenderWindow = publicAPI.getLastAncestorOfType(
+        'vtkOpenGLRenderWindow'
+      );
+      model._openGLRenderer =
+        publicAPI.getFirstAncestorOfType('vtkOpenGLRenderer');
+      model.context = model._openGLRenderWindow.getContext();
+      builtMapper = model.renderable.getMapper();
+      builtTextures = model.renderable.getTextures();
+      publicAPI.prepareNodes();
+      publicAPI.addMissingNodes(builtTextures);
+      publicAPI.addMissingNode(builtMapper);
+      publicAPI.removeUnusedNodes();
 
-    // we store textures and mapper
-    model.ogltextures = null;
-    model.oglmapper = null;
-    model.activeTextures = null;
-    for (let index = 0; index < model.children.length; index++) {
-      const child = model.children[index];
-      if (child.isA('vtkOpenGLTexture')) {
-        if (!model.ogltextures) {
-          model.ogltextures = [];
+      // we store textures and mapper
+      model.ogltextures = null;
+      model.oglmapper = null;
+      model.activeTextures = null;
+      for (let index = 0; index < model.children.length; index++) {
+        const child = model.children[index];
+        if (child.isA('vtkOpenGLTexture')) {
+          if (!model.ogltextures) {
+            model.ogltextures = [];
+          }
+          model.ogltextures.push(child);
+        } else {
+          model.oglmapper = child;
         }
-        model.ogltextures.push(child);
-      } else {
-        model.oglmapper = child;
       }
     }
-  }
-
-  publicAPI.buildPass = (prepass) => {
-    if (prepass && model.renderable && model.renderable.getNestedVisibility())
-      buildResources();
   };
 
   publicAPI.preparePolygonalGeometry = () => {
-    buildResources();
+    publicAPI.buildPass(true);
     // The mapper needs texture coordinates when the actor has a texture,
     // even while the texture itself is inactive.
     model.activeTextures = model.ogltextures;

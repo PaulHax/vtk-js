@@ -18,9 +18,6 @@ const { vtkErrorMacro } = macro;
 const { Representation } = vtkProperty;
 const { ObjectType } = vtkBufferObject;
 
-const StartEvent = { type: 'StartEvent' };
-const EndEvent = { type: 'EndEvent' };
-
 const MAT4_ELEMENT_COUNT = 16;
 
 // ----------------------------------------------------------------------------
@@ -34,55 +31,8 @@ function vtkOpenGLGlyph3DMapper(publicAPI, model) {
   // Capture 'parentClass' api for internal use
   const superClass = { ...publicAPI };
 
-  // The primitives are those of the glyph source, not of the points
-  publicAPI.prepareGeometry = () =>
-    superClass.prepareGeometry(model.renderable.getInputData(1));
-
-  publicAPI.renderPiece = (ren, actor) => {
-    publicAPI.invokeEvent(StartEvent);
-    if (!model.renderable.getStatic()) {
-      model.renderable.update();
-    }
-    const input = model.renderable.getInputData(1);
-    // A filter can return an output that is older than the buffers
-    if (model.currentInput !== input) {
-      model.currentInput = input;
-      publicAPI.modified();
-    }
-    publicAPI.invokeEvent(EndEvent);
-
-    if (!model.currentInput) {
-      vtkErrorMacro('No input!');
-      return;
-    }
-
-    // if there are no points then we are done
-    if (
-      !model.currentInput.getPoints ||
-      !model.currentInput.getPoints().getNumberOfValues()
-    ) {
-      return;
-    }
-
-    // apply faceCulling
-    const gl = model.context;
-
-    const backfaceCulling = actor.getProperty().getBackfaceCulling();
-    const frontfaceCulling = actor.getProperty().getFrontfaceCulling();
-    if (!backfaceCulling && !frontfaceCulling) {
-      model._openGLRenderWindow.disableCullFace();
-    } else if (frontfaceCulling) {
-      model._openGLRenderWindow.enableCullFace();
-      model._openGLRenderWindow.setCullFaceMode(gl.FRONT);
-    } else {
-      model._openGLRenderWindow.enableCullFace();
-      model._openGLRenderWindow.setCullFaceMode(gl.BACK);
-    }
-
-    publicAPI.renderPieceStart(ren, actor);
-    publicAPI.renderPieceDraw(ren, actor);
-    publicAPI.renderPieceFinish(ren, actor);
-  };
+  // The cells are those of the glyph source, not of the points
+  publicAPI.getGeometryInput = () => model.renderable.getInputData(1);
 
   publicAPI.replaceShaderNormal = (shaders, ren, actor) => {
     const lastLightComplexity = model.lastBoundBO.getReferenceByName(
