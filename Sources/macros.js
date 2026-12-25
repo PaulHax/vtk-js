@@ -1063,29 +1063,26 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
 // initializeOutputData(output, inputs)
 // ----------------------------------------------------------------------------
 
-const SHAREABLE_DATA_FIELDS = [
-  'points',
-  'verts',
-  'lines',
-  'polys',
-  'strips',
-  'pointData',
-  'cellData',
-  'fieldData',
-];
+const GEOMETRY_FIELDS = ['points', 'verts', 'lines', 'polys', 'strips'];
+const ATTRIBUTE_FIELDS = ['pointData', 'cellData', 'fieldData'];
 
 export function initializeOutputData(output, inputs = []) {
   if (!output) {
     return output;
   }
-  SHAREABLE_DATA_FIELDS.forEach((name) => {
+  const isShared = (name) =>
+    inputs.some(
+      (input) =>
+        input?.getReferenceByName?.(name) === output.getReferenceByName(name)
+    );
+  // An output often passes on the points and cells of its input, so it can still
+  // hold those of an input that the filter had before.
+  [...GEOMETRY_FIELDS, ...ATTRIBUTE_FIELDS.filter(isShared)].forEach((name) => {
     const field = output.getReferenceByName(name);
-    if (
-      field &&
-      inputs.some((input) => input?.getReferenceByName?.(name) === field)
-    ) {
-      // Release rather than initialize() what the input holds too
-      output[`set${_capitalize(name)}`](null);
+    if (field) {
+      // Replace rather than initialize() what an input holds too
+      const empty = vtk({ vtkClass: field.getClassName() });
+      output[`set${_capitalize(name)}`](empty);
     }
   });
   return output.initialize();
