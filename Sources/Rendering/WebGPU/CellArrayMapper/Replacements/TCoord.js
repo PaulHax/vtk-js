@@ -9,6 +9,28 @@ import {
 
 const { Shading } = vtkProperty;
 
+// The textures that go to a variable of the fragment shader as they are, with
+// the key of their UV transform, which is also in the name of the variable.
+const PLAIN_TEXTURES = [
+  ['EmissionTexture', 'emission'],
+  ['NormalTexture', 'normal'],
+  ['AnisotropyTexture', 'anisotropy'],
+  ['CoatTexture', 'coat'],
+  ['CoatRoughnessTexture', 'coatRoughness'],
+  ['CoatNormalTexture', 'coatNormal'],
+  ['DisplacementTexture', 'displacement'],
+  ['TransmissionTexture', 'transmission'],
+  ['ThicknessTexture', 'thickness'],
+  ['IridescenceTexture', 'iridescence'],
+  ['IridescenceThicknessTexture', 'iridescenceThickness'],
+  ['SheenColorTexture', 'sheenColor'],
+  ['SheenRoughnessTexture', 'sheenRoughness'],
+  ['DiffuseTransmissionTexture', 'diffuseTransmission'],
+  ['DiffuseTransmissionColorTexture', 'diffuseTransmissionColor'],
+  ['SpecularTexture', 'specular'],
+  ['SpecularColorTexture', 'specularColor'],
+];
+
 function replaceShaderTCoord(publicAPI, model, hash, pipeline, vertexInput) {
   if (!vertexInput.hasAttribute('tcoord')) return;
 
@@ -72,15 +94,16 @@ function replaceShaderTCoord(publicAPI, model, hash, pipeline, vertexInput) {
   const matchesTCoords = (dimension) =>
     tcoordDimension !== undefined && dimension === tcoordDimension;
 
-  // There is no texture when the property does not use it, as with the PBR
-  // textures of a property without PBR shading.
-  const isSampleableTexture = (texture, label) =>
-    !!texture && matchesTCoords(boundDimension(label));
+  const isSampleable = (label) => matchesTCoords(boundDimension(label));
 
   const usedTextures = [];
-  const addTextureSample = (texture, label, sampleCode) => {
-    if (isSampleableTexture(texture, label)) {
-      usedTextures.push(sampleCode);
+  const sample = (label, transformKey) =>
+    `textureSample(${label}, ${label}Sampler, ${uv(transformKey)})`;
+  const addTextureSample = (label, transformKey, variable, swizzle = '') => {
+    if (isSampleable(label)) {
+      usedTextures.push(
+        `${variable} = ${sample(label, transformKey)}${swizzle};`
+      );
     }
   };
 
@@ -122,219 +145,39 @@ function replaceShaderTCoord(publicAPI, model, hash, pipeline, vertexInput) {
     );
   }
 
-  const ormTexture = isPBR ? ppty.getORMTexture?.() : null;
-  const rmTexture = isPBR ? ppty.getRMTexture?.() : null;
-  const roughnessTexture = isPBR ? ppty.getRoughnessTexture?.() : null;
-  const metallicTexture = isPBR ? ppty.getMetallicTexture?.() : null;
-  const ambientOcclusionTexture = isPBR
-    ? ppty.getAmbientOcclusionTexture?.()
-    : null;
-  const emissionTexture = isPBR ? ppty.getEmissionTexture?.() : null;
-  const normalTexture = isPBR ? ppty.getNormalTexture?.() : null;
-
   // ORM texture support: if present, sample R/G/B for AO/Roughness/Metallic
-  if (isSampleableTexture(ormTexture, 'ORMTexture')) {
-    const ormUV = uv('rm');
+  if (isPBR && isSampleable('ORMTexture')) {
     usedTextures.push(
-      `let ormSample = textureSample(ORMTexture, ORMTextureSampler, ${ormUV});`,
+      `let ormSample = ${sample('ORMTexture', 'rm')};`,
       `_ambientOcclusionMap = ormSample.rrra;`,
       `_roughnessMap = ormSample.ggga;`,
       `_metallicMap = ormSample.bbba;`
     );
-  } else if (isSampleableTexture(rmTexture, 'RMTexture')) {
-    const rmUV = uv('rm');
-    usedTextures.push(
-      `let rmSample = textureSample(RMTexture, RMTextureSampler, ${rmUV});`,
-      `_roughnessMap = rmSample.ggga;`,
-      `_metallicMap = rmSample.bbba;`
-    );
-
-    // AO is separate from RM - sample it independently
+  } else if (isPBR) {
+    if (isSampleable('RMTexture')) {
+      usedTextures.push(
+        `let rmSample = ${sample('RMTexture', 'rm')};`,
+        `_roughnessMap = rmSample.ggga;`,
+        `_metallicMap = rmSample.bbba;`
+      );
+    } else {
+      addTextureSample('RoughnessTexture', 'rm', '_roughnessMap', '.ggga');
+      addTextureSample('MetallicTexture', 'rm', '_metallicMap', '.bbba');
+    }
     addTextureSample(
-      ambientOcclusionTexture,
       'AmbientOcclusionTexture',
-      `_ambientOcclusionMap = textureSample(AmbientOcclusionTexture, AmbientOcclusionTextureSampler, ${uv(
-        'ao'
-      )}).rrra;`
-    );
-  } else {
-    addTextureSample(
-      roughnessTexture,
-      'RoughnessTexture',
-      `_roughnessMap = textureSample(RoughnessTexture, RoughnessTextureSampler, ${uv(
-        'rm'
-      )}).ggga;`
-    );
-    addTextureSample(
-      metallicTexture,
-      'MetallicTexture',
-      `_metallicMap = textureSample(MetallicTexture, MetallicTextureSampler, ${uv(
-        'rm'
-      )}).bbba;`
-    );
-    addTextureSample(
-      ambientOcclusionTexture,
-      'AmbientOcclusionTexture',
-      `_ambientOcclusionMap = textureSample(AmbientOcclusionTexture, AmbientOcclusionTextureSampler, ${uv(
-        'ao'
-      )}).rrra;`
+      'ao',
+      '_ambientOcclusionMap',
+      '.rrra'
     );
   }
-  addTextureSample(
-    emissionTexture,
-    'EmissionTexture',
-    `_emissionMap = textureSample(EmissionTexture, EmissionTextureSampler, ${uv(
-      'emission'
-    )});`
-  );
-  addTextureSample(
-    normalTexture,
-    'NormalTexture',
-    `_normalMap = textureSample(NormalTexture, NormalTextureSampler, ${uv(
-      'normal'
-    )});`
-  );
 
-  const anisotropyTexture = isPBR ? ppty.getAnisotropyTexture?.() : null;
-  addTextureSample(
-    anisotropyTexture,
-    'AnisotropyTexture',
-    `_anisotropyMap = textureSample(AnisotropyTexture, AnisotropyTextureSampler, ${uv(
-      'anisotropy'
-    )});`
-  );
-
-  const coatTexture = isPBR ? ppty.getCoatTexture?.() : null;
-  addTextureSample(
-    coatTexture,
-    'CoatTexture',
-    `_coatMap = textureSample(CoatTexture, CoatTextureSampler, ${uv('coat')});`
-  );
-
-  const coatRoughnessTexture = isPBR ? ppty.getCoatRoughnessTexture?.() : null;
-  addTextureSample(
-    coatRoughnessTexture,
-    'CoatRoughnessTexture',
-    `_coatRoughnessMap = textureSample(CoatRoughnessTexture, CoatRoughnessTextureSampler, ${uv(
-      'coatRoughness'
-    )});`
-  );
-
-  const coatNormalTexture = isPBR ? ppty.getCoatNormalTexture?.() : null;
-  addTextureSample(
-    coatNormalTexture,
-    'CoatNormalTexture',
-    `_coatNormalMap = textureSample(CoatNormalTexture, CoatNormalTextureSampler, ${uv(
-      'coatNormal'
-    )});`
-  );
-
-  const displacementTexture = ppty.getDisplacementTexture?.();
-  addTextureSample(
-    displacementTexture,
-    'DisplacementTexture',
-    `_displacementMap = textureSample(DisplacementTexture, DisplacementTextureSampler, ${uv(
-      'displacement'
-    )});`
-  );
-
-  const transmissionTexture = isPBR ? ppty.getTransmissionTexture?.() : null;
-  addTextureSample(
-    transmissionTexture,
-    'TransmissionTexture',
-    `_transmissionMap = textureSample(TransmissionTexture, TransmissionTextureSampler, ${uv(
-      'transmission'
-    )});`
-  );
-
-  const thicknessTexture = isPBR ? ppty.getThicknessTexture?.() : null;
-  addTextureSample(
-    thicknessTexture,
-    'ThicknessTexture',
-    `_thicknessMap = textureSample(ThicknessTexture, ThicknessTextureSampler, ${uv(
-      'thickness'
-    )});`
-  );
-
-  const iridescenceTexture = isPBR ? ppty.getIridescenceTexture?.() : null;
-  addTextureSample(
-    iridescenceTexture,
-    'IridescenceTexture',
-    `_iridescenceMap = textureSample(IridescenceTexture, IridescenceTextureSampler, ${uv(
-      'iridescence'
-    )});`
-  );
-
-  const iridescenceThicknessTexture = isPBR
-    ? ppty.getIridescenceThicknessTexture?.()
-    : null;
-  addTextureSample(
-    iridescenceThicknessTexture,
-    'IridescenceThicknessTexture',
-    `_iridescenceThicknessMap = textureSample(IridescenceThicknessTexture, IridescenceThicknessTextureSampler, ${uv(
-      'iridescenceThickness'
-    )});`
-  );
-
-  // Sheen textures
-  const sheenColorTexture = isPBR ? ppty.getSheenColorTexture?.() : null;
-  addTextureSample(
-    sheenColorTexture,
-    'SheenColorTexture',
-    `_sheenColorMap = textureSample(SheenColorTexture, SheenColorTextureSampler, ${uv(
-      'sheenColor'
-    )});`
-  );
-  const sheenRoughnessTexture = isPBR
-    ? ppty.getSheenRoughnessTexture?.()
-    : null;
-  addTextureSample(
-    sheenRoughnessTexture,
-    'SheenRoughnessTexture',
-    `_sheenRoughnessMap = textureSample(SheenRoughnessTexture, SheenRoughnessTextureSampler, ${uv(
-      'sheenRoughness'
-    )});`
-  );
-
-  // Diffuse transmission textures
-  const diffTransTexture = isPBR
-    ? ppty.getDiffuseTransmissionTexture?.()
-    : null;
-  addTextureSample(
-    diffTransTexture,
-    'DiffuseTransmissionTexture',
-    `_diffuseTransmissionMap = textureSample(DiffuseTransmissionTexture, DiffuseTransmissionTextureSampler, ${uv(
-      'diffuseTransmission'
-    )});`
-  );
-  const diffTransColorTexture = isPBR
-    ? ppty.getDiffuseTransmissionColorTexture?.()
-    : null;
-  addTextureSample(
-    diffTransColorTexture,
-    'DiffuseTransmissionColorTexture',
-    `_diffuseTransmissionColorMap = textureSample(DiffuseTransmissionColorTexture, DiffuseTransmissionColorTextureSampler, ${uv(
-      'diffuseTransmissionColor'
-    )});`
-  );
-
-  // KHR_materials_specular textures
-  const specularTexture = isPBR ? ppty.getSpecularTexture?.() : null;
-  addTextureSample(
-    specularTexture,
-    'SpecularTexture',
-    `_specularMap = textureSample(SpecularTexture, SpecularTextureSampler, ${uv(
-      'specular'
-    )});`
-  );
-  const specularColorTexture = isPBR ? ppty.getSpecularColorTexture?.() : null;
-  addTextureSample(
-    specularColorTexture,
-    'SpecularColorTexture',
-    `_specularColorMap = textureSample(SpecularColorTexture, SpecularColorTextureSampler, ${uv(
-      'specularColor'
-    )});`
-  );
+  // Only the displacement does without PBR shading.
+  PLAIN_TEXTURES.forEach(([label, key]) => {
+    if (isPBR || label === 'DisplacementTexture') {
+      addTextureSample(label, key, `_${key}Map`);
+    }
+  });
 
   code = vtkWebGPUShaderCache.substitute(
     code,
