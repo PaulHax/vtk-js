@@ -281,32 +281,35 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   }
 );
 
+// A handle of a widget, 40 CSS pixels wide
+function addHandle(gc, { externalWindow, renderer, renderWindow }, origin) {
+  const interactor = gc.registerResource(
+    vtkRenderWindowInteractor.newInstance()
+  );
+  interactor.setView(externalWindow);
+  interactor.initialize();
+  renderWindow.setInteractor(interactor);
+  const widgetManager = gc.registerResource(vtkWidgetManager.newInstance(), 1);
+  widgetManager.setRenderer(renderer);
+  const widget = gc.registerResource(vtkPolyLineWidget.newInstance());
+  widgetManager.addWidget(widget);
+  const handle = widget.getWidgetState().addHandle();
+  handle.setOrigin(...origin);
+  handle.setScale1(40);
+  return { interactor, handle };
+}
+
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'Test a widget manager on the canvas of a host',
   async () => {
     const gc = testUtils.createGarbageCollector();
-    const { externalWindow, renderer, renderWindow } =
-      createExternalContextWindow(gc);
+    const scene = createExternalContextWindow(gc);
+    const { externalWindow, renderer } = scene;
     const requestRender = vi.fn();
     externalWindow.setRenderCallback(requestRender);
     externalWindow.renderExternal();
 
-    const interactor = gc.registerResource(
-      vtkRenderWindowInteractor.newInstance()
-    );
-    interactor.setView(externalWindow);
-    interactor.initialize();
-    renderWindow.setInteractor(interactor);
-    const widgetManager = gc.registerResource(
-      vtkWidgetManager.newInstance(),
-      1
-    );
-    widgetManager.setRenderer(renderer);
-    const widget = gc.registerResource(vtkPolyLineWidget.newInstance());
-    widgetManager.addWidget(widget);
-    const handle = widget.getWidgetState().addHandle();
-    handle.setOrigin(0, 0.7, 0);
-    handle.setScale1(40);
+    const { interactor, handle } = addHandle(gc, scene, [0, 0.7, 0]);
     externalWindow.renderExternal();
 
     const [x, y] = externalWindow.worldToDisplay(0, 0.7, 0, renderer);
@@ -329,6 +332,36 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(handle.getActive()).toBe(false);
     expect(requestRender).toHaveBeenCalledTimes(1);
 
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test a handle keeps its CSS size on a host canvas whose density changes',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const scene = createExternalContextWindow(gc);
+    const { gl, externalWindow, renderer } = scene;
+    renderer.getActors()[0].setVisibility(false);
+    const readRow = () => {
+      const { data, width } = paintHost(gl, externalWindow);
+      return new Uint32Array(data.buffer, 200 * width * 4, width);
+    };
+    const [background] = readRow();
+    addHandle(gc, scene, [0, 0, 0]);
+
+    // The canvas keeps its 400 device pixels, as with the zoom of a browser
+    [
+      [400, 40],
+      [200, 80],
+      [400, 40],
+    ].forEach(([cssSize, handleWidth]) => {
+      gl.canvas.style.width = `${cssSize}px`;
+      gl.canvas.style.height = `${cssSize}px`;
+      renderer.getActiveCamera().modified();
+      const width = readRow().filter((pixel) => pixel !== background).length;
+      expect(Math.abs(width - handleWidth)).toBeLessThanOrEqual(2);
+    });
     gc.releaseResources();
   }
 );

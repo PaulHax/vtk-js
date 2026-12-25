@@ -352,6 +352,13 @@ function vtkExternalContextRenderWindow(publicAPI, model) {
     return superGet3DContext(options);
   };
 
+  // The canvas of a host has no container of vtk.js, so its own CSS size counts.
+  // It has none while the host keeps it out of the page.
+  publicAPI.getComputedDevicePixelRatio = () => {
+    const { width } = model.canvas.getBoundingClientRect();
+    return width ? model.size[0] / width : 1;
+  };
+
   /**
    * Sync internal size state from the canvas's actual drawing buffer dimensions.
    * Use this when sharing a WebGL context with another library (like MapLibre)
