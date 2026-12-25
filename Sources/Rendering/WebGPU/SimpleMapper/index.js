@@ -370,16 +370,13 @@ function vtkWebGPUSimpleMapper(publicAPI, model) {
       model.renderEncoder?.getPipelineHash() ?? ''
     }`;
     model.pipeline = model.device.getPipeline(cacheHash);
-    const compileAsync = compilesAsync();
-
-    // A synchronous request for a pipeline that is still compiling, or that
-    // failed to compile, creates its handle now.
-    if (model.pipeline && !model.pipeline.getHandle() && !compileAsync) {
-      model.device.createPipeline(cacheHash, model.pipeline);
+    if (model.pipeline?.getHandle()) {
+      return;
     }
 
     // build the pipeline if needed
-    if (!model.pipeline) {
+    const isNew = !model.pipeline;
+    if (isNew) {
       model.pipeline = vtkWebGPUPipeline.newInstance();
       model.pipeline.setDevice(model.device);
 
@@ -400,11 +397,14 @@ function vtkWebGPUSimpleMapper(publicAPI, model) {
       model.pipeline.setVertexState(
         model.vertexInput.getVertexInputInformation()
       );
-      if (compileAsync) {
-        model.device.createPipelineAsync(cacheHash, model.pipeline);
-      } else {
-        model.device.createPipeline(cacheHash, model.pipeline);
-      }
+    }
+
+    // A synchronous request for a pipeline that is still compiling, or that
+    // failed to compile, creates its handle now.
+    if (!compilesAsync()) {
+      model.device.createPipeline(cacheHash, model.pipeline);
+    } else if (isNew) {
+      model.device.createPipelineAsync(cacheHash, model.pipeline);
     }
   };
 
