@@ -245,7 +245,6 @@ function vtkWebGPUDevice(publicAPI, model) {
 const DEFAULT_VALUES = {
   handle: null,
   generation: 0,
-  _pipelines: null,
   shaderCache: null,
   bindGroupLayouts: null,
   bufferManager: null,
