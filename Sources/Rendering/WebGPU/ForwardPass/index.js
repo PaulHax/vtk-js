@@ -150,6 +150,8 @@ function vtkForwardPass(publicAPI, model) {
 
     // iterate over renderers
     const renderers = viewNode.getChildren();
+    const isMultisampled = (viewNode.getMultiSample?.() ?? 1) > 1;
+    let startsEmpty = true;
     for (let i = 0; i < numlayers; i++) {
       for (let index = 0; index < renderers.length; index++) {
         const ren = renderables[index];
@@ -170,15 +172,29 @@ function vtkForwardPass(publicAPI, model) {
             .getPreOpaquePasses(ren)
             .forEach((pass) => pass.traverse(renNode, viewNode));
 
-          // Post-opaque passes and an in-place translucent pass need the
-          // opaque color samples as well as the resolved texture. Other
-          // passes can discard them.
+          // Post-opaque passes, an in-place translucent pass and the next
+          // renderer of a captured image need the opaque color samples as well
+          // as the resolved texture. Other passes can discard them.
           const postOpaquePasses = publicAPI.getPostOpaquePasses(ren);
           const usesColorAttachment =
             !!model.translucentPass?.setColorAttachmentTextureView;
-          model.opaquePass.setPreserveMultisampledColor?.(
-            usesColorAttachment || postOpaquePasses.length > 0
-          );
+          const keepsSamples =
+            usesColorAttachment ||
+            postOpaquePasses.length > 0 ||
+            parentCaptures;
+          model.opaquePass.setPreserveMultisampledColor?.(keepsSamples);
+          // The color texture collects the renderers of a frame. It starts
+          // transparent, so that an overlay shows no earlier frame where nothing
+          // is drawn.
+          model.opaquePass.setClearColor?.(startsEmpty);
+          // Samples lack what is blended into the resolved color only. The next
+          // renderer then starts empty too, and the canvas joins the two. A
+          // parent that reads the texture still needs both in it.
+          const samplesLackColor =
+            !keepsSamples ||
+            model.volumes.length > 0 ||
+            (model.translucentActorCount > 0 && !usesColorAttachment);
+          startsEmpty = isMultisampled && samplesLackColor && !parentCaptures;
           // always do opaque pass to get a valid color and zbuffer, even if empty
           model.opaquePass.traverse(renNode, viewNode);
           if (postOpaquePasses.length) {

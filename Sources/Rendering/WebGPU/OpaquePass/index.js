@@ -113,9 +113,11 @@ function vtkWebGPUOpaquePass(publicAPI, model) {
     }
 
     model.renderEncoder.attachTextureViews();
+    const [colorAttachment] =
+      model.renderEncoder.getDescription().colorAttachments;
+    colorAttachment.loadOp = model.clearColor ? 'clear' : 'load';
     if (sampleCount > 1 && model.preserveMultisampledColor) {
-      model.renderEncoder.getDescription().colorAttachments[0].storeOp =
-        'store';
+      colorAttachment.storeOp = 'store';
     }
     publicAPI.setCurrentOperation('opaquePass');
     renNode.setRenderEncoder(model.renderEncoder);
@@ -169,6 +171,7 @@ const DEFAULT_VALUES = {
   depthTexture: null,
   resolveColorTexture: null,
   preserveMultisampledColor: false,
+  clearColor: false,
 };
 
 // ----------------------------------------------------------------------------
@@ -185,7 +188,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     'resolveColorTexture',
   ]);
 
-  macro.set(publicAPI, model, ['preserveMultisampledColor']);
+  macro.set(publicAPI, model, ['preserveMultisampledColor', 'clearColor']);
 
   // Object methods
   vtkWebGPUOpaquePass(publicAPI, model);

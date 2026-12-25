@@ -2,11 +2,13 @@ import { expect, it } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/Profiles/Geometry';
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
+import macro from 'vtk.js/Sources/macros';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import {
   capture,
@@ -77,6 +79,64 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
       const channel = (offset) => image.data.filter((_, i) => i % 4 === offset);
       expect(Math.min(...channel(0))).toBeGreaterThanOrEqual(254);
       expect(Math.min(...channel(1))).toBe(0);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+// A pass that makes the final image from the color texture of its delegate.
+const newCapturingPass = macro.newInstance((publicAPI, model, values) => {
+  vtkRenderPass.extend(publicAPI, model, values);
+  publicAPI.getCaptureDelegateOutput = () => true;
+});
+
+// Reads one row of an rgba16float texture, four half floats per texel.
+async function readRow(view, texture, y) {
+  const device = view.getDevice().getHandle();
+  const buffer = device.createBuffer({
+    size: SIZE * 8,
+    /* eslint-disable no-undef */
+    /* eslint-disable no-bitwise */
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer(
+    { texture: texture.getHandle(), origin: [0, y] },
+    { buffer, bytesPerRow: SIZE * 8 },
+    [SIZE, 1]
+  );
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  return new Uint16Array(buffer.getMappedRange());
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
+  'a parent pass finds every renderer in the color texture, at %i samples',
+  async (multiSample) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderWindow, view, forwardPass } = await createScene(
+        gc,
+        multiSample,
+        [
+          { viewport: [0, 0, 0.5, 1], background: [1, 0, 0] },
+          { viewport: [0.5, 0, 1, 1], background: [0, 1, 0] },
+        ]
+      );
+      view.setRenderPasses([
+        gc.registerResource(newCapturingPass({ delegates: [forwardPass] })),
+      ]);
+      renderWindow.render();
+      const row = await readRow(
+        view,
+        forwardPass.getOpaquePass().getColorTextureView().getTexture(),
+        SIZE / 2
+      );
+      const one = 0x3c00;
+      const texelAt = (x) => Array.from(row.subarray(4 * x, 4 * x + 4));
+      expect(texelAt(SIZE / 4)).toEqual([one, 0, 0, one]);
+      expect(texelAt((3 * SIZE) / 4)).toEqual([0, one, 0, one]);
     } finally {
       gc.releaseResources();
     }

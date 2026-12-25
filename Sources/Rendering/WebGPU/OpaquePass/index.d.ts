@@ -40,6 +40,12 @@ export interface vtkWebGPUOpaquePass extends vtkWebGPUOpaquePassBase {
   /** Keep MSAA color samples available to an in-place translucent pass. */
   setPreserveMultisampledColor(preserve: boolean): boolean;
 
+  /**
+   * Start every traversal from a transparent color texture instead of what the
+   * texture holds, until this is set to false.
+   */
+  setClearColor(clearColor: boolean): boolean;
+
   /** Get the actual color attachment, whether resolved or multisampled. */
   getColorAttachmentTextureView(): vtkWebGPUTextureView;
 

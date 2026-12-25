@@ -216,11 +216,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(rgbaAt(show(scene), 2, 2)).toEqual([255, 0, 0, 255]);
 
       // The same task: the canvas texture is the one the first render drew.
-      // The new forward pass has an empty color texture to preserve.
       renderer.setPreserveColorBuffer(true);
-      scene.view.setRenderPasses([
-        gc.registerResource(vtkWebGPUForwardPass.newInstance()),
-      ]);
       const second = show(scene);
       expect(rgbaAt(second, 2, 2)).toEqual(TRANSPARENT);
       expect(rgbaAt(second, WIDTH / 2, HEIGHT / 2)).toEqual([0, 255, 0, 255]);

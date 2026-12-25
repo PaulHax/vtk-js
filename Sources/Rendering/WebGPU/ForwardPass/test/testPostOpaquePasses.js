@@ -252,6 +252,51 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
+  'keeps translucent geometry below an empty layer after a post-pass, at %i samples',
+  async (multiSample) => {
+    const resources = testUtils.createGarbageCollector();
+    try {
+      const renderTarget = resources.registerResource(
+        vtkRenderWindow.newInstance({ numberOfLayers: 2 })
+      );
+      const sceneRenderer = resources.registerResource(
+        vtkRenderer.newInstance({ background: [0, 0, 0] })
+      );
+      renderTarget.addRenderer(sceneRenderer);
+      const { view: gpuView, forwardPass: forward } = await makeView(
+        resources,
+        renderTarget
+      );
+      gpuView.setMultiSample(multiSample);
+      makePlane(resources, sceneRenderer, { color: [1, 0, 0] });
+      makePlane(resources, sceneRenderer, {
+        color: [0, 0, 1],
+        opacity: 0.5,
+        z: 0.1,
+      });
+      sceneRenderer.resetCamera();
+      forward.setPostOpaquePasses(sceneRenderer, [{ traverse() {} }]);
+      renderTarget.addRenderer(
+        resources.registerResource(
+          vtkRenderer.newInstance({ layer: 1, preserveColorBuffer: true })
+        )
+      );
+
+      const framePixels = await capture({
+        view: gpuView,
+        renderWindow: renderTarget,
+      });
+      checkPixel(
+        rgbaAt(framePixels, CANVAS_SIZE / 2, CANVAS_SIZE / 2),
+        [128, 0, 128]
+      );
+    } finally {
+      resources.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'applies a post-pass only to its registered renderer',
   async () => {

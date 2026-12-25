@@ -763,6 +763,52 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
   }
 );
 
+// Renderers in the given viewports, each filled with its own color, below a
+// transparent renderer that covers the whole canvas.
+async function createOverlaidViews(gc, width, viewports) {
+  const renderWindow = gc.registerResource(
+    vtkRenderWindow.newInstance({ numberOfLayers: 2 })
+  );
+  viewports.forEach((viewport, i) =>
+    renderWindow.addRenderer(
+      gc.registerResource(
+        vtkRenderer.newInstance({
+          viewport,
+          background: [0, 1, 2].map((c) => Number(c === i % 3)),
+        })
+      )
+    )
+  );
+  const overlay = gc.registerResource(
+    vtkRenderer.newInstance({ layer: 1, preserveColorBuffer: true })
+  );
+  renderWindow.addRenderer(overlay);
+  const { view, forwardPass } = await createView(gc, renderWindow);
+  view.setSize(width, HEIGHT);
+  return { renderWindow, view, forwardPass, overlay };
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'an overlay beside a smaller renderer shows nothing of the frame before',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createOverlaidViews(gc, WIDTH, [[0.2, 0, 0.8, 1]]);
+      const full = show(scene);
+      scene.forwardPass.setImageReductionFactor(2);
+      const reduced = show(scene);
+      // Magnifying softens the two vertical edges of the smaller renderer.
+      const flatPixels = ({ data }) =>
+        Array.from(new Uint32Array(data.buffer)).filter((_, i) =>
+          [40, 160].every((edge) => Math.abs((i % WIDTH) + 0.5 - edge) > 2)
+        );
+      expect(flatPixels(reduced)).toEqual(flatPixels(full));
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'keeps both translucent views intact after MSAA upsampling',
   async () => {
