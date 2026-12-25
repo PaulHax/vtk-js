@@ -1,7 +1,4 @@
-import { vtkObject } from '../../../interfaces';
-import { Vector3 } from '../../../types';
-import vtkWebGPUBuffer from '../Buffer';
-import vtkWebGPUDevice from '../Device';
+import { IPageStorageInitialValues, PageStorage } from '../Helpers/PageStorage';
 
 /** 32-bit words per tuple. */
 export const TUPLE_WORDS: 4;
@@ -24,67 +21,14 @@ export type PointTupleArrays = {
  */
 export function packPointTuples(arrays: PointTupleArrays): Uint32Array;
 
-export type IPointPageStorageInitialValues = {
-  /** Tuples per page. Default 65536. */
-  pageTupleCount?: number;
-  /** Number of pages until grow(). Default 1. */
-  pageCount?: number;
-  /** GPU buffer label. Default 'pointPages'. */
-  label?: string;
-};
+/** The label defaults to 'pointPages'. */
+export type IPointPageStorageInitialValues = IPageStorageInitialValues;
 
-export type vtkWebGPUPointPageStorage = vtkObject & {
-  getPageTupleCount(): number;
-  getPageCount(): number;
-  getLabel(): string;
-
-  /** Bytes per page: pageTupleCount * 16. */
-  getPageByteLength(): number;
-  /** Bytes of the whole GPU buffer. */
-  getByteLength(): number;
-  /** pageTupleCount * pageCount. A slot is page * pageTupleCount + tuple. */
-  getSlotCount(): number;
-
-  /**
-   * Reserve the lowest free page, with a zero origin, or return null when
-   * every page is in use. Contents are whatever was last written there.
-   */
-  allocatePage(): number | null;
-  /**
-   * Return a page to the free list. Ranges that still reference it are
-   * rejected at the next render, so republish them first.
-   */
-  releasePage(page: number): boolean;
-  isPageAllocated(page: number): boolean;
-  getAllocatedPageCount(): number;
-
-  /**
-   * Model-space origin of the page's tuples, kept in double precision. The
-   * mapper turns it into a translation from the stabilized center each frame,
-   * so camera moves and origin changes never rewrite tuples.
-   */
-  setPageOrigin(page: number, origin: Vector3): void;
-  getPageOrigin(page: number): Vector3;
-  /** Page origins as flat xyz triples, by reference. Treat as read-only. */
-  getPageOriginsByReference(): Float64Array;
-  /** One byte per page, 1 when the page is allocated, by reference. */
-  getAllocationByReference(): Uint8Array;
-
-  /**
-   * Create the GPU buffer on this device, unless it already exists there.
-   * Each new buffer starts a generation with zeroed pages; allocations and
-   * origins carry over. A mapper never attaches the storage: it draws nothing
-   * while the storage has no buffer on its device. The buffer lives on one
-   * device at a time: views on different devices need separate storages.
-   */
-  attachDevice(device: vtkWebGPUDevice): number;
-  getDevice(): vtkWebGPUDevice | null;
-  /** Zero until a buffer exists, then incremented by every new buffer. */
-  getGeneration(): number;
-  getBuffer(): vtkWebGPUBuffer | null;
-  /** Increments on tuple writes, origin edits and buffer replacement. */
-  getContentsRevision(): number;
-
+/**
+ * A mapper never attaches the storage to its device: it draws nothing while
+ * the storage has no buffer there.
+ */
+export type vtkWebGPUPointPageStorage = PageStorage & {
   /**
    * Queue a write of whole 16-byte tuples into an allocated page, starting
    * at firstTuple, at byte offset (page * pageTupleCount + firstTuple) * 16.
@@ -95,18 +39,6 @@ export type vtkWebGPUPointPageStorage = vtkObject & {
     firstTuple: number,
     tuples: Uint32Array | Float32Array
   ): number;
-
-  /**
-   * Add pages at the end, up to pageCount. Existing pages keep their slots,
-   * allocations, origins and contents: the GPU copies them into a larger
-   * buffer, so ranges over them stay valid and the generation is unchanged.
-   * Returns false when the storage already has pageCount pages. Throws when
-   * asked to shrink or when the buffer would exceed the device limits.
-   */
-  grow(pageCount: number): boolean;
-
-  /** Destroy the GPU buffer. The next attachDevice starts a new generation. */
-  releaseGraphicsResources(): void;
 };
 
 export function extend(

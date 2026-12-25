@@ -1,7 +1,8 @@
 import macro from 'vtk.js/Sources/macros';
 import vtkWebGPUBuffer from 'vtk.js/Sources/Rendering/WebGPU/Buffer';
+import { getStorageBufferLimit } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/StorageArray';
 
-export function requireCount(value, name) {
+function requireCount(value, name) {
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new Error(`${name} must be a positive integer.`);
   }
@@ -56,10 +57,10 @@ export function extendPageStorage(publicAPI, model, initialValues, layout) {
   }
 
   function checkBufferLimits(device, pageCount) {
-    const { maxBufferSize, maxStorageBufferBindingSize } =
-      device.getHandle().limits;
-    const limit = Math.min(maxBufferSize, maxStorageBufferBindingSize);
-    if (pageCount * Math.max(primaryPageBytes, planeBytesPerPage) > limit) {
+    if (
+      pageCount * Math.max(primaryPageBytes, planeBytesPerPage) >
+      getStorageBufferLimit(device)
+    ) {
       throw new Error(
         `${subject} page storage exceeds the WebGPU buffer limit.`
       );
@@ -260,4 +261,4 @@ export function extendPageStorage(publicAPI, model, initialValues, layout) {
   };
 }
 
-export default { extendPageStorage, requireCount };
+export default { extendPageStorage };

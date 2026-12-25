@@ -66,4 +66,16 @@ export function releaseStorageArray(storage) {
   storage.setBuffer(null);
 }
 
-export default { newStorageArray, setStorageArrayData, releaseStorageArray };
+/** The size in bytes of the largest storage buffer that a shader can bind. */
+export function getStorageBufferLimit(device) {
+  const { maxBufferSize, maxStorageBufferBindingSize } =
+    device.getHandle().limits;
+  return Math.min(maxBufferSize, maxStorageBufferBindingSize);
+}
+
+export default {
+  newStorageArray,
+  setStorageArrayData,
+  releaseStorageArray,
+  getStorageBufferLimit,
+};

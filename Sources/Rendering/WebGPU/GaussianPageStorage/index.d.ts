@@ -1,7 +1,6 @@
-import { vtkObject } from '../../../interfaces';
-import { Matrix3x3, Vector3 } from '../../../types';
+import { Matrix3x3 } from '../../../types';
 import vtkWebGPUBuffer from '../Buffer';
-import vtkWebGPUDevice from '../Device';
+import { IPageStorageInitialValues, PageStorage } from '../Helpers/PageStorage';
 
 /** Floats per tuple. */
 export const TUPLE_FLOATS: 16;
@@ -49,13 +48,8 @@ export function packGaussianHarmonics(
   arrays: GaussianHarmonicsArrays
 ): Int8Array;
 
-export type IGaussianPageStorageInitialValues = {
-  /** Tuples per page. Default 65536. */
-  pageTupleCount?: number;
-  /** Number of pages until grow(). Default 1. */
-  pageCount?: number;
-  /** GPU buffer label. Default 'gaussianPages'. */
-  label?: string;
+/** The label defaults to 'gaussianPages'. */
+export type IGaussianPageStorageInitialValues = IPageStorageInitialValues & {
   /**
    * Allocate coefficients for this degree. Leave at zero for tuple
    * colors.
@@ -63,56 +57,12 @@ export type IGaussianPageStorageInitialValues = {
   harmonicDegree?: HarmonicDegree;
 };
 
-export type vtkWebGPUGaussianPageStorage = vtkObject & {
-  getPageTupleCount(): number;
-  getPageCount(): number;
-  getLabel(): string;
+/**
+ * A mapper without gpuSort attaches the storage to its device before drawing.
+ * With gpuSort the caller does it.
+ */
+export type vtkWebGPUGaussianPageStorage = PageStorage & {
   getHarmonicDegree(): HarmonicDegree;
-
-  /** Bytes per page: pageTupleCount * 64. */
-  getPageByteLength(): number;
-  /** Bytes of the whole GPU buffer. */
-  getByteLength(): number;
-  /** pageTupleCount * pageCount. A slot is page * pageTupleCount + tuple. */
-  getSlotCount(): number;
-
-  /**
-   * Reserve the lowest free page, with a zero origin, or return null when
-   * every page is in use. Contents are whatever was last written there.
-   */
-  allocatePage(): number | null;
-  /**
-   * Return a page to the free list. Ranges and orders that still reference
-   * it are rejected at the next render, so republish them first.
-   */
-  releasePage(page: number): boolean;
-  isPageAllocated(page: number): boolean;
-  getAllocatedPageCount(): number;
-
-  /**
-   * Model-space origin of the page's tuples, kept in double precision. The
-   * mapper turns it into a translation from the stabilized center each frame,
-   * so camera moves and origin changes never rewrite tuples.
-   */
-  setPageOrigin(page: number, origin: Vector3): void;
-  getPageOrigin(page: number): Vector3;
-  /** Page origins as flat xyz triples, by reference. Treat as read-only. */
-  getPageOriginsByReference(): Float64Array;
-  /** One byte per page, 1 when the page is allocated, by reference. */
-  getAllocationByReference(): Uint8Array;
-
-  /**
-   * Bind storage to the device and allocate both buffers as needed. Returns
-   * the generation. A mapper without gpuSort attaches its own device before
-   * drawing; with gpuSort the caller does it.
-   */
-  attachDevice(device: vtkWebGPUDevice): number;
-  getDevice(): vtkWebGPUDevice | null;
-  /** Zero until a buffer exists, then incremented by every new buffer. */
-  getGeneration(): number;
-  getBuffer(): vtkWebGPUBuffer | null;
-  /** Increments on tuple writes, origin edits and buffer replacement. */
-  getContentsRevision(): number;
 
   /**
    * Queue a write of whole tuples into an allocated page, starting at
@@ -120,13 +70,6 @@ export type vtkWebGPUGaussianPageStorage = vtkObject & {
    * The data is copied before this returns. Returns the bytes written.
    */
   writeTuples(page: number, firstTuple: number, tuples: Float32Array): number;
-
-  /**
-   * Expand capacity while preserving slots, origins, frames, depth order
-   * and generation. Equal sizes return false. Smaller sizes or sizes above
-   * device limits throw.
-   */
-  grow(pageCount: number): boolean;
 
   /** Bytes per padded point. Degree zero returns 0. */
   getHarmonicsTupleBytes(): number;
@@ -160,9 +103,6 @@ export type vtkWebGPUGaussianPageStorage = vtkObject & {
   getHarmonicsFrameRevision(): number;
   /** Read-only view of row-major transforms indexed by page. */
   getPageHarmonicsFramesByReference(): Float64Array;
-
-  /** Destroy the GPU buffer. The next attachDevice starts a new generation. */
-  releaseGraphicsResources(): void;
 };
 
 export function extend(

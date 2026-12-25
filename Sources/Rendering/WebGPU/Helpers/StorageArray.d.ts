@@ -35,9 +35,13 @@ export function setStorageArrayData(
 /** Destroy the array's buffer and unbind it. */
 export function releaseStorageArray(storage: WebGPUStorageArray): void;
 
+/** The size in bytes of the largest storage buffer that a shader can bind. */
+export function getStorageBufferLimit(device: vtkWebGPUDevice): number;
+
 declare const vtkWebGPUStorageArray: {
   newStorageArray: typeof newStorageArray;
   setStorageArrayData: typeof setStorageArrayData;
   releaseStorageArray: typeof releaseStorageArray;
+  getStorageBufferLimit: typeof getStorageBufferLimit;
 };
 export default vtkWebGPUStorageArray;
