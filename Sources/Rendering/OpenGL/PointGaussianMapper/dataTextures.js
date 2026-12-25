@@ -38,7 +38,7 @@ function uploadState(gl) {
   };
 }
 
-/** Reuse the caller's saved texture and pixel-store state for this drain. */
+/** The uploads that run makes save and restore the texture state only once. */
 export function withPointTextureUploads(window, run) {
   const gl = window?.getContext();
   if (!gl || gl.isContextLost() || uploadBatches.has(gl)) return run();
@@ -98,8 +98,8 @@ export function createDataTextures() {
       return false;
     }
     const count = capacity ?? data.length / components;
-    // The staged atlas capacity is a power of two. A power-of-two row width
-    // avoids uncharged row padding even on a context with an unusual limit.
+    // A capacity is the number of points the texture has room for. Rows as wide
+    // as a power of two leave no texel over when the capacity is one too.
     const rowLimit =
       capacity === null ? maxSize : 2 ** Math.floor(Math.log2(maxSize));
     const width = Math.min(rowLimit, count);
@@ -182,8 +182,8 @@ export function createDataTextures() {
           remaining -= tuples;
         }
       };
-      // A staged upload can allocate storage and initialize just its supplied
-      // range. A legacy upload must initialize the full newly allocated texture.
+      // Without a capacity, a new texture is filled completely. With one, only
+      // the given ranges are written.
       const updates =
         (capacity === null && allocate) || !ranges ? [[0, count]] : ranges;
       updates.forEach(([first, length, source]) =>
@@ -226,7 +226,7 @@ export function createDataTextures() {
   };
 }
 
-/** Owns the staged texture handles until the caller releases this bank. */
+/** Point attribute textures that the caller fills in parts and releases. */
 export function createPointTextureBank(renderWindow) {
   const textures = createDataTextures();
   textures.setRenderWindow(renderWindow);

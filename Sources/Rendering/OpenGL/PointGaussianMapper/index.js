@@ -403,15 +403,9 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
   publicAPI.getNeedToRebuildShaders = (cellBO, ren, actor) => {
     // The input reaches the shaders only through the buffers built from it,
     // which the shaders declare.
-    const { anisotropic, radius, rotation, opacity, ordered } = model.layout;
     const layoutKey = [
-      anisotropic,
-      radius,
-      rotation,
-      opacity,
-      ordered,
+      ...Object.values(model.layout),
       cellBO.getCABO().getColorComponents(),
-      model.layout.floatColors,
     ].join();
     let needRebuild = false;
     if (cellBO.getReferenceByName('pointGaussianLayout') !== layoutKey) {
@@ -638,13 +632,6 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     return colors;
   }
 
-  function getColors(poly) {
-    const direct = getDirectColors(poly);
-    if (direct) return direct;
-    model.renderable.mapScalars(poly, 1.0);
-    return model.renderable.getColorMapColors();
-  }
-
   function getColorKey(poly) {
     const renderable = model.renderable;
     if (!renderable.getScalarVisibility()) {
@@ -684,7 +671,6 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
       input: [poly, poly.getReferenceByName('mtime')],
       ordered: !!pointOrder,
       selection: [
-        !!pointOrder,
         // Prepared textures stand in for every buffer.
         !!(pointOrder && preparedTextures()),
         poly.getPoints().getNumberOfPoints(),
@@ -788,13 +774,6 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     return packed;
   }
 
-  function uploadPositions(cabo, points, selection) {
-    cabo.upload(
-      buildPositions(cabo, points, selection),
-      ObjectType.ARRAY_BUFFER
-    );
-  }
-
   // The colour tuple of each drawn point, as a selection gatherTuples reads,
   // or null when the mapped colours cannot colour the drawn points.
   function getColorSelection(colors, poly, { count, pointIds, cellIds }) {
@@ -817,26 +796,34 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     return tuples === 1 ? { count, pointIds: new Int32Array(count) } : null;
   }
 
-  function uploadColors(cabo, poly, selection) {
-    const colors = getColors(poly);
-    model.layout.floatColors = !!getDirectColors(poly);
+  // The colours of the drawn points, null when there are none, and the direct
+  // colour array when they come from one.
+  function buildColors(poly, selection) {
+    const direct = getDirectColors(poly);
+    if (!direct) {
+      model.renderable.mapScalars(poly, 1.0);
+    }
+    const colors = direct ?? model.renderable.getColorMapColors();
+    model.layout.floatColors = !!direct;
     const colorSelection = colors && getColorSelection(colors, poly, selection);
-    if (!colorSelection) {
+    const data = colorSelection
+      ? gatherTuples(colors, colorSelection, direct ? Float32Array : Uint8Array)
+      : null;
+    return { direct, data };
+  }
+
+  function uploadColors(cabo, poly, selection) {
+    const { data } = buildColors(poly, selection);
+    if (!data) {
       cabo.getColorBO()?.releaseGraphicsResources();
       cabo.setColorBO(null);
       cabo.setColorComponents(0);
       return;
     }
-    const ColorArray = model.layout.floatColors ? Float32Array : Uint8Array;
-    cabo.setColorBO(
-      uploadArrayBuffer(
-        cabo.getColorBO(),
-        gatherTuples(colors, colorSelection, ColorArray)
-      )
-    );
+    cabo.setColorBO(uploadArrayBuffer(cabo.getColorBO(), data));
     cabo.setColorComponents(4);
     cabo.setColorOffset(0);
-    cabo.setColorBOStride(4 * ColorArray.BYTES_PER_ELEMENT);
+    cabo.setColorBOStride(4 * data.BYTES_PER_ELEMENT);
   }
 
   function buildRadius(poly, selection) {
@@ -988,17 +975,8 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
       );
     }
     if (stale.includes('colors')) {
-      const colors = getColors(poly);
-      model.layout.floatColors = !!getDirectColors(poly);
-      const ColorArray = model.layout.floatColors ? Float32Array : Uint8Array;
-      const selection = colors && getColorSelection(colors, poly, allPoints);
-      const hasColors = uploadPointTexture(
-        'colors',
-        selection && gatherTuples(colors, selection, ColorArray),
-        4,
-        getDirectColors(poly),
-        reselect
-      );
+      const { direct, data } = buildColors(poly, allPoints);
+      const hasColors = uploadPointTexture('colors', data, 4, direct, reselect);
       cabo.setColorComponents(hasColors ? 4 : 0);
       keys.colors = getColorKey(poly);
     }
@@ -1007,13 +985,13 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
       rotation: 4,
       opacity: 1,
     };
+    const arrayNames = {
+      radius: model.renderable.getScaleArray(),
+      rotation: model.renderable.getRotationArray(),
+      opacity: model.renderable.getOpacityArray(),
+    };
     Object.entries(builders).forEach(([name, build]) => {
       if (stale.includes(name)) {
-        const arrayNames = {
-          radius: model.renderable.getScaleArray(),
-          rotation: model.renderable.getRotationArray(),
-          opacity: model.renderable.getOpacityArray(),
-        };
         model.layout[name] = uploadPointTexture(
           name,
           keys[name] && build(poly, allPoints),
@@ -1080,7 +1058,10 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     const cabo = getPointsPrimitive().getCABO();
 
     if (stale.includes('positions')) {
-      uploadPositions(cabo, poly.getPoints(), selection);
+      cabo.upload(
+        buildPositions(cabo, poly.getPoints(), selection),
+        ObjectType.ARRAY_BUFFER
+      );
     }
     if (stale.includes('colors')) {
       uploadColors(cabo, poly, selection);
@@ -1154,6 +1135,7 @@ export function extend(publicAPI, model, initialValues = {}) {
     rotation: false,
     opacity: false,
     ordered: false,
+    floatColors: false,
   };
   model.bufferKeysTime = {};
   macro.obj(model.bufferKeysTime, { mtime: 0 });
