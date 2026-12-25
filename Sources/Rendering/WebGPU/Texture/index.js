@@ -85,24 +85,8 @@ function vtkWebGPUTexture(publicAPI, model) {
       return 'Uint16Array';
     }
 
-    if (
-      model.format.endsWith('snorm') ||
-      tDetails.sampleType === 'unfilterable-float'
-    ) {
-      return tDetails.nativeType.name;
-    }
-
-    if (tDetails.sampleType === 'sint') {
-      if (tDetails.elementSize === 1) return 'Int8Array';
-      if (tDetails.elementSize === 2) return 'Int16Array';
-      if (tDetails.elementSize === 4) return 'Int32Array';
-    } else {
-      if (tDetails.elementSize === 1) return 'Uint8Array';
-      if (tDetails.elementSize === 2) return 'Uint16Array';
-      if (tDetails.elementSize === 4) return 'Uint32Array';
-    }
-
-    return fallbackType;
+    // A packed format has no element size and keeps the type of the source.
+    return tDetails.elementSize ? tDetails.nativeType.name : fallbackType;
   };
 
   const prepareTextureUploadData = (
