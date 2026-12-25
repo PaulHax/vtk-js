@@ -150,7 +150,6 @@ function vtkOpenGLPolyDataMapper2D(publicAPI, model) {
     // input modified
     // light complexity changed
     if (
-      cellBO.getShaderSourceTime().getMTime() < publicAPI.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.renderable.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.currentInput.getMTime()
     ) {

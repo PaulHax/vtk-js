@@ -1127,7 +1127,6 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
     // render pass shader replacement changed
     if (
       model.lastHaveSeenDepthRequest !== model.haveSeenDepthRequest ||
-      cellBO.getShaderSourceTime().getMTime() < publicAPI.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.renderable.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.currentInput.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() <
