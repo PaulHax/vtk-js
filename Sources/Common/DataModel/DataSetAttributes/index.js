@@ -119,11 +119,21 @@ function vtkDataSetAttributes(publicAPI, model) {
     return publicAPI[`get${cleanAttType}`]();
   };
 
-  // Override to allow proper handling of active attributes
-  publicAPI.removeAllArrays = () => {
+  function deactivateAttributes() {
     attrTypes.forEach((attType) => {
       model[`active${attType}`] = -1;
     });
+  }
+
+  // Override to allow proper handling of active attributes
+  publicAPI.initializeFields = () => {
+    deactivateAttributes();
+    superClass.initializeFields();
+  };
+
+  // Override to allow proper handling of active attributes
+  publicAPI.removeAllArrays = () => {
+    deactivateAttributes();
     superClass.removeAllArrays();
   };
 

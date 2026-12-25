@@ -89,3 +89,17 @@ it('Test vtkDataSetAttributes interpolateData copies complete arrays', () => {
     new Float32Array([3, 1, 2])
   );
 });
+
+it.each(attrTypes)(
+  'Test vtkDataSetAttributes initialize forgets the active %s',
+  (attType) => {
+    const createArray = (name) =>
+      vtkDataArray.newInstance({ name, values: new Float32Array(3) });
+    const attributes = vtkDataSetAttributes.newInstance();
+    attributes[`set${attType}`](createArray('first'));
+
+    attributes.initialize();
+    attributes.addArray(createArray('second'));
+    expect(attributes[`get${attType}`]()).toBe(null);
+  }
+);
