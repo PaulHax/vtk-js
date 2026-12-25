@@ -1115,8 +1115,10 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     inputs[n++] = shift[0];
     inputs[n++] = shift[1];
     inputs[n++] = shift[2];
+    n = readPointArrays(inputs, n);
     // This time includes the lookup table.
     inputs[n] = mapper.getMTime();
+    inputs.length = n + 1;
     if (haveInputsChanged(model.vertexInputs)) {
       // handle per primitive type
       model.usage = publicAPI.getUsage(representation, model.primitiveType);
@@ -1133,6 +1135,17 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       keepInputs(model.vertexInputs);
       model.buffersVersion++;
     }
+  }
+
+  // An array that is older than the data set comes and goes without a new time
+  // of the data set.
+  function readPointArrays(inputs, start) {
+    const pointData = model.currentInput.getPointData();
+    const count = pointData.getNumberOfArrays();
+    for (let i = 0; i < count; i++) {
+      inputs[start + i] = pointData.getArrayByIndex(i);
+    }
+    return start + count;
   }
 
   // Image data that feeds a texture changes without the texture.
@@ -1183,7 +1196,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     inputs[n++] = shift[0];
     inputs[n++] = shift[1];
     inputs[n++] = shift[2];
-    return n;
+    return readPointArrays(inputs, n);
   }
 
   // What prepareToDraw changes itself, some of it for all encoders, so that a

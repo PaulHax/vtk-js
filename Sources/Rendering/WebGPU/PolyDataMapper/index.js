@@ -35,20 +35,9 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
       model.input = poly;
       model.inputMTime = poly?.getMTime();
 
-      // The mapped colors depend only on the mapper, its lookup table and
-      // the input.
-      const mapperMTime = model.renderable.getMTime();
-      const colorInputs = model.colorInputs;
-      if (
-        colorInputs[0] !== poly ||
-        colorInputs[1] !== model.inputMTime ||
-        colorInputs[2] !== mapperMTime
-      ) {
-        model.renderable.mapScalars(poly, 1.0);
-        colorInputs[0] = poly;
-        colorInputs[1] = model.inputMTime;
-        colorInputs[2] = model.renderable.getMTime();
-      }
+      // The mapper keeps the colors while its scalars are the same. The time
+      // of the input does not tell, as an older array can replace the scalars.
+      model.renderable.mapScalars(poly, 1.0);
 
       publicAPI.updateCellArrayMappers(poly);
     }
@@ -216,8 +205,6 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.primitives = [];
   // input, input mtime, edge visibility, renderable of the cell mappers
   model.cellInputs = [];
-  // input, input mtime, mapper mtime of the mapped colors
-  model.colorInputs = [];
   model.input = null;
   model.inputMTime = undefined;
   // the parent node the WebGPU actor was found from

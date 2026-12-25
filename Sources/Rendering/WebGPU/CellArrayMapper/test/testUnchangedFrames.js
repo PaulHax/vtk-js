@@ -298,6 +298,89 @@ webgpuIt(
 );
 
 webgpuIt(
+  'WebGPU meshes follow arrays added and removed that are older than the data set',
+  async () => {
+    await withScene({ texture: false }, async (scene) => {
+      const { polyData, mapper } = scene;
+      const pointData = polyData.getPointData();
+      const cellData = polyData.getCellData();
+      const property = scene.actor.getProperty();
+      property.setColor(1, 1, 1);
+      property.setAmbient(0);
+      property.setDiffuse(1);
+      property.setSpecular(0);
+
+      const count = polyData.getPoints().getNumberOfPoints();
+      const createArray = (name, tuple, tuples = count) => {
+        const Type = name === 'Colors' ? Uint8Array : Float32Array;
+        const array = vtkDataArray.newInstance({
+          name,
+          numberOfComponents: tuple.length,
+          values: new Type(tuple.length * tuples),
+        });
+        fill(array, tuple);
+        return array;
+      };
+      const [red, green] = [RED, GREEN].map((rgb) =>
+        createArray('Colors', rgb)
+      );
+      const [yellowCells, greenCells] = [YELLOW, GREEN].map((rgb) =>
+        createArray('Colors', rgb, polyData.getNumberOfCells())
+      );
+      const sideways = createArray('Normals', [1, 0, 0]);
+      const [left, right] = [0.25, 0.75].map((s) =>
+        createArray('TextureCoordinates', [s, 0.5])
+      );
+      polyData.modified();
+      await expectFrames(scene, WHITE);
+
+      // Point scalars, one array per time step
+      pointData.addArray(red);
+      pointData.setActiveScalars('Colors');
+      await expectFrames(scene, RED);
+      pointData.addArray(green);
+      await expectFrames(scene, GREEN);
+      pointData.removeArray('Colors');
+      await expectFrames(scene, WHITE);
+
+      // An array that the mapper asks for by its name
+      mapper.setScalarModeToUsePointFieldData();
+      mapper.setColorByArrayName('Colors');
+      await expectFrames(scene, WHITE);
+      pointData.addArray(red);
+      await expectFrames(scene, RED);
+      mapper.setScalarModeToUseCellFieldData();
+      mapper.setColorModeToDirectScalars();
+      await expectFrames(scene, WHITE);
+      cellData.addArray(yellowCells);
+      await expectFrames(scene, YELLOW);
+      cellData.addArray(greenCells);
+      await expectFrames(scene, GREEN);
+      cellData.removeArray('Colors');
+      await expectFrames(scene, WHITE);
+
+      // A headlight on the normals: white where they face the camera and
+      // black where they point to the side. A plane without normals gets its
+      // own, which face the camera.
+      property.setLighting(true);
+      await expectFrames(scene, WHITE, 60);
+      pointData.addArray(sideways);
+      await expectFrames(scene, BLACK, 60);
+      pointData.removeArray('Normals');
+      await expectFrames(scene, WHITE, 60);
+      property.setLighting(false);
+
+      // Texture coordinates pick the left or right texel of a 2 x 1 texture.
+      scene.actor.addTexture(createTexture(scene.gc, imageOf([RED, GREEN])));
+      pointData.addArray(left);
+      await expectFrames(scene, RED);
+      pointData.addArray(right);
+      await expectFrames(scene, GREEN);
+    });
+  }
+);
+
+webgpuIt(
   'WebGPU meshes follow replaced points, inputs and textures',
   async () => {
     await withScene({}, async (scene) => {
