@@ -446,10 +446,12 @@ function vtkWebGPUHardwareSelector(publicAPI, model) {
     if (zbuffer) {
       result.depthValues = new Float32Array(zbuffer.getMappedRange().slice());
       zbuffer.unmap();
+      zbuffer.getHandle().destroy();
     }
 
     result.colorValues = new Uint32Array(colorBuffer.getMappedRange().slice());
     colorBuffer.unmap();
+    colorBuffer.getHandle().destroy();
 
     result.generateSelection = (fx1, fy1, fx2, fy2) =>
       generateSelectionWithData(result, fx1, fy1, fx2, fy2);
