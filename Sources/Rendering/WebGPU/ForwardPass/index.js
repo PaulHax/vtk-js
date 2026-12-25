@@ -516,18 +516,19 @@ function vtkForwardPass(publicAPI, model) {
 
   publicAPI.releaseGraphicsResources = () => {
     // Release a shared pass once, regardless of where it runs.
-    const sharedPasses = new Set();
+    const usedPasses = new Set([
+      model.opaquePass,
+      model.translucentPass,
+      model.volumePass,
+    ]);
     for (const lists of [model._preOpaquePasses, model._postOpaquePasses]) {
       lists?.forEach((passes) =>
-        passes.forEach((pass) => sharedPasses.add(pass))
+        passes.forEach((pass) => usedPasses.add(pass))
       );
     }
-    sharedPasses.forEach((pass) => {
-      if (!pass.isDeleted?.()) pass.releaseGraphicsResources?.();
+    usedPasses.forEach((pass) => {
+      if (pass && !pass.isDeleted?.()) pass.releaseGraphicsResources?.();
     });
-    model.opaquePass?.releaseGraphicsResources?.();
-    model.translucentPass?.releaseGraphicsResources?.();
-    model.volumePass?.releaseGraphicsResources?.();
 
     model.opaquePass = null;
     // Keep caller-supplied compositing on device replacement.

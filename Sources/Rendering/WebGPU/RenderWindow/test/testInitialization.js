@@ -8,8 +8,12 @@ import vtkConeSource from 'vtk.js/Sources/Filters/Sources/ConeSource';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
+import vtkWebGPUConvolution2DPass from 'vtk.js/Sources/Rendering/WebGPU/Convolution2DPass';
+import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPURenderWindow from 'vtk.js/Sources/Rendering/WebGPU/RenderWindow';
+import vtkWebGPUVolumePass from 'vtk.js/Sources/Rendering/WebGPU/VolumePass';
 import { FieldAssociations } from 'vtk.js/Sources/Common/DataModel/DataSet/Constants';
 
 // Makes the next initialization fail, as in a browser without an adapter.
@@ -204,6 +208,46 @@ it('releases render passes once when detaching and deleting a view', () => {
   view.delete();
   expect(release).toHaveBeenCalledOnce();
   expect(() => view.delete()).not.toThrow();
+});
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  [
+    'its render pass',
+    () => {
+      const pass = vtkWebGPUConvolution2DPass.newInstance();
+      return { pass, deleteFirst: pass };
+    },
+  ],
+  [
+    'a delegate of its render pass',
+    () => {
+      const delegate = vtkRenderPass.newInstance();
+      const pass = vtkWebGPUConvolution2DPass.newInstance({
+        delegates: [delegate],
+      });
+      return { pass, deleteFirst: delegate };
+    },
+  ],
+  [
+    'the volume pass of its forward pass',
+    () => {
+      const volumePass = vtkWebGPUVolumePass.newInstance();
+      const pass = vtkWebGPUForwardPass.newInstance({ volumePass });
+      return { pass, deleteFirst: volumePass };
+    },
+  ],
+])('deletes a view and its device after %s', async (name, createPass) => {
+  const { pass, deleteFirst } = createPass();
+  const view = vtkWebGPURenderWindow.newInstance();
+  view.setRenderPasses([pass]);
+  expect(await view.initialize()).toBe(true);
+  const device = view.getDevice().getHandle();
+
+  deleteFirst.delete();
+  view.delete();
+
+  expect(view.isDeleted()).toBe(true);
+  expect((await device.lost).reason).toBe('destroyed');
 });
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(

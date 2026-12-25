@@ -441,9 +441,10 @@ function vtkWebGPUConvolution2DPass(publicAPI, model) {
   };
 
   publicAPI.releaseGraphicsResources = () => {
-    model.delegates.forEach((delegate) => {
-      delegate.releaseGraphicsResources?.();
-    });
+    // A deleted delegate has no model left, so releasing it would throw.
+    model.delegates
+      .filter((delegate) => !delegate.isDeleted?.())
+      .forEach((delegate) => delegate.releaseGraphicsResources?.());
     model.convolutionQuad?.releaseGraphicsResources?.();
     model.finalBlitQuad?.releaseGraphicsResources?.();
     model.outputTexture?.getHandle?.()?.destroy?.();
