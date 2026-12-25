@@ -218,9 +218,10 @@ function vtkForwardPass(publicAPI, model) {
   };
 
   publicAPI.releaseGraphicsResources = () => {
-    model.opaquePass?.releaseGraphicsResources?.();
-    model.translucentPass?.releaseGraphicsResources?.();
-    model.volumePass?.releaseGraphicsResources?.();
+    // A deleted pass has no model left, so releasing it would throw.
+    [model.opaquePass, model.translucentPass, model.volumePass]
+      .filter((pass) => pass && !pass.isDeleted?.())
+      .forEach((pass) => pass.releaseGraphicsResources?.());
 
     model.opaquePass = null;
     model.translucentPass = null;

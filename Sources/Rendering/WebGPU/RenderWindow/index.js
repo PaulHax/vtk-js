@@ -378,11 +378,10 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     cancelPendingRender();
     model.deviceLostSubscription?.unsubscribe();
     model.deviceLostSubscription = null;
-    if (model.renderPasses) {
-      for (let i = 0; i < model.renderPasses.length; i++) {
-        model.renderPasses[i]?.releaseGraphicsResources?.();
-      }
-    }
+    // A deleted pass has no model left, so releasing it would throw.
+    model.renderPasses
+      ?.filter((pass) => pass && !pass.isDeleted?.())
+      .forEach((pass) => pass.releaseGraphicsResources?.());
     releaseViewNodeResources(publicAPI);
     model.renderTimer.setDevice(null);
     const rp = vtkRenderPass.newInstance();
