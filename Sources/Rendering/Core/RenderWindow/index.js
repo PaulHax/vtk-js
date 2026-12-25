@@ -108,7 +108,9 @@ function vtkRenderWindow(publicAPI, model) {
           results.propCount += 1;
           const mpr = prop.getMapper && prop.getMapper();
           if (mpr && mpr.getPrimitiveCount) {
-            const gmpr = gren.getViewNodeFor(mpr);
+            // A renderer has no view node until it is drawn, nor after its
+            // view restored a lost context.
+            const gmpr = gren?.getViewNodeFor(mpr);
             if (gmpr) {
               if (gmpr.getAllocatedGPUMemoryInBytes) {
                 results.gpuMemoryMB +=
