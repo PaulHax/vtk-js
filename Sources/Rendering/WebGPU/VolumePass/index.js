@@ -517,10 +517,8 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     renNode.setRenderEncoder(model._depthRangeEncoder);
     renNode.volumeDepthRangePass(true);
     model._mapper.setWebGPURenderer(renNode);
-
-    model._mapper.prepareToDraw(model._depthRangeEncoder);
-    model._mapper.registerDrawCallback(model._depthRangeEncoder);
-
+    // The ray cast of this frame needs the bounds.
+    model._mapper.prepareAndDraw(model._depthRangeEncoder);
     renNode.volumeDepthRangePass(false);
   };
 

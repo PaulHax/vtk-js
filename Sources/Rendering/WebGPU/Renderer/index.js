@@ -406,17 +406,12 @@ function vtkWebGPURenderer(publicAPI, model) {
   };
 
   publicAPI.volumeDepthRangePass = (prepass) => {
+    // The ray cast uses a normalized full canvas target before compositing into
+    // the renderer viewport, so its depth bounds cover the full target too.
+    // The bounds shader maps opaque depth reads back into the renderer viewport.
     if (prepass) {
       model.renderEncoder.begin(model._parent.getCommandEncoder());
     } else {
-      // The ray cast uses a normalized full canvas target before compositing into
-      // the renderer viewport, so its depth bounds must use the same coordinates.
-      // The bounds shader maps opaque depth reads back into the renderer viewport.
-      const size = model._parent.getSizeByReference();
-      model.renderEncoder
-        .getHandle()
-        .setViewport(0, 0, size[0], size[1], 0.0, 1.0);
-      model.renderEncoder.getHandle().setScissorRect(0, 0, size[0], size[1]);
       model.renderEncoder.end();
     }
   };
