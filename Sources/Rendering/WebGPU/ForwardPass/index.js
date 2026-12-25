@@ -144,16 +144,7 @@ function vtkForwardPass(publicAPI, model) {
   // if both volumes and opaque geometry are present
   // it will mix the two together by capturing a zbuffer
   // first
-  publicAPI.traverse = (viewNode, parent = null) => {
-    if (model.deleted) {
-      return;
-    }
-
-    // we just render our delegates in order
-    model._currentParent = parent;
-
-    const parentCaptures = !!parent?.getCaptureDelegateOutput?.();
-
+  function renderLayers(viewNode, parentCaptures) {
     // build
     publicAPI.setCurrentOperation('buildPass');
     viewNode.traverse(publicAPI);
@@ -322,19 +313,24 @@ function vtkForwardPass(publicAPI, model) {
     if (lastNode) {
       publicAPI.finalPass(viewNode, lastNode);
     }
-  };
+  }
 
   // Every pass the traversal runs renders the reduced image, through the
   // render scale of the view node: reduced image pixels per canvas pixel.
   // The reduction applies only when this pass writes the final image: a
   // parent that reads the color texture itself expects it at full size.
-  const traverseLayers = publicAPI.traverse;
   publicAPI.traverse = (viewNode, parent = null) => {
-    const captured = !!parent?.getCaptureDelegateOutput?.();
+    if (model.deleted) {
+      return;
+    }
+
+    model._currentParent = parent;
+
+    const parentCaptures = !!parent?.getCaptureDelegateOutput?.();
     const canvas = viewNode.getCanvas();
     const reducedSize = reducedImageSizeOf(
       canvas,
-      captured ? 1 : model.imageReductionFactor
+      parentCaptures ? 1 : model.imageReductionFactor
     );
     const scale = [
       canvas.width > 0 ? reducedSize[0] / canvas.width : 1,
@@ -342,7 +338,7 @@ function vtkForwardPass(publicAPI, model) {
     ];
     viewNode.setActiveRenderScale?.(scale);
     try {
-      traverseLayers(viewNode, parent);
+      renderLayers(viewNode, parentCaptures);
       model.fullImageSize = [canvas.width, canvas.height];
       model.reducedImageSize = reducedSize;
     } finally {

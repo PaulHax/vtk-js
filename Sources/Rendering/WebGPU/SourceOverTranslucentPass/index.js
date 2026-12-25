@@ -24,29 +24,11 @@ function vtkWebGPUSourceOverTranslucentPass(publicAPI, model) {
         preserveDrawOrder: true,
       });
       encoder.setPipelineHash(key);
-      encoder.setPipelineSettings({
-        primitive: { cullMode: 'none' },
-        multisample: { count: samples },
-        depthStencil: {
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-          format: depthFormat,
-        },
-        fragment: {
-          targets: [
-            {
-              format: colorFormat,
-              blend: {
-                color: {
-                  srcFactor: 'src-alpha',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
-              },
-            },
-          ],
-        },
-      });
+      const settings = encoder.getPipelineSettings();
+      settings.multisample = { count: samples };
+      settings.depthStencil.depthWriteEnabled = false;
+      settings.depthStencil.format = depthFormat;
+      settings.fragment.targets[0].format = colorFormat;
       const description = encoder.getDescription();
       description.depthStencilAttachment.depthLoadOp = 'load';
       model.encoder = encoder;

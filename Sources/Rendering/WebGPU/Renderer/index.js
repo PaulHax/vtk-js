@@ -498,7 +498,6 @@ function vtkWebGPURenderer(publicAPI, model) {
     model.SSBO.releaseGraphicsResources?.();
     ssboLightCount = null;
     model.renderEncoder = null;
-    model.background.releaseGraphicsResources();
     model.backgroundTexLoaded = false;
   };
 }
