@@ -214,5 +214,5 @@ publish another `gpuSort` first. The exported
 `getDepthSortScratchBytes(device, count, rangeCount, pageCount, keyBits)` from
 the same module returns the bytes such a workspace needs without allocating
 anything, so the host can choose `maxScratchBytes` or check whether a set of
-ranges fits before preparing. The mapper does not call it. When the budget
-allows, a growing workspace adds headroom beyond this size.
+ranges fits before preparing. The mapper does not call it. A growing workspace
+adds headroom beyond this size, as much as the budget allows.

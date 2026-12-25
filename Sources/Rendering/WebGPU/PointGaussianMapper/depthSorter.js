@@ -93,8 +93,13 @@ function scratchSizes(count, rangeCount, pageCount, alignment, keyBits) {
   ];
 }
 
+const sum = (values) => values.reduce((total, value) => total + value, 0);
+
 // Buffers sized by the splat count; the rest are fixed or per range/page.
 const GROWABLE = 6;
+
+// Least headroom of these, because half of a table with one entry is too little
+const MIN_HEADROOM_BYTES = 1024;
 
 /**
  * Sort workspace bytes for a count of splats, compact ranges and pages.
@@ -110,10 +115,7 @@ export function getDepthSortScratchBytes(
   validateKeyBits(keyBits);
   const alignment =
     vtkDevice.getHandle().limits.minUniformBufferOffsetAlignment;
-  return scratchSizes(count, rangeCount, pageCount, alignment, keyBits).reduce(
-    (sum, size) => sum + size,
-    0
-  );
+  return sum(scratchSizes(count, rangeCount, pageCount, alignment, keyBits));
 }
 
 // The loss promise must not keep a discarded sorter alive.
@@ -200,7 +202,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     const failure = getFailure();
     if (failure) throw new Error(failure);
     let sizes = scratchSizes(count, rangeCount, pageCount, alignment, keyBits);
-    let bytes = sizes.reduce((sum, size) => sum + size, 0);
+    let bytes = sum(sizes);
     if (
       bytes > byteLimit ||
       sizes.slice(0, GROWABLE).some((size) => size > storageLimit) ||
@@ -222,24 +224,27 @@ export function createDepthSorter(vtkDevice, onSettled) {
     if (!shared.ready) return null;
     if (fits(resources, sizes, byteLimit, keyBits)) return resources;
     if (fits(pending, sizes, byteLimit, keyBits)) return null;
-    // Keep headroom for small frontier changes when the budget allows it.
-    const previous = resources ?? pending;
+    // Keep headroom for small frontier changes, as much as the budget allows.
+    // A count that grows in every frame would otherwise outgrow each workspace
+    // before it is validated.
+    const previous = pending ?? resources;
     if (previous && previous.keyBits === keyBits) {
-      const grown = sizes.map((size, index) => {
+      const headroom = sizes.map((size, index) => {
         const capacity = previous.sizes[index];
-        if (index >= GROWABLE || size <= capacity) {
-          return Math.max(size, capacity);
-        }
-        return Math.min(
-          storageLimit,
-          Math.max(size, Math.ceil((capacity * 1.5) / 4) * 4)
-        );
+        const grown =
+          index < GROWABLE && size > capacity
+            ? Math.min(
+                storageLimit,
+                Math.max(capacity * 1.5, size + MIN_HEADROOM_BYTES)
+              )
+            : capacity;
+        return Math.max(0, grown - size);
       });
-      const grownBytes = grown.reduce((sum, size) => sum + size, 0);
-      if (grownBytes <= byteLimit) {
-        sizes = grown;
-        bytes = grownBytes;
-      }
+      const share = Math.min(1, (byteLimit - bytes) / (sum(headroom) || 1));
+      sizes = sizes.map(
+        (size, index) => size + Math.floor((headroom[index] * share) / 4) * 4
+      );
+      bytes = sum(sizes);
     }
     destroy(pending);
     if (resources !== drawn) {
@@ -562,7 +567,7 @@ export function createDepthSorter(vtkDevice, onSettled) {
     encode,
     release,
     getFailure,
-    getScratchBytes: () => live().reduce((sum, state) => sum + state.bytes, 0),
+    getScratchBytes: () => sum(live().map((state) => state.bytes)),
     // A sort that starts while an earlier measurement is read back is not
     // measured itself. The nearest splat is closer to its eye by at most the
     // distance that the eye has moved since the measurement.

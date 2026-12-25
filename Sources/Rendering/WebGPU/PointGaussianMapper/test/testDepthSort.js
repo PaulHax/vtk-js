@@ -19,7 +19,10 @@ import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPUGaussianPageStorage, {
   packGaussianTuples,
 } from 'vtk.js/Sources/Rendering/WebGPU/GaussianPageStorage';
-import { createDepthSorter } from 'vtk.js/Sources/Rendering/WebGPU/PointGaussianMapper/depthSorter';
+import {
+  createDepthSorter,
+  getDepthSortScratchBytes,
+} from 'vtk.js/Sources/Rendering/WebGPU/PointGaussianMapper/depthSorter';
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import vtkWebGPUSourceOverTranslucentPass from 'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
@@ -1043,56 +1046,73 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+// A sorter for the first slots of a page of 1000 splats, which become nearer to
+// the eye from slot to slot. The scratch budget holds just these splats unless
+// it is given. encode() takes the first slots of the draw ranges, and settled()
+// resolves with the next progress that the sorter signals.
+async function setupSorter(gc, scratchBytes) {
+  const { storage, view } = await setup(gc, {
+    pageCount: 1,
+    pageTupleCount: 1000,
+  });
+  const maxScratchBytes =
+    scratchBytes ?? getDepthSortScratchBytes(view.getDevice(), 1000, 1, 1);
+  const page = storage.allocatePage();
+  storage.writeTuples(
+    page,
+    0,
+    packGaussianTuples({
+      count: 1000,
+      positions: Array.from({ length: 1000 }, (_, i) => [0, 0, i]).flat(),
+    })
+  );
+  const device = view.getDevice().getHandle();
+  let wake;
+  const settled = () =>
+    new Promise((resolve) => {
+      wake = resolve;
+    });
+  const sorter = createDepthSorter(view.getDevice(), () => wake?.());
+  const encode = (count, starts = [0]) => {
+    const encoder = device.createCommandEncoder();
+    const order = sorter.encode(
+      encoder,
+      storage.getBuffer().getHandle(),
+      count,
+      1000,
+      Uint32Array.from(starts.flatMap((i) => [i, page * 1000 + i])),
+      new Float32Array(8),
+      [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
+      [0, 0, -2000],
+      { maxScratchBytes }
+    );
+    device.queue.submit([encoder.finish()]);
+    return order;
+  };
+  const encodeWhenReady = async (count) => {
+    while (true) {
+      const progressed = settled();
+      const order = encode(count);
+      if (order) return order;
+      await progressed;
+    }
+  };
+  return { device, sorter, settled, encode, encodeWhenReady };
+}
+
+const slotsUpTo = (count) => Uint32Array.from({ length: count }, (_, i) => i);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'keeps the drawn order alive while the workspace grows twice',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
-      const scene = await setup(gc, { pageCount: 1, pageTupleCount: 1000 });
-      const { storage, view } = scene;
-      const page = storage.allocatePage();
-      storage.writeTuples(
-        page,
-        0,
-        packGaussianTuples({
-          count: 1000,
-          positions: Array.from({ length: 1000 }, (_, i) => [0, 0, i]).flat(),
-        })
-      );
-      const device = view.getDevice().getHandle();
-      let wake;
-      const settled = () =>
-        new Promise((resolve) => {
-          wake = resolve;
-        });
-      const sorter = createDepthSorter(view.getDevice(), () => wake?.());
       const maxScratchBytes = 1024 * 1024;
-      const encode = (count) => {
-        const encoder = device.createCommandEncoder();
-        const order = sorter.encode(
-          encoder,
-          storage.getBuffer().getHandle(),
-          count,
-          1000,
-          Uint32Array.of(0, page * 1000),
-          new Float32Array(8),
-          [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1],
-          [0, 0, -2000],
-          { maxScratchBytes }
-        );
-        device.queue.submit([encoder.finish()]);
-        return order;
-      };
+      const { device, sorter, settled, encode, encodeWhenReady } =
+        await setupSorter(gc, maxScratchBytes);
       try {
-        let first = null;
-        while (!first) {
-          const progressed = settled();
-          first = encode(10);
-          if (!first) await progressed;
-        }
-        // The eye is beyond the last splat, so slot 0 is the farthest.
-        const farthestFirst = Uint32Array.from({ length: 10 }, (_, i) => i);
-        expect(await readSlots(device, first, 10)).toEqual(farthestFirst);
+        const first = await encodeWhenReady(10);
+        expect(await readSlots(device, first, 10)).toEqual(slotsUpTo(10));
 
         // The first replacement validates without writing an order, and the
         // second growth starts before any frame could use it.
@@ -1100,10 +1120,88 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         expect(encode(100)).toBeNull();
         await validated;
         expect(encode(1000)).toBeNull();
-        expect(await readSlots(device, first, 10)).toEqual(farthestFirst);
+        expect(await readSlots(device, first, 10)).toEqual(slotsUpTo(10));
         expect(sorter.getScratchBytes()).toBeLessThanOrEqual(
           2 * maxScratchBytes
         );
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'sorts from the third frame of a stream that adds a range to each frame',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { device, sorter, settled, encode, encodeWhenReady } =
+        await setupSorter(gc);
+      try {
+        await encodeWhenReady(400);
+        const progressed = settled();
+        expect(encode(410, [0, 400])).toBeNull();
+        await progressed;
+        const order = encode(420, [0, 400, 410]);
+        expect(await readSlots(device, order, 420)).toEqual(slotsUpTo(420));
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'sorts while splats keep arriving close to the scratch budget',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      // The budget holds 1000 splats, less than one and a half times 700.
+      const { device, sorter, settled, encode, encodeWhenReady } =
+        await setupSorter(gc);
+      try {
+        await encodeWhenReady(700);
+        let count = 700;
+        let order = null;
+        while (!order && count < 1000) {
+          count += 20;
+          const progressed = settled();
+          order = encode(count);
+          if (!order) await progressed;
+        }
+        expect(count).toBeLessThan(1000);
+        expect(await readSlots(device, order, count)).toEqual(slotsUpTo(count));
+      } finally {
+        sorter.release();
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'sorts while splats arrive faster than workspaces are validated',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { device, sorter, settled, encode, encodeWhenReady } =
+        await setupSorter(gc, 1024 * 1024);
+      try {
+        await encodeWhenReady(10);
+        // Both are far more splats than the drawn workspace holds.
+        expect(encode(100)).toBeNull();
+        const validated = settled();
+        expect(encode(101)).toBeNull();
+        await validated;
+        const order = encode(102);
+        expect(order).not.toBeNull();
+        expect(await readSlots(device, order, 102)).toEqual(slotsUpTo(102));
       } finally {
         sorter.release();
       }
