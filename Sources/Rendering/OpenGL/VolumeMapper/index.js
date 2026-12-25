@@ -119,6 +119,14 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     );
     model._scalarTexturesCore = scalarsInUse;
     model.scalarTextures.splice(scalarsInUse.length);
+    // Read after all updates, because an input can replace the texture of an
+    // earlier input with the same scalars
+    scalarsInUse.forEach((scalars, component) => {
+      model.scalarTextures[component] =
+        model._openGLRenderWindow.getGraphicsResourceForObject(
+          scalars
+        ).oglObject;
+    });
   }
 
   function unregisterGraphicsResources(renderWindow) {
@@ -1770,9 +1778,9 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     );
     model._colorTextureCore = firstColorTransferFunc;
 
-    model.currentValidInputs.forEach(({ imageData, inputIndex }, component) => {
+    model.currentValidInputs.forEach(({ imageData, inputIndex }) => {
       const volumeProperty = volumeProperties[inputIndex];
-      model.scalarTextures[component] = updateScalarTexture({
+      updateScalarTexture({
         openGLRenderWindow: model._openGLRenderWindow,
         imageData,
         property: volumeProperty,

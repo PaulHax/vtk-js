@@ -2,6 +2,7 @@ import { afterEach, it, expect, vi } from 'vitest';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
 
+import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
@@ -11,6 +12,7 @@ import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
+import vtkVolumeProperty from 'vtk.js/Sources/Rendering/Core/VolumeProperty';
 
 // Half float stores 4097 as 4096, so the slice shows black instead of white
 const exactValue = 4096;
@@ -193,5 +195,34 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(
       allocations.reduce((count, spy) => count + spy.mock.calls.length, 0)
     ).toBe(1);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'draws a volume with two inputs on one array that differ in their preference',
+  () => {
+    const { renderer, renderCenter } = createScene(['EXT_texture_norm16']);
+    const imageData = createImageData(roundedValue);
+    // The first property prefers size, so the second input replaces the half
+    // float texture of the first
+    const volume = createVolume(imageData);
+    volume.getMapper().addInputData(imageData);
+    const accurate = gc.registerResource(vtkVolumeProperty.newInstance());
+    volume.setProperty(1, accurate);
+    const color = gc.registerResource(vtkColorTransferFunction.newInstance());
+    color.addRGBPoint(exactValue, 0, 0, 0);
+    color.addRGBPoint(roundedValue, 1, 1, 1);
+    const opacity = gc.registerResource(vtkPiecewiseFunction.newInstance());
+    opacity.addPoint(exactValue, 1);
+    opacity.addPoint(roundedValue, 1);
+    const property = volume.getProperty();
+    [0, 1].forEach((input) => {
+      property.setRGBTransferFunction(input, color);
+      property.setScalarOpacity(input, opacity);
+      property.setComponentWeight(input, 0.5);
+    });
+    renderer.addVolume(volume);
+    renderer.resetCamera();
+    expect(renderCenter()).toEqual(WHITE);
   }
 );
