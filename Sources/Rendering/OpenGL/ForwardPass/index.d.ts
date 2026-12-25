@@ -1,5 +1,6 @@
 import { Nullable } from '../../../types';
 import type { vtkFramebuffer } from '../Framebuffer';
+import type { vtkOpenGLOrderIndependentTranslucentPass } from '../OrderIndependentTranslucentPass';
 import vtkOpenGLTexture from '../Texture';
 import {
   IRenderPassInitialValues,
@@ -22,7 +23,10 @@ export interface IForwardPassInitialValues extends IRenderPassInitialValues {
    * renderer view node and this forward pass, in that order. Releasing this
    * forward pass also releases the supplied pass's graphics resources.
    */
-  translucentPass?: vtkRenderPass;
+  translucentPass?: Pick<
+    vtkOpenGLOrderIndependentTranslucentPass,
+    'traverse' | 'releaseGraphicsResources'
+  >;
 }
 
 export interface vtkForwardPass extends vtkRenderPass {
