@@ -11,6 +11,7 @@ import vtkRenderPass from '../../SceneGraph/RenderPass';
 import vtkRenderer from '../../Core/Renderer';
 import vtkViewStream from '../../../IO/Core/ImageStream/ViewStream';
 import vtkWebGPUDevice from '../Device';
+import { vtkWebGPUFrameTimer } from '../FrameTimer';
 import { vtkWebGPUConfiguration } from '../Configuration';
 import { vtkWebGPURenderTimerLog } from '../RenderTimerLog';
 import vtkWebGPUViewNodeFactory from '../ViewNodeFactory';
@@ -306,6 +307,13 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * frame. Logging is disabled by default.
    */
   getRenderTimer(): vtkWebGPURenderTimerLog;
+
+  /**
+   * Get the timer that reports the GPU time of each render pass of this
+   * render window. It always exists, is disabled by default, and reports
+   * through `isSupported()` whether the device can time passes.
+   */
+  getFrameTimer(): vtkWebGPUFrameTimer;
 
   /**
    * Reduced image pixels per canvas pixel, per axis, of the passes in
