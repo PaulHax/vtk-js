@@ -58,8 +58,8 @@ function vtkOpenGLHelper(publicAPI, model) {
       }
       const primitiveCount = model.CABO.getElementCount() / stride;
       // Later primitives still number their cells after this one when a
-      // failed shader build skips its draw
-      if (!publicAPI.updateShaders(ren, actor, oglMapper)) {
+      // failed shader build skips its draw. An override may return nothing.
+      if (publicAPI.updateShaders(ren, actor, oglMapper) === false) {
         return primitiveCount;
       }
       // Point picking temporarily disables depth writes. Save and restore the
