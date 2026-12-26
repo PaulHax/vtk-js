@@ -37,8 +37,8 @@ export function getImageDataHash(
  *
  * Pending updated extents of the property are consumed. They have to cover every
  * change since the scalars were last requested for this render window, and patch
- * the textures that were current then. A texture that is missing or was outdated
- * then is uploaded as a whole.
+ * the textures that were current then. A texture that is missing, was outdated
+ * then or was made for another data type is uploaded as a whole.
  *
  * Callers sharing the scalars get the most accurate storage any of them needs.
  * A half float texture is uploaded again at exact storage when a caller does

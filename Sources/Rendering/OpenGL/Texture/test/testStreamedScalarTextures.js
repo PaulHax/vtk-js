@@ -209,6 +209,40 @@ describe.each([
       uploads: [wholeExtent],
     });
   });
+
+  it.skipIf(__VTK_TEST_NO_WEBGL__)(
+    'uploads all scalars when their data type changes with updated extents',
+    async () => {
+      const gc = testUtils.createGarbageCollector();
+      onTestFinished(() => gc.releaseResources());
+      const scene = createTrackedRenderView(gc);
+      const { renderer } = scene;
+      const image = gc.registerResource(vtkImageData.newInstance());
+      image.setDimensions(size, size, size);
+      const scalars = gc.registerResource(
+        vtkDataArray.newInstance({ values: new Uint8Array(size ** 3) })
+      );
+      image.getPointData().setScalars(scalars);
+      const { actor } = createActor(gc, image, 1);
+      renderer.addViewProp(actor);
+      renderer.resetCamera();
+      const render = trackRenders();
+      const empty = await render(scene);
+
+      scalars.setData(
+        Float32Array.from({ length: size ** 3 }, (_, i) => (i % size) / size)
+      );
+      actor.getProperty().setUpdatedExtents([wholeExtent]);
+      image.modified();
+      const changed = await render(scene);
+      expect(changed.uploads).toEqual([wholeExtent]);
+      expect(changed.image).not.toBe(empty.image);
+
+      scalars.modified();
+      image.modified();
+      expect(await render(scene)).toEqual(changed);
+    }
+  );
 });
 
 // Every view is a child of one root window that owns the context and the

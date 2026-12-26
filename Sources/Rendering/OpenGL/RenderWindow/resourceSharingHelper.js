@@ -30,6 +30,10 @@ export function getImageDataHash(image, scalars) {
   return `${scalars.getMTime()}`;
 }
 
+// Data type of the scalars that each texture was created for. A texture that an
+// application registered itself has none.
+const scalarTypes = new WeakMap();
+
 function createScalarTexture(openGLRenderWindow, filter, uploadOptions) {
   const texture = vtkOpenGLTexture.newInstance();
   texture.setOpenGLRenderWindow(openGLRenderWindow);
@@ -45,6 +49,7 @@ function createScalarTexture(openGLRenderWindow, filter, uploadOptions) {
   texture.setMagnificationFilter(filter);
   texture.resetFormatAndType();
   texture.create3DFilterableFromDataArray(uploadOptions);
+  scalarTypes.set(texture, uploadOptions.dataArray.getDataType());
   return texture;
 }
 
@@ -126,11 +131,15 @@ export function updateScalarTexture({
   const coreObject = isUnfiltered ? getExactCoreObject(scalars) : scalars;
   const getStorages = () =>
     [scalars, exactCoreObjects.get(scalars)].map(getStorage).filter(Boolean);
+  // Storage for another data type may not take these values
+  const dataType = scalars.getDataType();
+  const fitsDataType = ({ oglObject }) =>
+    (scalarTypes.get(oglObject) ?? dataType) === dataType;
 
   if (updatedExtents.length) {
     property.setUpdatedExtents([]);
     getStorages()
-      .filter((storage) => storage.hash !== OUTDATED)
+      .filter((storage) => storage.hash !== OUTDATED && fitsDataType(storage))
       .forEach((storage) => {
         storage.oglObject.create3DFilterableFromDataArray({
           ...upload,
