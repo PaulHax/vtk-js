@@ -42,9 +42,28 @@ async function withView(factory, options, callback) {
 }
 
 describe.each([
-  ['vtkViewProxy', vtkViewProxy],
-  ['vtkView2DProxy', vtkView2DProxy],
-])('%s camera orientation', (name, factory) => {
+  ['vtkViewProxy', vtkViewProxy, 1],
+  ['vtkView2DProxy', vtkView2DProxy, 2],
+])('%s camera orientation', (name, factory, defaultAxis) => {
+  it.each([
+    [{}, defaultAxis],
+    [{ axis: 0 }, 0],
+    [{ axis: 1 }, 1],
+    [{ axis: 2 }, 2],
+  ])('has a valid default view for %j', (options, axis) =>
+    withView(factory, options, (view) => {
+      const direction = [0, 0, 0];
+      direction[axis] = 1;
+      const viewUp = axis === 2 ? [0, 1, 0] : [0, 0, 1];
+      const camera = view.getCamera();
+
+      view.getRenderer().resetCamera([-1, 1, -1, 1, -1, 1]);
+      expectVector(camera.getDirectionOfProjection(), direction);
+      expectVector(camera.getViewUp(), viewUp);
+      expectMarkerOrientation(view);
+    })
+  );
+
   it('uses the requested initial axis, sign, and view-up', () =>
     withView(
       factory,

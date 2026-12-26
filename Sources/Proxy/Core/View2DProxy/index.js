@@ -372,7 +372,6 @@ function vtkView2DProxy(publicAPI, model) {
 const DEFAULT_VALUES = {
   axis: 2,
   orientation: -1,
-  viewUp: [0, 1, 0],
   useParallelRendering: true,
   sliceRepresentationSubscriptions: [],
   fitProps: false,
@@ -381,9 +380,9 @@ const DEFAULT_VALUES = {
 // ----------------------------------------------------------------------------
 
 export function extend(publicAPI, model, initialValues = {}) {
-  Object.assign(model, DEFAULT_VALUES, initialValues);
-
-  vtkViewProxy.extend(publicAPI, model, initialValues);
+  // vtkViewProxy has its own default axis and orientation
+  const newDefault = { ...DEFAULT_VALUES, ...initialValues };
+  vtkViewProxy.extend(publicAPI, model, newDefault);
   macro.get(publicAPI, model, ['axis']);
   macro.setGet(publicAPI, model, ['fitProps']);
 

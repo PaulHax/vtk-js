@@ -662,14 +662,19 @@ const DEFAULT_VALUES = {
   orientationAxesType: 'arrow',
   disableAnimation: false,
   axis: 1,
-  orientation: 0,
-  viewUp: [0, 0, 1],
+  orientation: -1,
+  // viewUp: depends on the axis
 };
 
 // ----------------------------------------------------------------------------
 
 function extend(publicAPI, model, initialValues = {}) {
   Object.assign(model, DEFAULT_VALUES, initialValues);
+
+  if (!model.viewUp) {
+    // Must not be parallel to the viewing axis
+    model.viewUp = model.axis === 2 ? [0, 1, 0] : [0, 0, 1];
+  }
 
   macro.obj(publicAPI, model);
   macro.setGet(publicAPI, model, [
