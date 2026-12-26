@@ -5,12 +5,14 @@ import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils'
 
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkImageCPRMapper from 'vtk.js/Sources/Rendering/Core/ImageCPRMapper';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkOpenGLTexture from 'vtk.js/Sources/Rendering/OpenGL/Texture';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
+import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
@@ -82,10 +84,36 @@ function createVolume(imageData) {
   return volume;
 }
 
-// White where the slice samples 4097, black where it samples 4096. The slice
-// mapper does not prefer size over accuracy.
+// Black where it samples 4096 and white from 4097 on
+function createOpaqueVolume(imageData) {
+  const volume = createVolume(imageData);
+  const property = volume.getProperty();
+  property.setPreferSizeOverAccuracy(false);
+  property.setInterpolationTypeToNearest();
+  const color = gc.registerResource(vtkColorTransferFunction.newInstance());
+  color.addRGBPoint(exactValue, 0, 0, 0);
+  color.addRGBPoint(roundedValue, 1, 1, 1);
+  property.setRGBTransferFunction(0, color);
+  const opacity = gc.registerResource(vtkPiecewiseFunction.newInstance());
+  opacity.addPoint(exactValue, 1);
+  property.setScalarOpacity(0, opacity);
+  return volume;
+}
+
+// White where the slice samples 4097, black where it samples 4096. Its mapper
+// does not prefer size over accuracy.
+function createSliceOfMapper(mapper) {
+  const slice = gc.registerResource(vtkImageSlice.newInstance());
+  slice.setMapper(gc.registerResource(mapper));
+  const property = slice.getProperty();
+  property.setInterpolationTypeToNearest();
+  property.setColorWindow(1);
+  property.setColorLevel(exactValue + 0.5);
+  return slice;
+}
+
 function createSlice(imageData) {
-  const mapper = gc.registerResource(vtkImageResliceMapper.newInstance());
+  const mapper = vtkImageResliceMapper.newInstance();
   mapper.setInputData(imageData);
   mapper.setSlicePlane(
     vtkPlane.newInstance({
@@ -93,13 +121,21 @@ function createSlice(imageData) {
       normal: [0, 0, 1],
     })
   );
-  const slice = gc.registerResource(vtkImageSlice.newInstance());
-  slice.setMapper(mapper);
-  const property = slice.getProperty();
-  property.setInterpolationTypeToNearest();
-  property.setColorWindow(1);
-  property.setColorLevel(exactValue + 0.5);
-  return slice;
+  return createSliceOfMapper(mapper);
+}
+
+function createCurvedSlice(imageData) {
+  const centerline = gc.registerResource(vtkPolyData.newInstance());
+  centerline
+    .getPoints()
+    .setData(Float32Array.of(center, center, 1, center, center, sideLen - 2));
+  centerline.getLines().setData(Uint16Array.of(2, 0, 1));
+  const mapper = vtkImageCPRMapper.newInstance();
+  mapper.setInputData(imageData);
+  mapper.setCenterlineData(centerline);
+  mapper.setUseUniformOrientation(true);
+  mapper.setWidth(sideLen - 1);
+  return createSliceOfMapper(mapper);
 }
 
 function createScene(hiddenExtensions) {
@@ -197,19 +233,21 @@ it
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'draws and patches a half float texture that an application registers for its scalars',
-  () => {
-    const { renderer, view, renderCenter } = createScene([
-      'EXT_texture_norm16',
-    ]);
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  [true, ['EXT_texture_norm16']],
+  [false, ['EXT_texture_norm16']],
+  [false, ['EXT_texture_norm16', 'OES_texture_float_linear']],
+])(
+  'draws and patches a half float texture that an application registers for its scalars, preferring size: %s, without %s',
+  (prefersSize, hiddenExtensions) => {
+    const { renderer, view, renderCenter } = createScene(hiddenExtensions);
     const imageData = createImageData(exactValue);
     const scalars = imageData.getPointData().getScalars();
     // The application streams into its texture and leaves the scalars behind
     const streamed = createImageData(exactValue + 4);
     registerTexture(view, imageData, streamed.getPointData().getScalars());
     const slice = createSlice(imageData);
-    slice.getMapper().setPreferSizeOverAccuracy(true);
+    slice.getMapper().setPreferSizeOverAccuracy(prefersSize);
     renderer.addActor(slice);
     renderer.resetCamera();
     expect(renderCenter()).toEqual(WHITE);
@@ -238,6 +276,30 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
     scalars.setData(new Int16Array(sideLen ** 3).fill(roundedValue));
     slice.getProperty().setUpdatedExtents([imageData.getExtent()]);
+    expect(renderCenter()).toEqual(WHITE);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['slice', createSlice],
+  ['curved slice', createCurvedSlice],
+  ['volume', createOpaqueVolume],
+])(
+  'draws a texture that an application registers after the first frame of a %s, when the device cannot filter exact storage',
+  (_, createProp) => {
+    const { renderer, view, renderCenter } = createScene([
+      'EXT_texture_norm16',
+      'OES_texture_float_linear',
+    ]);
+    const imageData = createImageData(exactValue);
+    renderer.addViewProp(createProp(imageData));
+    renderer.resetCamera();
+    expect(renderCenter()).toEqual(BLACK);
+
+    // Half float stores this value exactly
+    const streamed = createImageData(exactValue + 4);
+    registerTexture(view, imageData, streamed.getPointData().getScalars());
+    expect(renderCenter()).toEqual(WHITE);
     expect(renderCenter()).toEqual(WHITE);
   }
 );

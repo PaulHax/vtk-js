@@ -92,6 +92,20 @@ function getExactCoreObject(scalars) {
   return exactCoreObjects.get(scalars);
 }
 
+export function canReuseScalarTexture(openGLRenderWindow, imageData, texture) {
+  if (!texture?.getHandle()) {
+    return false;
+  }
+  const scalars = imageData.getPointData().getScalars();
+  const shared = openGLRenderWindow.getGraphicsResourceForObject(scalars);
+  return (
+    shared?.oglObject === texture ||
+    !shared?.oglObject?.getHandle() ||
+    scalarTypes.has(shared.oglObject) ||
+    shared.hash !== getImageDataHash(imageData, scalars)
+  );
+}
+
 export function updateScalarTexture({
   openGLRenderWindow,
   imageData,
@@ -107,28 +121,6 @@ export function updateScalarTexture({
       openGLRenderWindow.getGraphicsResourceForObject(coreObject);
     return resource?.oglObject?.getHandle() ? resource : null;
   };
-  const updatedExtents = property?.getUpdatedExtents() ?? [];
-  // Storage of the current scalars that is not half float suits every mapper
-  const current = getStorage(scalars);
-  if (
-    !updatedExtents.length &&
-    current?.hash === hash &&
-    !current.oglObject.useHalfFloat()
-  ) {
-    return current;
-  }
-
-  // On a device that cannot filter exact storage, mappers that do not prefer
-  // size share a second, exact texture if half float would clamp the values, or
-  // may round them for nearest sampling. They do not filter it. All other
-  // mappers share the texture of the scalars.
-  const isUnfiltered =
-    !preferSizeOverAccuracy &&
-    !isExactInHalfFloat(scalars) &&
-    !canFilterExactStorage(openGLRenderWindow, scalars) &&
-    (property?.getInterpolationType() === InterpolationType.NEAREST ||
-      overflowsHalfFloat(scalars));
-  const coreObject = isUnfiltered ? getExactCoreObject(scalars) : scalars;
   const getStorages = () =>
     [scalars, exactCoreObjects.get(scalars)].map(getStorage).filter(Boolean);
   // Storage for another data type may not take these values, and its precision
@@ -137,6 +129,7 @@ export function updateScalarTexture({
   const fitsDataType = ({ oglObject }) =>
     (scalarTypes.get(oglObject) ?? dataType) === dataType;
 
+  const updatedExtents = property?.getUpdatedExtents() ?? [];
   if (updatedExtents.length) {
     property.setUpdatedExtents([]);
     getStorages()
@@ -157,6 +150,39 @@ export function updateScalarTexture({
         );
       });
   }
+
+  const current = getStorage(scalars);
+  const isCurrent = current?.hash === hash;
+  const isOwn = isCurrent && scalarTypes.has(current.oglObject);
+  // Storage of the current scalars that is not half float suits every mapper
+  if (isOwn && !current.oglObject.useHalfFloat()) {
+    return current;
+  }
+  getStorages()
+    .filter((storage) => storage.hash !== hash)
+    .forEach((storage) =>
+      openGLRenderWindow.setGraphicsResourceForObject(
+        storage.coreObject,
+        storage.oglObject,
+        OUTDATED
+      )
+    );
+  // A texture that an application registered itself is drawn as it is
+  if (isCurrent && !isOwn) {
+    return current;
+  }
+
+  // On a device that cannot filter exact storage, mappers that do not prefer
+  // size share a second, exact texture if half float would clamp the values, or
+  // may round them for nearest sampling. They do not filter it. All other
+  // mappers share the texture of the scalars.
+  const isUnfiltered =
+    !preferSizeOverAccuracy &&
+    !isExactInHalfFloat(scalars) &&
+    !canFilterExactStorage(openGLRenderWindow, scalars) &&
+    (property?.getInterpolationType() === InterpolationType.NEAREST ||
+      overflowsHalfFloat(scalars));
+  const coreObject = isUnfiltered ? getExactCoreObject(scalars) : scalars;
 
   const cached = getStorages().find(
     (storage) => storage.coreObject === coreObject && fitsDataType(storage)
@@ -184,20 +210,12 @@ export function updateScalarTexture({
           }
         );
   openGLRenderWindow.setGraphicsResourceForObject(coreObject, texture, hash);
-  getStorages()
-    .filter((storage) => storage.hash !== hash)
-    .forEach((storage) =>
-      openGLRenderWindow.setGraphicsResourceForObject(
-        storage.coreObject,
-        storage.oglObject,
-        OUTDATED
-      )
-    );
   return openGLRenderWindow.getGraphicsResourceForObject(coreObject);
 }
 
 export default {
   getTransferFunctionsHash,
   getImageDataHash,
+  canReuseScalarTexture,
   updateScalarTexture,
 };

@@ -27,6 +27,7 @@ import { BlendMode } from 'vtk.js/Sources/Rendering/Core/VolumeMapper/Constants'
 import {
   getTransferFunctionsHash,
   updateScalarTexture,
+  canReuseScalarTexture,
 } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/resourceSharingHelper';
 
 import vtkVolumeVS from 'vtk.js/Sources/Rendering/OpenGL/glsl/vtkVolumeVS.glsl';
@@ -1592,7 +1593,13 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
       ({ imageData }) => model.VBOBuildTime.getMTime() < imageData.getMTime()
     ) ||
     model.scalarTextures.length !== model.currentValidInputs.length ||
-    !model.scalarTextures.every((texture) => !!texture?.getHandle()) ||
+    !model.currentValidInputs.every(({ imageData }, component) =>
+      canReuseScalarTexture(
+        model._openGLRenderWindow,
+        imageData,
+        model.scalarTextures[component]
+      )
+    ) ||
     !model.colorTexture?.getHandle() ||
     !model.opacityTexture?.getHandle() ||
     !model.labelOutlineThicknessTexture?.getHandle() ||

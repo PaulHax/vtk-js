@@ -40,6 +40,7 @@ import {
 import {
   getTransferFunctionsHash,
   updateScalarTexture,
+  canReuseScalarTexture,
 } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/resourceSharingHelper';
 
 import vtkImageResliceMapperVS from 'vtk.js/Sources/Rendering/OpenGL/glsl/vtkImageResliceMapperVS.glsl';
@@ -370,7 +371,13 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       ) ||
       model.VBOBuildTime.getMTime() < model.resliceGeom.getMTime() ||
       model.scalarTextures.length !== model.currentValidInputs.length ||
-      !model.scalarTextures.every((texture) => !!texture?.getHandle()) ||
+      !model.currentValidInputs.every(({ imageData }, component) =>
+        canReuseScalarTexture(
+          model._openGLRenderWindow,
+          imageData,
+          model.scalarTextures[component]
+        )
+      ) ||
       !model.colorTexture?.getHandle() ||
       !model.pwfTexture?.getHandle() ||
       (useLabelOutline &&
