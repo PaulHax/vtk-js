@@ -1646,7 +1646,6 @@ function vtkOpenGLTexture(publicAPI, model) {
     // streaming, so check for such a change.
     const allocate = !deepEqual(model._prevTexParams, getTexParams());
     const rebuildEntireTexture = !hasUpdatedExtents || allocate;
-    const texStorage = useTexStorage(textureDataType);
     // Immutable storage can be neither specified again nor redefined
     if (allocate && model.handle) {
       model.context.deleteTexture(model.handle);
@@ -1682,7 +1681,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.context.pixelStorei(model.context.UNPACK_ALIGNMENT, 1);
 
     if (rebuildEntireTexture) {
-      if (texStorage) {
+      if (useTexStorage(textureDataType)) {
         if (allocate) {
           model.context.texStorage3D(
             model.target,
