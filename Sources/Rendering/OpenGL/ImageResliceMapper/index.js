@@ -338,7 +338,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     allTextures.forEach((texture) => texture.activate());
 
     // update shaders if required
-    if (publicAPI.updateShaders(model.tris, ren, actor)) {
+    if (publicAPI.updateShaders(model.tris, ren, actor) !== false) {
       // Finally draw
       gl.drawArrays(gl.TRIANGLES, 0, model.tris.getCABO().getElementCount());
       model.tris.getVAO().release();

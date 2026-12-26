@@ -935,7 +935,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
     // draw polygons
     if (model.tris.getCABO().getElementCount()) {
       // First we do the triangles, update the shader, set uniforms, etc.
-      if (publicAPI.updateShaders(model.tris, ren, actor)) {
+      if (publicAPI.updateShaders(model.tris, ren, actor) !== false) {
         gl.drawArrays(gl.TRIANGLES, 0, model.tris.getCABO().getElementCount());
         model.tris.getVAO().release();
       }

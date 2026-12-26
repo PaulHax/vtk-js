@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
@@ -24,6 +24,14 @@ import vtkSkybox from 'vtk.js/Sources/Rendering/Core/Skybox';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
+
+import vtkOpenGLGlyph3DMapper from 'vtk.js/Sources/Rendering/OpenGL/Glyph3DMapper';
+import vtkOpenGLHelper from 'vtk.js/Sources/Rendering/OpenGL/Helper';
+import vtkOpenGLImageCPRMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageCPRMapper';
+import vtkOpenGLImageMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageMapper';
+import vtkOpenGLImageResliceMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageResliceMapper';
+import vtkOpenGLPolyDataMapper from 'vtk.js/Sources/Rendering/OpenGL/PolyDataMapper';
+import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -187,4 +195,76 @@ describe.skipIf(__VTK_TEST_NO_WEBGL__)('failed shader build', () => {
     await expectRecovered(scene, [build]);
     gc.releaseResources();
   });
+});
+
+// A class of an application, whose updateShaders() returns nothing
+const extendWithoutResult = (parent) => (publicAPI, model, initialValues) => {
+  parent.extend(publicAPI, model, initialValues);
+  const { updateShaders } = publicAPI;
+  publicAPI.updateShaders = (...args) => {
+    updateShaders(...args);
+  };
+};
+
+const newHelperWithoutResult = macro.newInstance(
+  extendWithoutResult(vtkOpenGLHelper)
+);
+
+// The mappers of meshes leave the shaders to their helpers.
+const extendWithHelpers = (parent) => (publicAPI, model, initialValues) => {
+  parent.extend(publicAPI, model, initialValues);
+  model.primitives = model.primitives.map((primitive, primitiveType) =>
+    newHelperWithoutResult({ primitiveType })
+  );
+};
+
+function renderImage(gc, createProp) {
+  const { renderer, renderWindow, view } = createTrackedRenderView(gc);
+  renderer.addViewProp(createProp(gc));
+  renderer.resetCamera();
+  const image = view.captureNextImage();
+  renderWindow.render();
+  return image;
+}
+
+describe.skipIf(__VTK_TEST_NO_WEBGL__)('overridden updateShaders()', () => {
+  it.each([
+    [
+      'vtkImageMapper',
+      createAxisAlignedSlice,
+      vtkOpenGLImageMapper,
+      extendWithoutResult,
+    ],
+    [
+      'vtkImageResliceMapper',
+      createResliceSlice,
+      vtkOpenGLImageResliceMapper,
+      extendWithoutResult,
+    ],
+    [
+      'vtkImageCPRMapper',
+      createCurvedReformationSlice,
+      vtkOpenGLImageCPRMapper,
+      extendWithoutResult,
+    ],
+    ['vtkMapper', createConeActor, vtkOpenGLPolyDataMapper, extendWithHelpers],
+    [
+      'vtkGlyph3DMapper',
+      createGlyphActor,
+      vtkOpenGLGlyph3DMapper,
+      extendWithHelpers,
+    ],
+  ])(
+    'draws %s when the override returns nothing',
+    async (className, createProp, parent, extendParent) => {
+      const gc = testUtils.createGarbageCollector();
+      onTestFinished(() => {
+        registerOverride(className, parent.newInstance);
+        gc.releaseResources();
+      });
+      const expected = await renderImage(gc, createProp);
+      registerOverride(className, macro.newInstance(extendParent(parent)));
+      expect(await renderImage(gc, createProp)).toBe(expected);
+    }
+  );
 });
