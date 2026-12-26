@@ -517,6 +517,10 @@ export function extend(publicAPI, model, initialValues = {}) {
   ]);
   macro.moveToProtected(publicAPI, model, ['openGLRenderWindow']);
 
+  // The misspelled names of earlier versions
+  publicAPI.getNuberOfSteps = publicAPI.getNumberOfSteps;
+  publicAPI.setNuberOfSteps = publicAPI.setNumberOfSteps;
+
   // Object methods
   vtkLineIntegralConvolution2D(publicAPI, model);
 }
