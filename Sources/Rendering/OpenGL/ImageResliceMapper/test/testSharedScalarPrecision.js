@@ -8,12 +8,14 @@ import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
+import vtkOpenGLTexture from 'vtk.js/Sources/Rendering/OpenGL/Texture';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
 import vtkVolumeProperty from 'vtk.js/Sources/Rendering/Core/VolumeProperty';
+import { getImageDataHash } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/resourceSharingHelper';
 
 // Half float stores 4097 as 4096, so the slice shows black instead of white
 const exactValue = 4096;
@@ -169,6 +171,45 @@ it
       .setUpdatedExtents([[0, sideLen - 1, 0, sideLen - 1, z, z]]);
     imageData.modified();
     expect(renderCenter()).toEqual(WHITE);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'draws and patches a half float texture that an application registers for its scalars',
+  () => {
+    const { renderer, view, renderCenter } = createScene([
+      'EXT_texture_norm16',
+    ]);
+    const imageData = createImageData(exactValue);
+    const scalars = imageData.getPointData().getScalars();
+    // The application streams into its texture and leaves the scalars behind
+    const streamed = createImageData(exactValue + 4);
+    const texture = vtkOpenGLTexture.newInstance();
+    texture.setOpenGLRenderWindow(view);
+    texture.create3DFilterableFromDataArray({
+      width: sideLen,
+      height: sideLen,
+      depth: sideLen,
+      dataArray: streamed.getPointData().getScalars(),
+      preferSizeOverAccuracy: true,
+    });
+    view.setGraphicsResourceForObject(
+      scalars,
+      texture,
+      getImageDataHash(imageData, scalars)
+    );
+    const slice = createSlice(imageData);
+    slice.getMapper().setPreferSizeOverAccuracy(true);
+    renderer.addActor(slice);
+    renderer.resetCamera();
+    expect(renderCenter()).toEqual(WHITE);
+
+    // The extents hold a corner, and the pixel is in the center
+    scalars.dataChange();
+    slice.getProperty().setUpdatedExtents([[0, 0, 0, 0, 0, 0]]);
+    expect(renderCenter()).toEqual(WHITE);
+    slice.getProperty().setUpdatedExtents([[0, 4, 0, 4, 0, 4]]);
+    expect(renderCenter()).toEqual(BLACK);
   }
 );
 
