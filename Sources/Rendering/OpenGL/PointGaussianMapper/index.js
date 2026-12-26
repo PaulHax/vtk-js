@@ -13,7 +13,9 @@ import { computeCoordShiftAndScale } from 'vtk.js/Sources/Rendering/OpenGL/CellA
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 import {
   buildTable,
+  checkPointOrder,
   createComponentReader,
+  getDirectColors,
   getLookupKey,
   getPointArray,
   lookupTable,
@@ -610,35 +612,14 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
   // Buffers
   // --------------------------------------------------------------------------
 
-  function getDirectColors(poly) {
-    const renderable = model.renderable;
-    if (
-      !renderable.getScalarVisibility() ||
-      !renderable.getDirectColorArray()
-    ) {
-      return null;
-    }
-    const colors = getPointArray(poly, renderable.getDirectColorArray());
-    if (
-      !colors ||
-      colors.getNumberOfComponents() !== 4 ||
-      !(colors.getData() instanceof Float32Array) ||
-      colors.getNumberOfTuples() < poly.getPoints().getNumberOfPoints()
-    ) {
-      throw new Error(
-        'directColorArray requires a four-component Float32 RGBA tuple for each point.'
-      );
-    }
-    return colors;
-  }
-
   function getColorKey(poly) {
     const renderable = model.renderable;
     if (!renderable.getScalarVisibility()) {
       return [false];
     }
-    if (renderable.getDirectColorArray()) {
-      return ['direct', ...objectKey(getDirectColors(poly))];
+    const directColorArray = renderable.getDirectColorArray();
+    if (directColorArray) {
+      return ['direct', ...objectKey(getPointArray(poly, directColorArray))];
     }
     const scalarSource = [
       renderable.getScalarMode(),
@@ -713,7 +694,7 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     const built = model.bufferKeys;
     if (
       built &&
-      built.valid !== false &&
+      built.valid &&
       built.context === keys.context &&
       sameKey(keys.input, built.input) &&
       sameKey(keys.selection, built.selection)
@@ -799,7 +780,7 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
   // The colours of the drawn points, null when there are none, and the direct
   // colour array when they come from one.
   function buildColors(poly, selection) {
-    const direct = getDirectColors(poly);
+    const direct = getDirectColors(model.renderable, poly);
     if (!direct) {
       model.renderable.mapScalars(poly, 1.0);
     }
@@ -919,25 +900,12 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     const cabo = getPointsPrimitive().getCABO();
     const count = poly.getPoints().getNumberOfPoints();
     const pointOrder = model.renderable.getPointOrder();
-    const order = pointOrder.getData();
     const prepared = preparedTextures();
+    const maximumId =
+      stale.includes('order') &&
+      checkPointOrder(pointOrder, getVerts(poly), count, prepared?.maximumId);
+    const order = pointOrder.getData();
     if (stale.includes('order')) {
-      let maximumId = prepared?.maximumId ?? -1;
-      let invalid =
-        !(order instanceof Uint32Array) ||
-        pointOrder.getNumberOfComponents() !== 1 ||
-        !!getVerts(poly)?.getNumberOfCells();
-      for (let i = 0; !prepared && !invalid && i < order.length; i++) {
-        invalid = order[i] >= count;
-        maximumId = Math.max(maximumId, order[i]);
-      }
-      if (invalid) {
-        vtkErrorMacro(
-          'pointOrder requires one-component Uint32 input point ids and no verts cells.'
-        );
-        cabo.setElementCount(0);
-        return false;
-      }
       model.selection = {
         count: order.length,
         pointIds: order,
@@ -961,7 +929,7 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
       cabo.setCoordShiftAndScale(null, null);
       cabo.setColorComponents(4);
       cabo.setElementCount(order.length);
-      return true;
+      return;
     }
     dataTextures.setRenderWindow(model._openGLRenderWindow);
     const allPoints = { count, pointIds: null, cellIds: null };
@@ -1016,47 +984,9 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
       );
     }
     cabo.setElementCount(order.length);
-    return true;
   }
 
-  publicAPI.getNeedToRebuildBufferObjects = () => {
-    const poly = model.currentInput;
-    // A filter can return an output it made before, which is older than the
-    // buffers.
-    if (
-      model.bufferKeys?.context === model.context &&
-      model.bufferKeys.input[0] === poly &&
-      model.bufferKeysTime.getMTime() >
-        Math.max(poly.getMTime(), model.renderable.getMTime())
-    ) {
-      return false;
-    }
-    if (getStaleBuffers(getBufferKeys(poly)).stale.length) {
-      return true;
-    }
-    model.bufferKeysTime.modified();
-    return false;
-  };
-
-  publicAPI.buildBufferObjects = (ren, actor) => {
-    const poly = model.currentInput;
-    const keys = getBufferKeys(poly);
-    if (model.layout.ordered !== keys.ordered) {
-      publicAPI.releaseGraphicsResources();
-    }
-    const { reselect, stale } = getStaleBuffers(keys);
-    // A build that throws can leave parts of two inputs, so the next one
-    // starts over.
-    model.bufferKeys = null;
-    model.layout.ordered = keys.ordered;
-    if (keys.ordered) {
-      keys.valid = buildOrderedSplats(poly, keys, stale, reselect);
-      model.layout.anisotropic = model.renderable.getAnisotropic();
-      model.bufferKeys = keys;
-      model.VBOBuildTime.modified();
-      model.bufferKeysTime.modified();
-      return;
-    }
+  function buildVertexBuffers(poly, keys, stale, reselect) {
     if (reselect) {
       model.selection = getSelection(
         getVerts(poly),
@@ -1089,9 +1019,55 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
         );
       }
     });
-    layout.anisotropic = isSplatting() && model.renderable.getAnisotropic();
-
     cabo.setElementCount(selection.count);
+  }
+
+  publicAPI.getNeedToRebuildBufferObjects = () => {
+    const poly = model.currentInput;
+    // A filter can return an output it made before, which is older than the
+    // buffers.
+    if (
+      model.bufferKeys?.context === model.context &&
+      model.bufferKeys.input[0] === poly &&
+      model.bufferKeysTime.getMTime() >
+        Math.max(poly.getMTime(), model.renderable.getMTime())
+    ) {
+      return false;
+    }
+    if (getStaleBuffers(getBufferKeys(poly)).stale.length) {
+      return true;
+    }
+    model.bufferKeysTime.modified();
+    return false;
+  };
+
+  let lastError = null;
+
+  publicAPI.buildBufferObjects = (ren, actor) => {
+    const poly = model.currentInput;
+    const keys = getBufferKeys(poly);
+    if (model.layout.ordered !== keys.ordered) {
+      publicAPI.releaseGraphicsResources();
+    }
+    const { reselect, stale } = getStaleBuffers(keys);
+    model.layout.ordered = keys.ordered;
+    try {
+      const build = keys.ordered ? buildOrderedSplats : buildVertexBuffers;
+      build(poly, keys, stale, reselect);
+      model.layout.anisotropic =
+        isSplatting() && model.renderable.getAnisotropic();
+      keys.valid = true;
+      lastError = null;
+    } catch (error) {
+      // The buffers can hold parts of two inputs now, so nothing is drawn and
+      // the next build starts over.
+      keys.valid = false;
+      getPointsPrimitive().getCABO().setElementCount(0);
+      if (error.message !== lastError) {
+        vtkErrorMacro(error.message);
+        lastError = error.message;
+      }
+    }
     model.bufferKeys = keys;
     model.VBOBuildTime.modified();
     model.bufferKeysTime.modified();

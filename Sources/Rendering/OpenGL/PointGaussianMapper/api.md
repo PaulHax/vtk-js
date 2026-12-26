@@ -25,22 +25,26 @@ input without verts cells. It is a one-component `vtkDataArray` backed by
 scales, rotations and opacities remain in GPU data textures. Updating only the
 order uploads only its integer texture; changing an attribute uploads only that
 attribute. This path supports subsets and repeated ids, and selection returns
-the original input ids. An empty order draws nothing. Invalid ids or verts cells
-produce an error and draw nothing. Simple points ignore the order.
+the original input ids. An empty order draws nothing. Simple points ignore the
+order.
 
 The caller supplies the order and blending policy. For ordinary alpha blending,
 sort from back to front. This option does not change the default translucent
 pass or perform sorting. Each attribute and the order must fit within the
 device's maximum two-dimensional texture size.
 
+Input that cannot be drawn logs an error once and draws nothing until it is
+corrected: an order with invalid ids or with verts cells, direct colors without
+a tuple for each point, or more points than fit in a texture. The rest of the
+scene is drawn.
+
 An optional `directColorArray` names four-component Float32 RGBA point data. It
 bypasses scalar mapping and byte conversion while scalar visibility is on,
 retaining the RGB range required by reconstructed appearance. The source must
-supply one tuple per input point, otherwise drawing throws; `opacityArray`, when
-present, still replaces its alpha. The renderer does not infer the
-reconstruction color space or a blending policy. A normalized render target
-requires premultiplied shader output and a source blend factor of one to avoid
-clamping colors before alpha blending.
+supply one tuple per input point; `opacityArray`, when present, still replaces
+its alpha. The renderer does not infer the reconstruction color space or a
+blending policy. A normalized render target requires premultiplied shader output
+and a source blend factor of one to avoid clamping colors before alpha blending.
 
 Indexed rendering accepts complete changed-tuple history through
 `setPointAttributeUpdateRanges`. After in-place edits, call each source array's

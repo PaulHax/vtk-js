@@ -108,7 +108,8 @@ export type vtkPointGaussianMapper = vtkMapper & {
   /**
    * Use a named four-component Float32 point-data array directly as RGBA,
    * bypassing scalar mapping and byte conversion while scalar visibility is on.
-   * Drawing throws unless the array exists and has a tuple for each point.
+   * Without such an array, or when some point has no tuple, an error is logged
+   * once and nothing is drawn until this is corrected.
    * RGB values retain their floating-point range. The caller supplies color
    * space and composition policy; normalized targets need premultiplied alpha
    * to preserve color range before blending. OpacityArray, when specified,
@@ -127,8 +128,10 @@ export type vtkPointGaussianMapper = vtkMapper & {
   /**
    * Draw the listed input point ids in order. The array must have one component
    * and Uint32Array storage; subsets and repeated ids are allowed. In splat
-   * mode, the input must have no verts cells. Point attributes remain resident
-   * in GPU textures, so changing only this array uploads only the order.
+   * mode, the input must have no verts cells. For any other array or input an
+   * error is logged once and nothing is drawn until this is corrected. Point
+   * attributes remain resident in GPU textures, so changing only this array
+   * uploads only the order.
    * Call modified() after editing the array in place. Hardware selection
    * returns input point ids. Ignored for simple points (scaleFactor zero).
    * This vtk.js extension does not sort points or select a blending policy.

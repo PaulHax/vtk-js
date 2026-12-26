@@ -349,13 +349,17 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'vtkPointGaussianMapper rejects invalid orders and draws after they are corrected',
+  'vtkPointGaussianMapper neither draws nor picks an invalid or an empty order',
   async () => {
-    allowLogs('error', /pointOrder requires/, 2);
+    allowLogs('error', /pointOrder requires/);
     const gc = testUtils.createGarbageCollector();
     const scene = makeScene(gc);
     const order = gc.registerResource(orderArray([2]));
     scene.mapper.setPointOrder(order);
+    const selector = createPointSelector(scene);
+    expect(await selector.selectAsync(scene.renderer, 30, 30, 30, 30)).toEqual(
+      []
+    );
     expect(rgbaAt(await capture(scene), 30, 30).slice(0, 3)).toEqual([0, 0, 0]);
     order.setData(Uint32Array.of(1));
     expect(rgbaAt(await capture(scene), 30, 30)[2]).toBeGreaterThan(0);

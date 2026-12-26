@@ -38,7 +38,50 @@ export function getPointArray(dataSet, name) {
 // What a value derived from an object depends on: the object and its
 // modification time.
 export function objectKey(object) {
-  return [object, object ? object.getMTime() : 0];
+  return [object, object?.getMTime?.() ?? 0];
+}
+
+// The direct colors of a mapper, or null without them. Throws, for the backend
+// to log, when they do not color every point.
+export function getDirectColors(mapper, poly) {
+  const name = mapper.getScalarVisibility() && mapper.getDirectColorArray();
+  if (!name) {
+    return null;
+  }
+  const colors = getPointArray(poly, name);
+  if (
+    !(colors?.getData() instanceof Float32Array) ||
+    colors.getNumberOfComponents() !== 4 ||
+    colors.getNumberOfTuples() < poly.getPoints().getNumberOfPoints()
+  ) {
+    throw new Error(
+      'directColorArray requires a four-component Float32 RGBA tuple for each point.'
+    );
+  }
+  return colors;
+}
+
+// The largest point id of an order, which is searched unless it is known.
+// Throws, for the backend to log, when the points cannot be drawn in the order.
+export function checkPointOrder(pointOrder, verts, count, knownLargestId) {
+  const ids = pointOrder.getData?.();
+  let largestId = knownLargestId ?? -1;
+  if (knownLargestId === undefined && ids instanceof Uint32Array) {
+    for (let i = 0; i < ids.length; i++) {
+      largestId = Math.max(largestId, ids[i]);
+    }
+  }
+  if (
+    !(ids instanceof Uint32Array) ||
+    pointOrder.getNumberOfComponents() !== 1 ||
+    verts?.getNumberOfCells() ||
+    (knownLargestId === undefined && largestId >= count)
+  ) {
+    throw new Error(
+      'pointOrder requires one-component Uint32 input point ids and no verts cells.'
+    );
+  }
+  return largestId;
 }
 
 export function sameKey(a, b) {
@@ -112,6 +155,8 @@ export default {
   createComponentReader,
   getPointArray,
   objectKey,
+  getDirectColors,
+  checkPointOrder,
   sameKey,
   getLookupKey,
   buildTable,

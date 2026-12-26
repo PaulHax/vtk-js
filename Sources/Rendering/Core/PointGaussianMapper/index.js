@@ -212,9 +212,11 @@ function vtkPointGaussianMapper(publicAPI, model) {
     Math.max(
       superClass.getMTime(),
       orderTime.getMTime(),
-      ...[model.scaleFunction, model.scalarOpacityFunction, model.pointOrder]
-        .filter(Boolean)
-        .map((piecewiseFunction) => piecewiseFunction.getMTime())
+      ...[
+        model.scaleFunction,
+        model.scalarOpacityFunction,
+        model.pointOrder,
+      ].map((input) => input?.getMTime?.() ?? 0)
     );
 
   // Whether an opacity array maps only to opacities of one, kept per array.

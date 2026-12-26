@@ -1,4 +1,5 @@
 import { it, expect, vi } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 import macro from 'vtk.js/Sources/macros';
@@ -258,48 +259,6 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__).each([
-  ['points', { scaleFactor: 0 }],
-  ['splats', {}],
-  ['ordered splats', { pointOrder: [0] }],
-])(
-  'vtkPointGaussianMapper refuses %s with missing colours in every frame',
-  async (name, { pointOrder, ...values }) => {
-    const gc = testUtils.createGarbageCollector();
-    const mapper = vtkPointGaussianMapper.newInstance({
-      scaleFactor: 0.15,
-      emissive: false,
-      splatShaderCode: DISC,
-      ...values,
-      ...(pointOrder && {
-        pointOrder: gc.registerResource(
-          vtkDataArray.newInstance({ values: Uint32Array.from(pointOrder) })
-        ),
-      }),
-    });
-    const scene = createScene(
-      gc,
-      mapper,
-      createPolyData(gc, [0, 0, 0], [255, 0, 0]),
-      60
-    );
-    scene.actor.getProperty().setPointSize(6);
-    lookDownZ(scene.renderer, 1.5);
-    const centre = async () => rgbaAt(await capture(scene), 30, 30).slice(0, 3);
-    expect(await centre()).toEqual([255, 0, 0]);
-
-    mapper.setDirectColorArray('missing');
-    for (const frame of ['first', 'second']) {
-      expect(() => scene.renderWindow.render(), frame).toThrow(
-        'directColorArray'
-      );
-    }
-    mapper.setDirectColorArray(null);
-    expect(await centre()).toEqual([255, 0, 0]);
-    gc.releaseResources();
-  }
-);
-
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'vtkPointGaussianMapper draws its old input again after one that does not fit',
   async () => {
@@ -335,11 +294,12 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       const before = await capture(scene);
       expect(rgbaAt(before, 30, 30).slice(0, 3)).toEqual([255, 0, 0]);
 
+      allowLogs('error', /maximum data texture size/);
       filter.select(large);
       for (const frame of ['first', 'second']) {
-        expect(() => scene.renderWindow.render(), frame).toThrow(
-          'maximum data texture size'
-        );
+        const image = await capture(scene);
+        expect(rgbaAt(image, 30, 30).slice(0, 3), frame).toEqual([0, 0, 0]);
+        mapper.modified();
       }
       filter.select(small);
       expect((await capture(scene)).data).toEqual(before.data);

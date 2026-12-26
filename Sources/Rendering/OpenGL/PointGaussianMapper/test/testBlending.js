@@ -220,11 +220,16 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
         [[0, 0, 0], RED],
         [[0, 0, 1], GREEN],
       ],
-      { scaleFactor: 0, emissive: true, directColorArray: 'missing' }
+      { scaleFactor: 0, emissive: true }
     );
-    expect(() => scene.renderWindow.render()).toThrow('directColorArray');
+    const properties = scene.mapper.getViewSpecificProperties();
+    const callback = () => {
+      throw new Error('callback of the application');
+    };
+    properties.ShadersCallbacks = [{ callback }];
+    expect(() => scene.renderWindow.render()).toThrow('of the application');
 
-    scene.mapper.setDirectColorArray(null);
+    properties.ShadersCallbacks = [];
     scene.mapper.setEmissive(false);
     const image = await capture(scene);
     expect(rgbaAt(image, 20, 20).slice(0, 3)).toEqual(GREEN);
