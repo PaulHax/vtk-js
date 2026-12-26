@@ -1,6 +1,11 @@
 import { vtkObject } from '../../../interfaces';
 import { Nullable } from '../../../types';
 
+/**
+ * Limits by name, or all limits of an adapter or a device.
+ */
+type WebGPULimits = GPUSupportedLimits | GPUDeviceDescriptor['requiredLimits'];
+
 export interface IWebGPUConfigurationInitialValues {
   /**
    * Power preference for the adapter request.
@@ -13,7 +18,7 @@ export interface IWebGPUConfigurationInitialValues {
    * initialization asks for every limit that the adapter offers.
    * @defaultValue undefined
    */
-  requiredLimits?: GPUDeviceDescriptor['requiredLimits'];
+  requiredLimits?: WebGPULimits;
 
   /**
    * Features to request when the adapter supports them. Without
@@ -109,9 +114,9 @@ export interface vtkWebGPUConfiguration extends vtkObject {
 
   /**
    * Get the limits that the adapter and the device must supply, or undefined
-   * if the adapter limits are used.
+   * if the adapter limits are used. Only the limits that were set are there.
    */
-  getRequiredLimits(): GPUDeviceDescriptor['requiredLimits'];
+  getRequiredLimits(): GPUSupportedLimits | undefined;
 
   /**
    * Set the limits that the adapter and the device must supply.
@@ -128,9 +133,7 @@ export interface vtkWebGPUConfiguration extends vtkObject {
    * @param requiredLimits the limits, or undefined to use the adapter limits
    * @returns true if the value changed
    */
-  setRequiredLimits(
-    requiredLimits: GPUDeviceDescriptor['requiredLimits']
-  ): boolean;
+  setRequiredLimits(requiredLimits: WebGPULimits): boolean;
 
   /**
    * Get the optional features requested when supported by the adapter.
