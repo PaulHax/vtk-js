@@ -163,11 +163,11 @@ export default function createCaptures(publicAPI, model, resizeView) {
       };
     },
 
-    // The view draws no more frames.
+    // The view draws no more frames, so the captures get no image.
     cancel() {
       waiting.forEach(({ resolve, uncoverCanvas }) => {
         uncoverCanvas?.();
-        resolve(null);
+        resolve('');
       });
       waiting.clear();
     },

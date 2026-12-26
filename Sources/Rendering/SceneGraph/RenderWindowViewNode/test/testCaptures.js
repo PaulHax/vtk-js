@@ -162,7 +162,7 @@ itOnEitherAPI(
       view.captureNextImage('image/png', { scale: 2 }),
     ];
     view.delete();
-    expect(await Promise.all(captures)).toEqual([null, null]);
+    expect(await Promise.all(captures)).toEqual(['', '']);
   }
 );
 
@@ -234,7 +234,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       const capture = deleted.view.captureNextImage();
       deleted.renderWindow.render();
       deleted.view.delete();
-      expect(await capture).toBe(null);
+      expect(await capture).toBe('');
       // The image of the other view arrives after the readback was cut short.
       other.renderWindow.render();
       await other.view.getPixelsAsync();

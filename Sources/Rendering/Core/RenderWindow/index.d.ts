@@ -57,7 +57,7 @@ export interface vtkRenderWindow extends vtkObject {
    * @param {String} format
    * @param {*} opts
    */
-  captureImages(format?: string, opts?: any): Promise<Nullable<string>>[];
+  captureImages(format?: string, opts?: any): Promise<string>[];
 
   /**
    * Switch the rendering backend between WebGL and WebGPU.
