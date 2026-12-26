@@ -14,6 +14,7 @@ export interface ITextureInitialValues {
   jsImageData?: ImageData;
   repeat?: boolean;
   interpolate?: boolean;
+  mipmap?: boolean;
   edgeClamp?: boolean;
   imageLoaded?: boolean;
   mipLevel?: number;
@@ -84,7 +85,7 @@ export interface vtkTexture extends vtkTextureBase {
 
   /**
    * Sets the filters and wrap modes to use instead of those that follow from
-   * repeat and interpolate, or null to go back to these. WebGL only.
+   * repeat, interpolate and mipmap, or null to go back to these. WebGL only.
    *
    * A mipmap filter needs a mip chain. Images and 8 bit input data get one when
    * they are uploaded, compressed data must bring one that reaches 1x1. Other
@@ -148,6 +149,11 @@ export interface vtkTexture extends vtkTextureBase {
    * Returns true if the texture is set to interpolate between texels.
    */
   getInterpolate(): boolean;
+
+  /**
+   * Returns true if the texture is set to have mip levels.
+   */
+  getMipmap(): boolean;
 
   /**
    * Returns the image used by the texture.
@@ -226,6 +232,18 @@ export interface vtkTexture extends vtkTextureBase {
    * @default false
    */
   setInterpolate(interpolate: boolean): boolean;
+
+  /**
+   * Sets whether an interpolated texture has mip levels. They keep it smooth
+   * where it is drawn smaller than it is, and take a third more memory. Images
+   * and 8 bit input data can have them.
+   *
+   * Without it WebGL makes mip levels only for textures that are `resizable`.
+   * WebGPU makes them for every interpolated texture.
+   * @param mipmap
+   * @default false
+   */
+  setMipmap(mipmap: boolean): boolean;
 
   /**
    * Sets the image used by the texture.

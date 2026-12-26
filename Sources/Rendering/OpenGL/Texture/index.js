@@ -83,6 +83,17 @@ function vtkOpenGLTexture(publicAPI, model) {
       : 1;
   }
 
+  // Texels of a 2D texture, with its mip chain
+  function getTexelCount() {
+    let count = 0;
+    for (let level = 0; level < getStorageLevels(); level++) {
+      count +=
+        Math.max(1, Math.floor(model.width / 2 ** level)) *
+        Math.max(1, Math.floor(model.height / 2 ** level));
+    }
+    return count;
+  }
+
   // Renders myself
   publicAPI.render = (renWin = null) => {
     if (renWin) {
@@ -107,21 +118,21 @@ function vtkOpenGLTexture(publicAPI, model) {
     const wantsMipmaps = sampler
       ? samplerUsesMipmaps(sampler)
       : model.renderable.getInterpolate();
-    // A mipmap filter leaves a texture without a mip chain black
-    const samplerMipmaps =
-      sampler !== null &&
+    const hasMipChain =
       wantsMipmaps &&
+      (sampler !== null || model.renderable.getMipmap()) &&
       (hasCompressedData ? completeCompressedChain : sourceAllowsMipmaps());
-    // _mipmapStorage without a sampler: the chain was made for a removed one
+    const mipmapStorage = hasMipChain && !hasCompressedData;
     if (
       hasCompressedData ||
-      (sampler ? !samplerMipmaps : model._mipmapStorage)
+      (!mipmapStorage && (sampler || model._mipmapStorage))
     ) {
       publicAPI.setGenerateMipmap(false);
     }
     if (sampler) {
+      // A mipmap filter leaves a texture without a mip chain black
       publicAPI.setMinificationFilter(
-        wantsMipmaps && !samplerMipmaps
+        wantsMipmaps && !hasMipChain
           ? samplerBaseFilter(sampler.minFilter)
           : SAMPLER_FILTERS.get(sampler.minFilter)
       );
@@ -165,7 +176,6 @@ function vtkOpenGLTexture(publicAPI, model) {
       !model.handle ||
       model.renderable.getMTime() > model.textureBuildTime.getMTime()
     ) {
-      const mipmapStorage = samplerMipmaps && !hasCompressedData;
       if (
         (model.compressed && !hasCompressedData) ||
         model._mipmapStorage !== mipmapStorage
@@ -286,9 +296,8 @@ function vtkOpenGLTexture(publicAPI, model) {
           }
         }
         if (
-          sampler
-            ? samplerMipmaps
-            : wantsMipmaps && inScalars.getNumberOfComponents() === 4
+          mipmapStorage ||
+          (!sampler && wantsMipmaps && inScalars.getNumberOfComponents() === 4)
         ) {
           useMipmaps();
         }
@@ -1111,9 +1120,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     }
 
     model.allocatedGPUMemoryInBytes =
-      model.width *
-      model.height *
-      model.depth *
+      getTexelCount() *
       numComps *
       model._openGLRenderWindow.getDefaultTextureByteSize(
         dataType,
@@ -1259,7 +1266,10 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.depth = 1;
     model.numberOfDimensions = 2;
     model._openGLRenderWindow.activateTexture(publicAPI);
-    model.maxLevel = data.length / 6 - 1;
+    const generatesLevels = model._mipmapStorage && data.length === 6;
+    model.maxLevel = generatesLevels
+      ? getStorageLevels() - 1
+      : data.length / 6 - 1;
     publicAPI.createTexture();
     publicAPI.bind();
 
@@ -1296,7 +1306,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     if (useTexStorage(dataType)) {
       model.context.texStorage2D(
         model.target,
-        6,
+        generatesLevels ? getStorageLevels() : 6,
         model.internalFormat,
         model.width,
         model.height
@@ -1309,12 +1319,9 @@ function vtkOpenGLTexture(publicAPI, model) {
       let w = model.width;
       let h = model.height;
       while (w >= 1 && h >= 1) {
-        // All mipmap levels down to 1x1 are allocated; levels beyond
-        // model.maxLevel are left null and capped via TEXTURE_MAX_LEVEL.
-        let tempData = null;
-        if (j <= model.maxLevel) {
-          tempData = invertedData[6 * j + i];
-        }
+        // All mipmap levels down to 1x1 are allocated; levels without data are
+        // left null and are generated below or capped via TEXTURE_MAX_LEVEL.
+        const tempData = invertedData[6 * j + i] ?? null;
         if (useTexStorage(dataType)) {
           if (tempData != null) {
             model.context.texSubImage2D(
@@ -1358,8 +1365,10 @@ function vtkOpenGLTexture(publicAPI, model) {
         getNorm16Ext(),
         publicAPI.useHalfFloat()
       );
-    // generateMipmap must not be called here because we manually upload all levels
-    // if it is called, all levels will be overwritten
+    // generateMipmap would overwrite the lower levels that data brings
+    if (generatesLevels) {
+      model.context.generateMipmap(model.target);
+    }
 
     publicAPI.deactivate();
     return true;
@@ -1559,9 +1568,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     }
 
     model.allocatedGPUMemoryInBytes =
-      model.width *
-      model.height *
-      model.depth *
+      getTexelCount() *
       model.components *
       model._openGLRenderWindow.getDefaultTextureByteSize(
         VtkDataTypes.UNSIGNED_CHAR,
@@ -1637,9 +1644,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     }
 
     model.allocatedGPUMemoryInBytes =
-      model.width *
-      model.height *
-      model.depth *
+      getTexelCount() *
       model.components *
       model._openGLRenderWindow.getDefaultTextureByteSize(
         VtkDataTypes.UNSIGNED_CHAR,
