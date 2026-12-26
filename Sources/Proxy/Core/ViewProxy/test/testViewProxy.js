@@ -44,7 +44,9 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const gc = testUtils.createGarbageCollector();
     const container = createContainer(gc);
 
-    const proxy = gc.registerResource(vtkViewProxy.newInstance());
+    const proxy = gc.registerResource(
+      vtkViewProxy.newInstance({ orientation: -1 })
+    );
     proxy.setOrientationAxesVisibility(false);
     // Only the camera reset of the first render brings the sphere into view.
     proxy.addRepresentation(createRedSphere(gc, [50, 60, 70]));
