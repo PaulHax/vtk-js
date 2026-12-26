@@ -23,6 +23,8 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
   let onCameraModifiedSub = null;
   let parentViewport = null;
   let selfSubscription = null;
+  let resized = false;
+  let drawnAtNewSize = false;
 
   function releaseSubscriptions() {
     while (subscriptions.length) {
@@ -77,13 +79,33 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
     }
   };
 
-  // Leaves rendering to whoever resized the view or its parent renderer.
   function fitViewport() {
     selfRenderer.setViewport(...publicAPI.computeViewport());
   }
 
-  // Lights and background also modify the parent, even in the middle of a
-  // render, so only react to a new viewport.
+  function onViewResized() {
+    fitViewport();
+    resized = true;
+    drawnAtNewSize = false;
+  }
+
+  function onViewRendered() {
+    drawnAtNewSize = resized;
+  }
+
+  // Resizing a canvas clears it. The browser reports the new size right before
+  // it paints, so this draws the view for an application that only resizes it.
+  // One that renders it too has done so by then.
+  const resizeObserver = new ResizeObserver(() => {
+    if (!drawnAtNewSize) {
+      publicAPI.updateViewport();
+    }
+    resized = false;
+    drawnAtNewSize = false;
+  });
+
+  // Leaves rendering to whoever changed the parent. Lights and background also
+  // modify it, even in the middle of a render, so only react to a new viewport.
   function onParentModified(parent) {
     const viewport = parent.getViewport();
     if (viewport.some((value, i) => value !== parentViewport[i])) {
@@ -174,9 +196,13 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
 
       onCameraModifiedSub = ren.getActiveCamera().onModified(onCameraModified);
       parentViewport = ren.getViewport();
+      const view = model._interactor.getView();
+      resizeObserver.observe(view.getCanvas());
       subscriptions.push(
+        { unsubscribe: () => resizeObserver.disconnect() },
         // Ahead of the other listeners, since one of them may render the view.
-        model._interactor.getView().onWindowResizeEvent(fitViewport, 1),
+        view.onWindowResizeEvent(onViewResized, 1),
+        model._interactor.onRenderEvent(onViewRendered),
         ren.onEvent((event) => {
           if (event.type === 'ActiveCameraEvent') {
             if (onCameraModifiedSub) {
