@@ -538,29 +538,68 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     return `${req.format}:${req.mipLevel ?? 0}:${req.usage}`;
   }
 
-  // Write the full image into the most recent texture of the data array, if
-  // it has the requested size and format. All holders of that texture then
-  // see the new content, and no new texture is allocated.
-  function _rewriteLiveTexture(req) {
-    const state = _getScalarState(req.dataArray);
-    const texture = state.liveTextures.get(_liveTextureKey(req))?.deref();
-    if (!texture || !_canPatchTexture(texture, req)) {
+  // The texture that an owner holds, unless somebody else uses it too
+  function _getSoleTexture(owner) {
+    const texture = model.textureOwners.get(owner);
+    const isShared =
+      model.textureUseCounts.get(texture) !== 1 ||
+      model.unownedTextures.has(texture);
+    return isShared ? null : texture;
+  }
+
+  // Record that the texture holds the values of the data array. A later full
+  // upload of that array writes into it.
+  //
+  // A texture can come from an earlier data array. When only the owner uses it,
+  // requests for the earlier array must not find it any more, so this removes
+  // its cache keys. When others use it, both arrays have the same values. Either
+  // can get different ones later, so the texture is then live for neither.
+  function _setLiveTexture(req, texture, owner) {
+    if (!texture || typeof texture !== 'object') {
+      return;
+    }
+    const key = _liveTextureKey(req);
+    const { liveTextures } = _getScalarState(req.dataArray);
+    const earlier = model.textureContents.get(texture);
+    const isMoved = !!earlier && earlier.liveTextures !== liveTextures;
+    const isLive = !isMoved || _getSoleTexture(owner) === texture;
+    if (isMoved && earlier.liveTextures?.get(key)?.deref() === texture) {
+      earlier.liveTextures.delete(key);
+    }
+    if (isMoved && isLive) {
+      model.device.removeCachedObject(texture);
+    }
+    /* eslint-disable no-undef */
+    if (isLive) {
+      liveTextures.set(key, new WeakRef(texture));
+    }
+    model.textureContents.set(texture, {
+      liveTextures: isLive ? liveTextures : null,
+      values: new WeakRef(req.dataArray.getData()),
+    });
+    /* eslint-enable no-undef */
+  }
+
+  // Write the full image into an existing texture of the requested size and
+  // format, so that no second one is allocated. That is the most recent texture
+  // of the data array, whose holders then all see the new content. A streamed
+  // update with a new data array goes into the texture that only the owner uses.
+  // Without updated extents the owner may just show another image, and somebody
+  // else can still get the texture of the earlier image in the same frame.
+  function _rewriteTexture(req, { owner, updatedExtents }) {
+    const { liveTextures } = _getScalarState(req.dataArray);
+    let texture = liveTextures.get(_liveTextureKey(req))?.deref();
+    if (!_canPatchTexture(texture, req) && updatedExtents?.length) {
+      texture = _getSoleTexture(owner);
+    }
+    if (!_canPatchTexture(texture, req)) {
       return null;
     }
     _prepareNativeArray(req);
     texture.writeImageData(req);
+    _setLiveTexture(req, texture, owner);
     model.device.getCachedObject(req.hash, () => texture);
     return texture;
-  }
-
-  function _setLiveTexture(req, texture) {
-    if (texture && typeof texture === 'object') {
-      _getScalarState(req.dataArray).liveTextures.set(
-        _liveTextureKey(req),
-        // eslint-disable-next-line no-undef
-        new WeakRef(texture)
-      );
-    }
   }
 
   // Return the texture that the updated extents of a request can patch, or null
@@ -579,13 +618,14 @@ function vtkWebGPUTextureManager(publicAPI, model) {
       return null;
     }
     // A partial write keeps the texels outside of the extents, so the target
-    // must already hold this data array. The texture of a different array can
-    // have the same size and format.
+    // must already hold this data array, or another one around the same values.
+    // The texture of different values can have the same size and format.
     const liveTextures = _getScalarState(scalars).liveTextures;
     const isLive = [...liveTextures.values()].some(
       (liveTexture) => liveTexture.deref() === texture
     );
-    return isLive ? texture : null;
+    const values = model.textureContents.get(texture)?.values.deref();
+    return isLive || values === scalars.getData() ? texture : null;
   }
 
   // get a texture or create it if not cached.
@@ -672,11 +712,6 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     }
     if (updatedExtents?.length && _canPatchTexture(patchTexture, treq)) {
       const writeSucceeded = _writeExtents(patchTexture, treq, updatedExtents);
-      if (writeSucceeded && !cachedTexture) {
-        // Add a cache key for the modified texture. Other users can share the
-        // new content. This does not require a full upload.
-        model.device.getCachedObject(treq.hash, () => patchTexture);
-      }
       if (writeSucceeded) {
         _cacheScalarFormat(
           treq.dataArray,
@@ -686,7 +721,12 @@ function vtkWebGPUTextureManager(publicAPI, model) {
         if (treq.fitsHalfFloat) {
           _markHalfFloatFit(treq.dataArray, version);
         }
-        _setLiveTexture(treq, patchTexture);
+        _setLiveTexture(treq, patchTexture, options.owner);
+        if (!model.device.hasCachedObject(treq.hash)) {
+          // Add a cache key for the modified texture. Other users can share the
+          // new content. This does not require a full upload.
+          model.device.getCachedObject(treq.hash, () => patchTexture);
+        }
         return patchTexture;
       }
     }
@@ -714,21 +754,21 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     if (cachedResult) {
       return cachedResult;
     }
-    const rewrittenTexture = _rewriteLiveTexture(treq);
+    const rewrittenTexture = _rewriteTexture(treq, options);
     if (rewrittenTexture) {
       return rewrittenTexture;
     }
     const newTexture = model.device.getTextureManager().getTexture(treq);
-    _setLiveTexture(treq, newTexture);
+    _setLiveTexture(treq, newTexture, options.owner);
     return newTexture;
   }
 
   /**
    * Return a texture for an image. When `updatedExtents` contains all regions
    * that changed since the last request of `owner`, patch the texture from that
-   * request if it holds the scalars of the image. If it does not, upload the
-   * full image. A caller without an owner gives the texture to patch as
-   * `existingTexture`.
+   * request if it holds the values array of the image. If it does not, upload
+   * the full image, into the same texture when only `owner` uses it. A caller
+   * without an owner gives the texture to patch as `existingTexture`.
    *
    * `preferSizeOverAccuracy` permits binary16 storage when the scalar range is
    * not exact in that format.
@@ -957,6 +997,7 @@ const DEFAULT_VALUES = {
   handle: null,
   device: null,
   scalarFormats: null,
+  textureContents: null,
   textureOwners: null,
   textureUseCounts: null,
   unownedTextures: null,
@@ -968,6 +1009,7 @@ const DEFAULT_VALUES = {
 export function extend(publicAPI, model, initialValues = {}) {
   Object.assign(model, DEFAULT_VALUES, initialValues);
   model.scalarFormats = new WeakMap();
+  model.textureContents = new WeakMap();
   model.textureOwners = new WeakMap();
   model.textureUseCounts = new Map();
   model.unownedTextures = new WeakSet();

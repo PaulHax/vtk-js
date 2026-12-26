@@ -264,7 +264,8 @@ export interface vtkImageProperty extends vtkObject {
    * If there are zero extents, the mapper updates the entire volume texture.
    * Otherwise, the mapper will only update the texture by the specified extents
    * during the next render call. If no texture is allocated, the mapper uploads
-   * the entire image.
+   * the entire image. It also does so for a new data array, so keep one array,
+   * write the updates into it and call its dataChange().
    *
    * The extents must cover every voxel that changed since the mapper last drew
    * the scalars, in each window that shows them, because mappers that share the
