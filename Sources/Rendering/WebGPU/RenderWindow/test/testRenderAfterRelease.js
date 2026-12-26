@@ -360,7 +360,9 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     expect(picked).toHaveLength(1);
     expect(await countPickedPixels(createdSelector)).toEqual(picked);
 
+    const pickedDuringRelease = countPickedPixels(createdSelector);
     view.releaseGraphicsResources();
+    await expect(pickedDuringRelease).rejects.toThrow();
 
     expect(await countPickedPixels(ownSelector)).toEqual(picked);
     expect(await countPickedPixels(createdSelector)).toEqual(picked);
