@@ -357,17 +357,23 @@ function vtkOpenGLTexture(publicAPI, model) {
   // Blocky rather than blank: falls back to nearest sampling for a format the
   // context cannot filter. Such a format gets no mipmaps either, so mipmap
   // filters fall back to nearest too.
-  const getSampledFilterMode = (filter) => {
-    if (filter === Filter.NEAREST || canFilterLinearly()) {
-      return publicAPI.getOpenGLFilterMode(filter);
-    }
-    if (LINEAR_FILTERS.includes(filter) && !hasWarnedNearestFallback) {
+  const sendFilters = () => {
+    const filters = [model.minificationFilter, model.magnificationFilter];
+    const isSupported =
+      filters.every((filter) => filter === Filter.NEAREST) ||
+      canFilterLinearly();
+    if (!isSupported && isFilteredLinearly() && !hasWarnedNearestFallback) {
       hasWarnedNearestFallback = true;
       vtkWarningMacro(
         'This device cannot filter the texture format in use, so the texture is sampled with nearest filtering instead.'
       );
     }
-    return publicAPI.getOpenGLFilterMode(Filter.NEAREST);
+    const [minFilter, magFilter] = filters.map((filter) =>
+      publicAPI.getOpenGLFilterMode(isSupported ? filter : Filter.NEAREST)
+    );
+    const gl = model.context;
+    gl.texParameteri(model.target, gl.TEXTURE_MIN_FILTER, minFilter);
+    gl.texParameteri(model.target, gl.TEXTURE_MAG_FILTER, magFilter);
   };
 
   const getNorm16Ext = () => {
@@ -417,16 +423,7 @@ function vtkOpenGLTexture(publicAPI, model) {
         // See: http://www.openmodel.context..org/wiki/Common_Mistakes#Creating_a_complete_texture
         // turn off mip map filter or set the base and max level correctly. here
         // both are done.
-        model.context.texParameteri(
-          model.target,
-          model.context.TEXTURE_MIN_FILTER,
-          getSampledFilterMode(model.minificationFilter)
-        );
-        model.context.texParameteri(
-          model.target,
-          model.context.TEXTURE_MAG_FILTER,
-          getSampledFilterMode(model.magnificationFilter)
-        );
+        sendFilters();
 
         model.context.texParameteri(
           model.target,
@@ -555,17 +552,7 @@ function vtkOpenGLTexture(publicAPI, model) {
       publicAPI.getOpenGLWrapMode(model.wrapR)
     );
 
-    model.context.texParameteri(
-      model.target,
-      model.context.TEXTURE_MIN_FILTER,
-      getSampledFilterMode(model.minificationFilter)
-    );
-
-    model.context.texParameteri(
-      model.target,
-      model.context.TEXTURE_MAG_FILTER,
-      getSampledFilterMode(model.magnificationFilter)
-    );
+    sendFilters();
 
     model.context.texParameteri(
       model.target,
