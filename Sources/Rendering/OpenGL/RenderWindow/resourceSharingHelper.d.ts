@@ -31,6 +31,23 @@ export function getImageDataHash(
 ): string;
 
 /**
+ * Whether a mapper can draw a texture that it got from `updateScalarTexture()`
+ * again, as long as the scalars of the image have not changed since.
+ *
+ * It cannot after a release of the graphics resources, or once an application
+ * has registered a texture of its own for these scalars.
+ *
+ * @param openGLRenderWindow The render window that owns the shared texture
+ * @param imageData The image data that contains the scalars
+ * @param texture The texture that the mapper drew last
+ */
+export function canReuseScalarTexture(
+  openGLRenderWindow: vtkOpenGLRenderWindow,
+  imageData: vtkImageData,
+  texture?: vtkOpenGLTexture | null
+): boolean;
+
+/**
  * Return the graphics resource of the shared scalar texture of an image,
  * uploading the texture if needed, and register it in the render window with
  * the current hash.
@@ -42,7 +59,9 @@ export function getImageDataHash(
  *
  * Callers sharing the scalars get the most accurate storage any of them needs.
  * A half float texture is uploaded again at exact storage when a caller does
- * not prefer size over accuracy and half float would lose precision.
+ * not prefer size over accuracy and half float would lose precision. A texture
+ * that an application registered for the scalars itself, with the hash of
+ * `getImageDataHash()`, is never replaced for its precision.
  *
  * A device may not filter exact storage. There, callers that do not prefer size
  * over accuracy share a second, exact texture if the scalars are beyond the half
@@ -67,6 +86,7 @@ export function updateScalarTexture(options: {
 declare const defaultExport: {
   getTransferFunctionsHash: typeof getTransferFunctionsHash;
   getImageDataHash: typeof getImageDataHash;
+  canReuseScalarTexture: typeof canReuseScalarTexture;
   updateScalarTexture: typeof updateScalarTexture;
 };
 

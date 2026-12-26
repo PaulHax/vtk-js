@@ -16,6 +16,7 @@ import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 import {
   getTransferFunctionsHash,
   updateScalarTexture,
+  canReuseScalarTexture,
 } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/resourceSharingHelper';
 
 import vtkPolyDataVS from 'vtk.js/Sources/Rendering/OpenGL/glsl/vtkPolyDataVS.glsl';
@@ -219,7 +220,11 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
       vmtime < actor.getMTime() ||
       vmtime < model.currentImageDataInput.getMTime() ||
       vmtime < model.currentCenterlineInput.getMTime() ||
-      !model.volumeTexture?.getHandle() ||
+      !canReuseScalarTexture(
+        model._openGLRenderWindow,
+        model.currentImageDataInput,
+        model.volumeTexture
+      ) ||
       !model.colorTexture?.getHandle() ||
       !model.pwfTexture?.getHandle()
     );
