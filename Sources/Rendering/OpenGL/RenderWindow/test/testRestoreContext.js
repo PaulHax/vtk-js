@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest';
+import { afterEach, it, expect, vi } from 'vitest';
 import testUtils, {
   countDifferingPixels,
 } from 'vtk.js/Sources/Testing/testUtils';
@@ -87,9 +87,14 @@ async function loseAndRestoreContext(view) {
   await restored;
 }
 
+afterEach(() => vi.restoreAllMocks());
+
 it.skipIf(__VTK_TEST_NO_WEBGL__).each(Object.keys(PROPS))(
   'draws %s as before after a lost context is restored',
   async (name) => {
+    // A volume makes new noise for its rays in each context, and other noise can
+    // round a pixel to another color
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const gc = testUtils.createGarbageCollector();
     const { renderer, renderWindow, view } = createTrackedRenderView(gc);
     renderWindow.render();
