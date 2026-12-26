@@ -1809,8 +1809,17 @@ function vtkOpenGLTexture(publicAPI, model) {
     preferSizeOverAccuracy = false,
     updatedExtents = [],
   } = {}) => {
-    // Partial updates keep the allocated type (immutable texStorage3D)
-    const keepDataType = updatedExtents.length > 0 && !!model._prevTexParams;
+    // Partial updates keep the allocated type (immutable texStorage3D). So does
+    // new storage for another number of components, but a data type that needs
+    // another format chooses its type again.
+    const hasStorage = updatedExtents.length > 0 && !!model._prevTexParams;
+    const keepDataType =
+      hasStorage &&
+      model._prevTexParams.internalFormat ===
+        publicAPI.getInternalFormat(dataArray.getDataType(), model.components);
+    if (hasStorage && !keepDataType) {
+      publicAPI.resetFormatAndType();
+    }
     const { numComps, dataType, data, scaleOffsets } = processDataArray(
       dataArray,
       preferSizeOverAccuracy,

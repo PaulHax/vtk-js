@@ -144,7 +144,9 @@ export function updateScalarTexture({
       .forEach((storage) => {
         storage.oglObject.create3DFilterableFromDataArray({
           ...upload,
-          preferSizeOverAccuracy,
+          // Exact storage stays exact for callers that accept less
+          preferSizeOverAccuracy:
+            preferSizeOverAccuracy && storage.oglObject.useHalfFloat(),
           updatedExtents,
         });
         // A patched texture also matches the current scalars for every user
