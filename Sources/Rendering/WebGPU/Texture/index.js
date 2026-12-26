@@ -385,7 +385,7 @@ function vtkWebGPUTexture(publicAPI, model) {
       req.height = req.imageBitmap.height;
       req.depth = 1;
       req.format = 'rgba8unorm';
-      req.flip ??= true;
+      req.flip = true;
       _copyImageToTexture(req.imageBitmap);
       return;
     }
@@ -395,7 +395,7 @@ function vtkWebGPUTexture(publicAPI, model) {
       req.height = req.jsImageData.height;
       req.depth = 1;
       req.format = 'rgba8unorm';
-      req.flip ??= true;
+      req.flip = true;
       _copyImageToTexture(req.jsImageData);
       return;
     }
@@ -405,7 +405,7 @@ function vtkWebGPUTexture(publicAPI, model) {
       req.height = req.image.height;
       req.depth = 1;
       req.format = 'rgba8unorm';
-      req.flip ??= true;
+      req.flip = true;
       _copyImageToTexture(req.image);
       return;
     }
