@@ -13,7 +13,7 @@ import vtkRenderWindowViewNode from 'vtk.js/Sources/Rendering/SceneGraph/RenderW
 import createCaptures from 'vtk.js/Sources/Rendering/SceneGraph/RenderWindowViewNode/captures';
 import { createContextProxyHandler } from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow/ContextProxy';
 
-const { vtkDebugMacro, vtkErrorMacro } = macro;
+const { vtkDebugMacro, vtkErrorMacro, vtkWarningMacro } = macro;
 
 const parentMethodsToProxy = [
   'activateTexture',
@@ -665,17 +665,16 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     }
     // Captures with an explicit size or scale take the two-pass path below
     // (placeholder image + canvas resize), which needs vtk.js to own the
-    // canvas.
-    const screenshotSize =
+    // canvas. Fall back to a current-size capture otherwise.
+    let screenshotSize =
       !!size || scale !== 1
         ? size || captures.getViewSize().map((val) => val * scale)
         : null;
     if (screenshotSize !== null && !model.manageCanvas) {
-      return Promise.reject(
-        new Error(
-          'Capturing with an explicit size or scale requires manageCanvas=true on vtkOpenGLRenderWindow.'
-        )
+      vtkWarningMacro(
+        'Ignoring the requested screenshot size/scale: resizing the canvas requires manageCanvas=true on vtkOpenGLRenderWindow. Capturing at the current size instead.'
       );
+      screenshotSize = null;
     }
 
     return captures.request({ format, size: screenshotSize, resetCamera });

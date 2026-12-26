@@ -1,4 +1,5 @@
 import { it, expect, vi } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 
 import vtkOpenGLRenderWindow from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow';
 
@@ -54,18 +55,19 @@ it('stops listening to the canvas when it is deleted', () => {
   });
 });
 
-it('rejects captures that require resizing an externally owned canvas', async () => {
+it('captures at the current size when a resize would be needed', async () => {
+  allowLogs('warn', /Ignoring the requested screenshot size/, 2);
   const glWindow = vtkOpenGLRenderWindow.newInstance({ manageCanvas: false });
 
-  const currentSizeCapture = glWindow.captureNextImage();
-  glWindow.invokeImageReady('data:current-size');
-  await expect(currentSizeCapture).resolves.toBe('data:current-size');
-
+  // the size/scale request is dropped, so the capture takes the single-pass
+  // path and resolves on the next imageReady without a canvas resize
   const sizedCapture = glWindow.captureNextImage('image/png', {
     size: [320, 300],
   });
-  await expect(sizedCapture).rejects.toThrow(/manageCanvas=true/);
+  glWindow.invokeImageReady('data:sized');
+  await expect(sizedCapture).resolves.toBe('data:sized');
 
   const scaledCapture = glWindow.captureNextImage('image/png', { scale: 2 });
-  await expect(scaledCapture).rejects.toThrow(/manageCanvas=true/);
+  glWindow.invokeImageReady('data:scaled');
+  await expect(scaledCapture).resolves.toBe('data:scaled');
 });

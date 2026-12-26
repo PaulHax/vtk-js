@@ -1,4 +1,5 @@
 import { it, expect } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils, {
   centerPixel,
   countChangedPixels,
@@ -256,7 +257,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'Test external context render window does not manage external canvas DOM state',
-  () => {
+  async () => {
     const gc = testUtils.createGarbageCollector();
     const host = createHostContext(gc, { width: 200, height: 200 });
 
@@ -278,14 +279,21 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       originalDisplay
     );
 
-    const rejection = expect(
-      externalWindow.captureNextImage('image/png', {
-        size: [100, 100],
-      }),
-      'Resize capture rejects when canvas management is disabled'
-    ).rejects.toThrow(/manageCanvas=true/);
+    allowLogs('warn', /Ignoring the requested screenshot size/);
+    const captured = externalWindow.captureNextImage('image/png', {
+      size: [100, 100],
+    });
+    externalWindow.renderExternal();
+    const image = await testUtils.getImageDataFromURI(await captured);
+    expect([image.width, image.height], 'Captured at the current size').toEqual(
+      [originalWidth, originalHeight]
+    );
+    expect([canvas.width, canvas.height]).toEqual([
+      originalWidth,
+      originalHeight,
+    ]);
 
-    return rejection.finally(gc.releaseResources);
+    gc.releaseResources();
   }
 );
 
