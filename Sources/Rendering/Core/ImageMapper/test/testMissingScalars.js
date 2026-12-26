@@ -1,5 +1,5 @@
 import { it, expect, vi, afterEach, onTestFinished } from 'vitest';
-import { setLoggerFunction } from 'vtk.js/Sources/macros';
+import macro, { setLoggerFunction } from 'vtk.js/Sources/macros';
 import testUtils, { centerPixel } from 'vtk.js/Sources/Testing/testUtils';
 import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
@@ -266,6 +266,24 @@ it.each([
   expect(mapper.getBounds()).toEqual(ready.getBounds());
   mapper.setInputData(null, 1);
   expect(mapper.getBounds()).toEqual(vtkBoundingBox.INIT_BOUNDS);
+});
+
+it.each([
+  ['reslice', vtkImageResliceMapper],
+  ['volume', vtkVolumeMapper],
+])('%s bounds run a filter without output once', (_, Mapper) => {
+  const gc = testUtils.createGarbageCollector();
+  const requestData = vi.fn();
+  const createSource = macro.newInstance((publicAPI, model) => {
+    macro.obj(publicAPI, model);
+    macro.algo(publicAPI, model, 0, 1);
+    Object.assign(publicAPI, { requestData });
+  });
+  const source = gc.registerResource(createSource());
+  const mapper = gc.registerResource(Mapper.newInstance());
+  mapper.setInputConnection(source.getOutputPort());
+  expect(mapper.getBounds()).toEqual(vtkBoundingBox.INIT_BOUNDS);
+  expect(requestData).toHaveBeenCalledOnce();
 });
 
 it
