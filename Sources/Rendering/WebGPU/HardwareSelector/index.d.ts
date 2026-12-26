@@ -115,8 +115,7 @@ export interface vtkWebGPUHardwareSelector extends vtkHardwareSelector {
    *
    * @param {vtkRenderer} renderer The renderer to capture.
    * @returns the capture, or `false` when there is no renderer or view, the
-   * render window could not be initialized, the renderer has no view node, or
-   * the device was released or lost during the capture.
+   * render window could not be initialized, or the renderer has no view node.
    */
   getSourceDataAsync(renderer: vtkRenderer): Promise<IWebGPUSourceData | false>;
 
