@@ -226,6 +226,46 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  ['the same values array', (values) => values, 1],
+  ['a copy of the values', (values) => values.slice(), DIMS],
+])(
+  'Test WebGPU streams new data arrays around %s into one texture',
+  async (name, getValues, slicesPerUpdate) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const imageData = createImage(gc, 20, DIMS);
+      const { capture, view, volumes } = createVolumeScene(gc, [imageData]);
+      await capture();
+
+      const device = view.getDevice().getHandle();
+      const createTexture = vi.spyOn(device, 'createTexture');
+      const writeTexture = vi.spyOn(device.queue, 'writeTexture');
+      const stream = async (slice, value) => {
+        const pointData = imageData.getPointData();
+        const values = getValues(pointData.getScalars().getData());
+        pointData.setScalars(
+          vtkDataArray.newInstance({ name: 'Scalars', values })
+        );
+        streamSlice(volumes[0], slice, value);
+        expectVolumeSlices(await capture(), 0, imageData);
+      };
+      await stream(3, 200);
+      await stream(9, 120);
+
+      expect(
+        createTexture.mock.calls.filter(([{ dimension }]) => dimension === '3d')
+      ).toEqual([]);
+      const uploadedSlices = writeTexture.mock.calls
+        .filter(([destination]) => destination.texture.dimension === '3d')
+        .map(([, , , size]) => size.depthOrArrayLayers);
+      expect(uploadedSlices).toEqual([slicesPerUpdate, slicesPerUpdate]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'Test WebGPU volume shows all changes of the image that it takes from a hidden volume',
   async () => {
