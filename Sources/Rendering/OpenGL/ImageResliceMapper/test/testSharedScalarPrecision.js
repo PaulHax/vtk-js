@@ -214,6 +214,59 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'filters a slice preferring size once its scalars change from bytes to floats beyond the half float range',
+  () => {
+    const { renderer, renderCenter } = createScene([
+      'EXT_texture_norm16',
+      'OES_texture_float_linear',
+    ]);
+    const imageData = createImageData(0);
+    const scalars = imageData.getPointData().getScalars();
+    scalars.setData(new Uint8Array(sideLen ** 3));
+    const slice = createSlice(imageData);
+    slice.getMapper().setPreferSizeOverAccuracy(true);
+    // A quarter of the way to the layer above
+    slice
+      .getMapper()
+      .getSlicePlane()
+      .setOrigin(center, center, center + 0.25);
+    slice.getProperty().setInterpolationTypeToLinear();
+    slice.getProperty().setColorLevel(5e3);
+    renderer.addActor(slice);
+    renderer.resetCamera();
+    expect(renderCenter()).toEqual(BLACK);
+
+    const values = new Float32Array(sideLen ** 3);
+    values.fill(1e5, (center + 1) * sideLen ** 2);
+    scalars.setData(values);
+    expect(renderCenter()).toEqual(WHITE);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'takes the same memory for a volume preferring size once its scalars are back at their data type',
+  () => {
+    const { renderer, view, renderCenter } = createScene([
+      'EXT_texture_norm16',
+    ]);
+    const imageData = createImageData(roundedValue);
+    renderer.addVolume(createVolume(imageData));
+    renderer.resetCamera();
+    renderCenter();
+    const memory = view.getGraphicsMemoryInfo();
+
+    const scalars = imageData.getPointData().getScalars();
+    const values = scalars.getData();
+    scalars.setData(new Uint8Array(values.length));
+    renderCenter();
+    expect(view.getGraphicsMemoryInfo()).toBeLessThan(memory);
+    scalars.setData(values);
+    renderCenter();
+    expect(view.getGraphicsMemoryInfo()).toBe(memory);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'keeps one filterable texture when the device cannot filter exact storage',
   () => {
     const { renderer, renderWindow, renderCenter } = createScene([

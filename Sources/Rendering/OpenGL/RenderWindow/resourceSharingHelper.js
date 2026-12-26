@@ -131,7 +131,8 @@ export function updateScalarTexture({
   const coreObject = isUnfiltered ? getExactCoreObject(scalars) : scalars;
   const getStorages = () =>
     [scalars, exactCoreObjects.get(scalars)].map(getStorage).filter(Boolean);
-  // Storage for another data type may not take these values
+  // Storage for another data type may not take these values, and its precision
+  // was chosen for others
   const dataType = scalars.getDataType();
   const fitsDataType = ({ oglObject }) =>
     (scalarTypes.get(oglObject) ?? dataType) === dataType;
@@ -155,7 +156,9 @@ export function updateScalarTexture({
       });
   }
 
-  const cached = getStorage(coreObject);
+  const cached = getStorages().find(
+    (storage) => storage.coreObject === coreObject && fitsDataType(storage)
+  );
   const isHalfFloat = !!cached?.oglObject.useHalfFloat();
   // Mappers sharing the scalars get the most accurate storage any of them
   // needs: a half float texture is replaced by exact storage when a caller
