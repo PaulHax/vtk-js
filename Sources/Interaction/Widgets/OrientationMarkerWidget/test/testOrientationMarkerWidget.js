@@ -119,6 +119,52 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkOrientationMarkerWidget draws a view that the application only resizes',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { grw, interactor, widget } = createViewWithMarker(gc);
+    const view = grw.getApiSpecificRenderWindow();
+    widget.setEnabled(true);
+    await nextFrames();
+
+    // The capture settles inside the render that draws it.
+    const captured = view.captureNextImage();
+    view.setSize(400, 200);
+    await nextFrames();
+    const drawn = await Promise.race([captured, null]);
+    expectViewport(widget.getRenderer().getViewport(), [0, 0, 0.1, 0.2]);
+
+    const expected = view.captureNextImage();
+    interactor.render();
+    expect(drawn).toBe(await expected);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkOrientationMarkerWidget draws the view when only the box of its canvas changes',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { grw, interactor, widget } = createViewWithMarker(gc);
+    widget.setEnabled(true);
+    grw.getApiSpecificRenderWindow().setSize(400, 200);
+    interactor.render();
+    await nextFrames();
+
+    let renderCount = 0;
+    interactor.onRenderEvent(() => {
+      renderCount++;
+    });
+    grw.getApiSpecificRenderWindow().getCanvas().style.width = '50px';
+    await nextFrames();
+    expect(renderCount).toBe(1);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'Test vtkOrientationMarkerWidget follows the viewport of its parent renderer',
   () => {
     const gc = testUtils.createGarbageCollector();

@@ -144,7 +144,8 @@ export interface vtkOrientationMarkerWidget extends vtkObject {
   /**
    * Updates the orientation widget viewport size and renders.
    * An enabled widget follows the size of the view and the viewport of its
-   * parent renderer by itself, without rendering.
+   * parent renderer by itself. When the canvas changes size it also renders the
+   * view, unless the application has rendered it at the new size.
    */
   updateViewport(): void;
 
