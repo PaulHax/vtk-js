@@ -36,11 +36,15 @@ export function getImages(mapper) {
  */
 export function getGeometryImage(mapper) {
   const numberOfInputs = mapper.getNumberOfInputPorts();
+  let imageWithPoints = null;
   for (let port = 0; port < numberOfInputs; ++port) {
     const image = mapper.getInputData(port);
     if (hasScalars(image)) {
       return image;
     }
+    if (image && !image.isDeleted() && image.getNumberOfPoints() > 0) {
+      imageWithPoints ??= image;
+    }
   }
-  return getImages(mapper).find((image) => image.getNumberOfPoints() > 0);
+  return imageWithPoints;
 }
