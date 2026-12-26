@@ -564,20 +564,24 @@ export interface vtkVolumeProperty extends vtkObject {
    * If there are zero extents, the mapper updates the entire volume texture.
    * Otherwise, the mapper will only update the texture by the specified extents
    * during the next render call. If no texture is allocated, the mapper uploads
-   * the entire image. The extents must cover every changed voxel, because
-   * mappers that share the scalar texture reuse the updated texture. Set them on
-   * the properties of all mappers that share the scalars, because one that draws
-   * first without them uploads the entire image.
+   * the entire image.
    *
-   * This array is cleared after a successful render.
+   * The extents must cover every voxel that changed since the mapper last drew
+   * the scalars, in each window that shows them, because mappers that share the
+   * scalar texture reuse the updated texture. Set them on the properties of all
+   * mappers that share the scalars, because one that draws first without them
+   * uploads the entire image.
+   *
+   * A mapper clears this array when it draws. One that is hidden keeps it, so add
+   * new extents to those that are pending, and add the extent of the whole image
+   * when all of the scalars change.
    * @param extents
    */
   setUpdatedExtents(extents: Extent[]): boolean;
 
   /**
-   * Retrieves the updated extents.
-   *
-   * This array is cleared after every successful render.
+   * Retrieves the updated extents that are pending.
+   * @see setUpdatedExtents
    */
   getUpdatedExtents(): Extent[];
 }
