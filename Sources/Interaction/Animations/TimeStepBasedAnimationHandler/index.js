@@ -137,6 +137,10 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   macro.setGet(publicAPI, model, ['renderers']);
 
+  // The misspelled name of earlier versions
+  publicAPI.getOriginalMetada = () =>
+    publicAPI.getOriginalMetadata() ?? undefined;
+
   // Object methods
   vtkTimeStepBasedAnimationHandler(publicAPI, model);
 }

@@ -12,3 +12,14 @@ it('vtkTimeStepBasedAnimationHandler returns its original metadata', () => {
   handler.setScene([], sceneMetadata, () => {});
   expect(handler.getOriginalMetadata()).toBe(sceneMetadata);
 });
+
+it('vtkTimeStepBasedAnimationHandler keeps its misspelled getter', () => {
+  const originalMetadata = {};
+  const handler = vtkTimeStepBasedAnimationHandler.newInstance({
+    originalMetadata,
+  });
+  expect(handler.getOriginalMetada()).toBe(originalMetadata);
+  expect(
+    vtkTimeStepBasedAnimationHandler.newInstance().getOriginalMetada()
+  ).toBe(undefined);
+});

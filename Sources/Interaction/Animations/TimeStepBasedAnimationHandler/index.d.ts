@@ -96,6 +96,11 @@ export interface vtkTimeStepBasedAnimationHandler extends vtkObject {
    */
   getOriginalMetadata(): Nullable<object>;
 
+  /**
+   * @deprecated Use getOriginalMetadata() instead.
+   */
+  getOriginalMetada(): object | undefined;
+
   getRenderers(): vtkRenderer[];
   setRenderers(renderers: vtkRenderer[]): boolean;
 }
