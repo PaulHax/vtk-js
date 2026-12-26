@@ -734,7 +734,6 @@ const DEFAULT_VALUES = {
   repeat: false,
   interpolate: false,
   edgeClamp: false,
-  flipY: true,
   mipLevel: 0,
   wrapS: null, // per-axis wrap: 'repeat', 'clamp-to-edge', or 'mirror-repeat'
   wrapT: null,
@@ -778,7 +777,6 @@ export function extend(publicAPI, model, initialValues = {}) {
     'repeat',
     'edgeClamp',
     'interpolate',
-    'flipY',
     'mipLevel',
     'wrapS',
     'wrapT',

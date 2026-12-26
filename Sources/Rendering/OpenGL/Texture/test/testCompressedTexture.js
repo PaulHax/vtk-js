@@ -282,30 +282,6 @@ describe('vtkOpenGLTexture compressed uploads', () => {
     expect(openGLTexture.getWrapT()).toBe(Wrap.MIRRORED_REPEAT);
   });
 
-  it('can upload normalized RGBA without pixel-store vertical flipping', () => {
-    const renderable = vtkTexture.newInstance();
-    renderable.setFlipY(false);
-    renderable.setSampler({
-      magFilter: 'nearest',
-      minFilter: 'nearest',
-      wrapS: 'clamp-to-edge',
-      wrapT: 'clamp-to-edge',
-    });
-    renderable.setJsImageData({
-      width: 1,
-      height: 2,
-      data: new Uint8ClampedArray([255, 0, 0, 255, 0, 0, 255, 255]),
-    });
-    openGLTexture.setRenderable(renderable);
-    openGLTexture.render(renderWindow);
-
-    expect(openGLTexture.getHandle()).not.toBe(0);
-    expect(context.pixelStorei).not.toHaveBeenCalledWith(
-      context.UNPACK_FLIP_Y_WEBGL,
-      true
-    );
-  });
-
   it('reads the compressed mips once, without a copy, on steady renders', () => {
     const renderable = vtkTexture.newInstance();
     renderable.setCompressedData(makePayload());

@@ -28,7 +28,6 @@ export interface ITextureInitialValues {
   maxLOD?: Nullable<number>;
   maxAnisotropy?: number;
   cubeMap?: boolean;
-  flipY?: boolean;
 }
 
 export interface TextureSampler {
@@ -151,12 +150,6 @@ export interface vtkTexture extends vtkTextureBase {
   getInterpolate(): boolean;
 
   /**
-   * Returns true if the texture flips the rows of an image.
-   * @default true
-   */
-  getFlipY(): boolean;
-
-  /**
    * Returns the image used by the texture.
    */
   getImage(): Nullable<HTMLImageElement>;
@@ -233,17 +226,6 @@ export interface vtkTexture extends vtkTextureBase {
    * @default false
    */
   setInterpolate(interpolate: boolean): boolean;
-
-  /**
-   * Sets if the texture flips the rows of an image, a canvas, an ImageBitmap
-   * or an ImageData, which have their top row first. A flipped image is
-   * upright when the texture coordinates start at the bottom left. Use false
-   * when they start at the top left. The rows of a vtkImageData are never
-   * flipped, and WebGL cannot flip an ImageBitmap.
-   * @param flipY
-   * @default true
-   */
-  setFlipY(flipY: boolean): boolean;
 
   /**
    * Sets the image used by the texture.

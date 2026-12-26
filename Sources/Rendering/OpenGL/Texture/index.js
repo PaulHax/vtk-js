@@ -226,10 +226,7 @@ function vtkOpenGLTexture(publicAPI, model) {
         }
         // Have an Image which may not be complete
         if (model.renderable.getImage() && model.renderable.getImageLoaded()) {
-          publicAPI.create2DFromImage(
-            model.renderable.getImage(),
-            model.renderable.getFlipY()
-          );
+          publicAPI.create2DFromImage(model.renderable.getImage());
           publicAPI.activate();
           publicAPI.sendParameters();
           model.textureBuildTime.modified();
@@ -247,7 +244,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           numComps: 4,
           dataType: VtkDataTypes.UNSIGNED_CHAR,
           data: canvas,
-          flip: model.renderable.getFlipY(),
+          flip: true,
         });
         publicAPI.activate();
         publicAPI.sendParameters();
@@ -265,7 +262,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           numComps: 4,
           dataType: VtkDataTypes.UNSIGNED_CHAR,
           data: jsid.data,
-          flip: model.renderable.getFlipY(),
+          flip: true,
         });
         publicAPI.activate();
         publicAPI.sendParameters();
@@ -1457,7 +1454,7 @@ function vtkOpenGLTexture(publicAPI, model) {
   };
 
   //----------------------------------------------------------------------------
-  publicAPI.create2DFromImage = (image, flip = true) => {
+  publicAPI.create2DFromImage = (image) => {
     // Determine the texture parameters using the arguments.
     publicAPI.getOpenGLDataType(VtkDataTypes.UNSIGNED_CHAR);
     publicAPI.getInternalFormat(VtkDataTypes.UNSIGNED_CHAR, 4);
@@ -1482,7 +1479,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     let targetWidth = image.width;
     let targetHeight = image.height;
 
-    let flipY = flip;
+    let flipY = true;
 
     // Note: Chrome has a perf issue where the path
     // HTMLImageElement -> Canvas -> texSubImage2D is faster than
@@ -1500,10 +1497,8 @@ function vtkOpenGLTexture(publicAPI, model) {
       targetHeight = canvas.height;
 
       const ctx = canvas.getContext('2d');
-      if (flip) {
-        ctx.translate(0, canvas.height);
-        ctx.scale(1, -1);
-      }
+      ctx.translate(0, canvas.height);
+      ctx.scale(1, -1);
       ctx.drawImage(
         image,
         0,
