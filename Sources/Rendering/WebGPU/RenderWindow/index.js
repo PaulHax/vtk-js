@@ -671,24 +671,28 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       publicAPI.traverseAllPasses();
     }
     const texture = model._presentedTexture;
-    if (!texture) {
-      // The last frame drew nothing, or there was none.
-      const [width, height] = model.size;
-      return {
-        width,
-        height,
-        colorValues: new Uint8ClampedArray(width * height * 4),
-      };
-    }
-    const { width, height } = texture;
+    const [width, height] = texture
+      ? [texture.width, texture.height]
+      : model.size;
     // Rows of a buffer copy are a multiple of 256 bytes.
     const bytesPerRow = 256 * Math.ceil((4 * width) / 256);
+    const result = {
+      width,
+      height,
+      colorBufferWidth: bytesPerRow / 4,
+      colorBufferSizeInBytes: bytesPerRow * height,
+    };
+    if (!texture) {
+      // The last frame drew nothing, or there was none.
+      result.colorValues = new Uint8ClampedArray(width * height * 4);
+      return result;
+    }
     const buffer = vtkWebGPUBuffer.newInstance({ label: 'presentedPixels' });
     buffer.setDevice(model.device);
     /* eslint-disable no-bitwise */
     /* eslint-disable no-undef */
     buffer.create(
-      bytesPerRow * height,
+      result.colorBufferSizeInBytes,
       GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
     );
     /* eslint-enable no-bitwise */
@@ -701,7 +705,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     model.device.submitCommandEncoder(commandEncoder);
     await buffer.mapAsync(GPUMapMode.READ);
     /* eslint-enable no-undef */
-    const colorValues = straightRGBA(
+    result.colorValues = straightRGBA(
       new Uint8Array(buffer.getMappedRange()),
       bytesPerRow,
       width,
@@ -710,7 +714,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     );
     buffer.unmap();
     buffer.getHandle().destroy();
-    return { width, height, colorValues };
+    return result;
   };
 
   publicAPI.createSelector = () => {

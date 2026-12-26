@@ -83,6 +83,13 @@ export interface IWebGPUPixels {
   height: number;
 
   /**
+   * The width, in texels, of the readback buffer. Rounded up so that a row is
+   * a multiple of 256 bytes, as WebGPU requires.
+   */
+  colorBufferWidth: number;
+  colorBufferSizeInBytes: number;
+
+  /**
    * The RGBA values of the image with straight (not premultiplied) alpha, as
    * `ImageData` holds them, tightly packed at `width` pixels per row and with
    * the top row first.

@@ -23,6 +23,11 @@ import testUtils, {
 const WIDTH = 120;
 const HEIGHT = 90;
 const TRANSPARENT = [0, 0, 0, 0];
+// The size of the readback buffer, whose rows are a multiple of 256 bytes
+const BUFFER_SIZE = {
+  colorBufferWidth: 128,
+  colorBufferSizeInBytes: 512 * HEIGHT,
+};
 
 async function createScene(gc, { translucentPass, multiSample = 1 } = {}) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
@@ -172,6 +177,7 @@ async function presentedImages(scene) {
 
 function expectCapturesMatchCanvas({ shown, pixels, captured }) {
   expect([pixels.width, pixels.height]).toEqual([WIDTH, HEIGHT]);
+  expect(pixels).toMatchObject(BUFFER_SIZE);
   expect([captured.width, captured.height]).toEqual([WIDTH, HEIGHT]);
   expect(Array.from(pixels.colorValues)).toEqual(Array.from(shown.data));
   expect(Array.from(captured.data)).toEqual(Array.from(shown.data));
@@ -337,6 +343,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         expect(frames).toBe(0);
         expect(acquire).not.toHaveBeenCalled();
         expect([pixels.width, pixels.height]).toEqual([WIDTH, HEIGHT]);
+        expect(pixels).toMatchObject(BUFFER_SIZE);
         expect(pixels.colorValues.length).toBe(WIDTH * HEIGHT * 4);
         expect(pixels.colorValues.every((value) => value === 0)).toBe(true);
       };
