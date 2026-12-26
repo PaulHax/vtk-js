@@ -36,8 +36,14 @@ async function createScene(gc, { translucentPass, multiSample = 1 } = {}) {
         : {}
     )
   );
-  view.setRenderPasses([forwardPass]);
-  return { renderWindow, view, forwardPass };
+  let frames = 0;
+  const counter = {
+    traverse: () => {
+      frames += 1;
+    },
+  };
+  view.setRenderPasses([counter, forwardPass]);
+  return { renderWindow, view, forwardPass, getFrameCount: () => frames };
 }
 
 function addRenderer(gc, { renderWindow }, viewport, background, layer = 0) {
@@ -147,10 +153,10 @@ const nextPaint = () =>
   });
 
 // The number of frames that a call renders.
-async function countFrames({ view }, call) {
-  const before = view.getFrameTimer().getFrameId();
+async function countFrames({ getFrameCount }, call) {
+  const before = getFrameCount();
   await call();
-  return view.getFrameTimer().getFrameId() - before;
+  return getFrameCount() - before;
 }
 
 // The canvas image of a frame, the pixels read back after it and a

@@ -1,6 +1,5 @@
 import * as macro from 'vtk.js/Sources/macros';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
-import { getTimestampWrites as getFrameTimestampWrites } from 'vtk.js/Sources/Rendering/WebGPU/FrameTimer';
 import { getTimestampWrites } from 'vtk.js/Sources/Rendering/WebGPU/RenderTimerLog';
 
 const { vtkErrorMacro } = macro;
@@ -84,10 +83,7 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   publicAPI.begin = (encoder) => {
     model._drawCallbacks = [];
     model._lateDrawCallbacks = [];
-    // A pass can write timestamps for one timer only.
-    const timestampWrites =
-      getTimestampWrites(encoder, model.label) ??
-      getFrameTimestampWrites(encoder, model.label);
+    const timestampWrites = getTimestampWrites(encoder, model.label);
     model.handle = encoder.beginRenderPass(
       timestampWrites
         ? { ...model.description, timestampWrites }

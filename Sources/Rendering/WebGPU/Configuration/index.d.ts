@@ -17,8 +17,7 @@ export interface IWebGPUConfigurationInitialValues {
 
   /**
    * Features to request when the adapter supports them. Without
-   * 'timestamp-query' the frame timer of a render window reports that it is
-   * unsupported.
+   * 'timestamp-query' a render window cannot measure GPU times.
    * @defaultValue ['float32-filterable', 'primitive-index', 'texture-component-swizzle', 'texture-formats-tier1', 'timestamp-query']
    */
   optionalFeatures?: GPUFeatureName[];

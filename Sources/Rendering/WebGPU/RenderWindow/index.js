@@ -4,7 +4,6 @@ import vtkForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPUBuffer from 'vtk.js/Sources/Rendering/WebGPU/Buffer';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
 import vtkWebGPUDevice from 'vtk.js/Sources/Rendering/WebGPU/Device';
-import vtkWebGPUFrameTimer from 'vtk.js/Sources/Rendering/WebGPU/FrameTimer';
 import vtkWebGPUHardwareSelector from 'vtk.js/Sources/Rendering/WebGPU/HardwareSelector';
 import vtkWebGPURenderTimerLog from 'vtk.js/Sources/Rendering/WebGPU/RenderTimerLog';
 import vtkWebGPUViewNodeFactory, {
@@ -260,11 +259,8 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       model.commandEncoder = model.device.createCommandEncoder();
       model.renderTimer.setCommandEncoder(model.commandEncoder);
       model._presentationWritten = false;
-      model.frameTimer.attachCommandEncoder(model.commandEncoder);
     }
   };
-
-  publicAPI.getFrameTimer = () => model.frameTimer;
 
   // Not a macro setter: the forward pass sets and resets it around every
   // traversal, and modifying the render window would invalidate every
@@ -402,7 +398,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     model.adapter = webGPUConfiguration.getAdapter();
     model.device = getSharedDevice(webGPUConfiguration.getDevice());
     model.renderTimer.setDevice(model.device);
-    model.frameTimer.setDevice(model.device);
     watchForDeviceLoss(model.device, deviceGeneration);
     return true;
   };
@@ -462,8 +457,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     releaseViewNodeResources(publicAPI);
     model.renderTimer.setDevice(null);
     model._presentedTexture = null;
-    model.frameTimer.releaseGraphicsResources();
-    model.frameTimer.setDevice(null);
     const rp = vtkRenderPass.newInstance();
     rp.setCurrentOperation('Release');
     rp.traverse(publicAPI, null);
@@ -582,7 +575,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       const { renderTimer } = model;
       renderTimer.markFrame();
       renderTimer.markStartEvent('vtkRenderWindow::Render');
-      model.frameTimer.beginFrame();
       model._presentedTexture = null;
       try {
         if (model.renderPasses) {
@@ -590,7 +582,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
             model.renderPasses[index].traverse(publicAPI, null);
           }
         }
-        model.frameTimer.endFrame(model.commandEncoder);
         if (model.commandEncoder) {
           model.device.submitCommandEncoder(model.commandEncoder);
           model.commandEncoder = null;
@@ -757,7 +748,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
     publicAPI.setViewStream();
     model.renderTimer.delete();
-    model.frameTimer.delete();
     if (model.ownsWebGPUConfiguration) {
       model.webGPUConfiguration.delete();
     }
@@ -831,7 +821,6 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.myFactory = vtkWebGPUViewNodeFactory.newInstance();
 
   model.renderTimer = vtkWebGPURenderTimerLog.newInstance();
-  model.frameTimer = vtkWebGPUFrameTimer.newInstance();
 
   // setup default forward pass rendering
   model.renderPasses[0] = vtkForwardPass.newInstance();
