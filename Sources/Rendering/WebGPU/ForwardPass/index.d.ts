@@ -258,9 +258,12 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
 
   /**
    * Get the translucent pass, or `null` while no renderer has held any
-   * translucent actor.
+   * translucent actor. Name the type of a pass that you set and that is not an
+   * order independent one.
    */
-  getTranslucentPass(): Nullable<WebGPUTranslucentPass>;
+  getTranslucentPass<
+    T extends WebGPUTranslucentPass = vtkWebGPUOrderIndependentTranslucentPass,
+  >(): Nullable<T>;
 
   /**
    * Set the translucent pass.
