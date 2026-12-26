@@ -44,6 +44,29 @@ function createImageData(value) {
   return imageData;
 }
 
+// Puts a texture of the application with the given scalars where the mappers look
+// for the scalars of the image
+function registerTexture(
+  view,
+  imageData,
+  dataArray,
+  preferSizeOverAccuracy = true
+) {
+  const texture = vtkOpenGLTexture.newInstance();
+  texture.setOpenGLRenderWindow(view);
+  const [width, height, depth] = imageData.getDimensions();
+  texture.create3DFilterableFromDataArray({
+    width,
+    height,
+    depth,
+    dataArray,
+    preferSizeOverAccuracy,
+  });
+  const scalars = imageData.getPointData().getScalars();
+  const hash = getImageDataHash(imageData, scalars);
+  view.setGraphicsResourceForObject(scalars, texture, hash);
+}
+
 // Fully transparent, so the slice stays visible while the volume shares its
 // scalar texture
 function createVolume(imageData) {
@@ -184,20 +207,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const scalars = imageData.getPointData().getScalars();
     // The application streams into its texture and leaves the scalars behind
     const streamed = createImageData(exactValue + 4);
-    const texture = vtkOpenGLTexture.newInstance();
-    texture.setOpenGLRenderWindow(view);
-    texture.create3DFilterableFromDataArray({
-      width: sideLen,
-      height: sideLen,
-      depth: sideLen,
-      dataArray: streamed.getPointData().getScalars(),
-      preferSizeOverAccuracy: true,
-    });
-    view.setGraphicsResourceForObject(
-      scalars,
-      texture,
-      getImageDataHash(imageData, scalars)
-    );
+    registerTexture(view, imageData, streamed.getPointData().getScalars());
     const slice = createSlice(imageData);
     slice.getMapper().setPreferSizeOverAccuracy(true);
     renderer.addActor(slice);
@@ -210,6 +220,74 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(renderCenter()).toEqual(WHITE);
     slice.getProperty().setUpdatedExtents([[0, 4, 0, 4, 0, 4]]);
     expect(renderCenter()).toEqual(BLACK);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'draws new scalars of another data type than the texture that an application registered',
+  () => {
+    const { renderer, view, renderCenter } = createScene([]);
+    const imageData = createImageData(0);
+    const scalars = imageData.getPointData().getScalars();
+    scalars.setData(new Uint8Array(sideLen ** 3));
+    registerTexture(view, imageData, scalars);
+    const slice = createSlice(imageData);
+    renderer.addActor(slice);
+    renderer.resetCamera();
+    expect(renderCenter()).toEqual(BLACK);
+
+    scalars.setData(new Int16Array(sideLen ** 3).fill(roundedValue));
+    slice.getProperty().setUpdatedExtents([imageData.getExtent()]);
+    expect(renderCenter()).toEqual(WHITE);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['the data type', 'an application registered', [], Uint8Array, 1],
+  ['the number of components', 'an application registered', [], Int16Array, 2],
+  [
+    'the number of components',
+    'the slice made',
+    ['EXT_texture_norm16', 'OES_texture_float_linear'],
+    Int16Array,
+    2,
+  ],
+])(
+  'keeps exact values when %s changes with extents that a slice preferring size draws first, with a texture that %s',
+  (_, maker, hiddenExtensions, FirstArray, numberOfComponents) => {
+    const { renderer, renderWindow, view, renderCenter } =
+      createScene(hiddenExtensions);
+    const imageData = createImageData(0);
+    const scalars = imageData.getPointData().getScalars();
+    scalars.setData(new FirstArray(sideLen ** 3).fill(roundedValue));
+    if (maker === 'an application registered') {
+      registerTexture(view, imageData, scalars, false);
+    }
+    const [small, accurate] = [true, false].map((prefersSize) => {
+      const slice = createSlice(imageData);
+      slice.getMapper().setPreferSizeOverAccuracy(prefersSize);
+      return slice;
+    });
+    renderer.addActor(small);
+    const topRenderer = gc.registerResource(
+      vtkRenderer.newInstance({ layer: 1, preserveColorBuffer: true })
+    );
+    topRenderer.addActor(accurate);
+    renderWindow.setNumberOfLayers(2);
+    renderWindow.addRenderer(topRenderer);
+    renderer.resetCamera();
+    topRenderer.resetCamera();
+    renderCenter();
+
+    scalars.setData(
+      new Int16Array(sideLen ** 3 * numberOfComponents).fill(roundedValue),
+      numberOfComponents
+    );
+    [small, accurate].forEach((slice) =>
+      slice.getProperty().setUpdatedExtents([imageData.getExtent()])
+    );
+    expect(renderCenter()).toEqual(WHITE);
+    expect(renderCenter()).toEqual(WHITE);
   }
 );
 
