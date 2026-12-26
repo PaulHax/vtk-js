@@ -12,6 +12,7 @@ import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import {
   capture,
   createPolyData,
+  createWebGPUView,
   lookDownZ,
   rgbaAt,
 } from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper/test/pointGaussianTestUtils';
@@ -23,6 +24,9 @@ const dataArray = (values, numberOfComponents = 1, name = undefined) =>
 const order = (...ids) => dataArray(Uint32Array.from(ids));
 
 function createView(gc, renderWindow) {
+  if (__VTK_TEST_WEBGPU__) {
+    return createWebGPUView(gc, renderWindow, SIZE);
+  }
   const view = gc.registerResource(renderWindow.newAPISpecificView('WebGL'));
   view.setContainer(testUtils.createRenderContainer(gc, SIZE));
   renderWindow.addView(view);
@@ -31,11 +35,11 @@ function createView(gc, renderWindow) {
 }
 
 // Two red points in the left half, drawn before a green one in the right half.
-function createScene(gc, mapper) {
+async function createScene(gc, mapper) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
   const renderer = gc.registerResource(vtkRenderer.newInstance());
   renderWindow.addRenderer(renderer);
-  const view = createView(gc, renderWindow);
+  const view = await createView(gc, renderWindow);
   lookDownZ(renderer, 1.5);
 
   const addPoints = (pointMapper, polyData) => {
@@ -95,7 +99,7 @@ const NOTHING = (setting) => ({
 const splats = { emissive: false, scaleFactor: 0.2 };
 const points = { emissive: false, scaleFactor: 0 };
 
-it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+it.skipIf(__VTK_TEST_NO_WEBGL__ && !__VTK_TEST_WEBGPU__).each([
   ['splats with a missing color array', splats, 'missing'],
   ['splats with three color components', splats, 'rgb'],
   ['splats with byte colors', splats, 'bytes'],
@@ -111,7 +115,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
   async (name, values, badArray) => {
     const gc = testUtils.createGarbageCollector();
     try {
-      const { mapper, draw } = createScene(
+      const { mapper, draw } = await createScene(
         gc,
         vtkPointGaussianMapper.newInstance({
           ...values,
@@ -135,7 +139,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+it.skipIf(__VTK_TEST_NO_WEBGL__ && !__VTK_TEST_WEBGPU__).each([
   ['an unknown point', order(0, 2)],
   ['float ids', dataArray(Float32Array.of(0, 1))],
   ['two components', dataArray(Uint32Array.of(0, 1), 2)],
@@ -145,7 +149,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
   async (name, badOrder) => {
     const gc = testUtils.createGarbageCollector();
     try {
-      const { mapper, polyData, draw } = createScene(
+      const { mapper, polyData, draw } = await createScene(
         gc,
         vtkPointGaussianMapper.newInstance({ ...splats, pointOrder: badOrder })
       );
@@ -168,12 +172,12 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__)(
+it.skipIf(__VTK_TEST_NO_WEBGL__ && !__VTK_TEST_WEBGPU__)(
   'vtkPointSpriteMapper logs an error for missing colors and draws the rest of the scene',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
-      const { mapper, draw } = createScene(
+      const { mapper, draw } = await createScene(
         gc,
         vtkPointSpriteMapper.newInstance({
           emissive: false,

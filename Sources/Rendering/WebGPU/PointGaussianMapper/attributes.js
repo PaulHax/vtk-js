@@ -1,6 +1,8 @@
 import {
   buildTable,
+  checkPointOrder,
   createComponentReader,
+  getDirectColors,
   getLookupKey,
   getPointArray,
   lookupTable,
@@ -19,18 +21,12 @@ function getArray(poly, name, components, count) {
     : null;
 }
 
-function getColorSource(mapper, poly, count) {
+function getColorSource(mapper, poly) {
   if (!mapper.getScalarVisibility()) {
     return { key: [false], direct: null, mapped: false };
   }
-  const directName = mapper.getDirectColorArray();
-  if (directName) {
-    const direct = getArray(poly, directName, 4, count);
-    if (!(direct?.getData() instanceof Float32Array)) {
-      throw new Error(
-        'directColorArray requires one Float32 RGBA tuple per point.'
-      );
-    }
+  const direct = getDirectColors(mapper, poly);
+  if (direct) {
     return { key: ['direct', ...objectKey(direct)], direct, mapped: false };
   }
   const args = [
@@ -69,7 +65,7 @@ export function describeAttributes(mapper, poly) {
     ? getArray(poly, mapper.getRotationArray(), 4, count)
     : null;
   const opacity = getArray(poly, mapper.getOpacityArray(), null, count);
-  const color = getColorSource(mapper, poly, count);
+  const color = getColorSource(mapper, poly);
   const scaleLookup = [
     mapper.getScaleArrayComponent(),
     mapper.getScaleFunction(),
@@ -262,18 +258,8 @@ function listsPointsInOrder(cells, count) {
 // The point ids to draw, or null to draw every point once, in order.
 export function instanceOrder(verts, pointOrder, count) {
   if (pointOrder) {
-    const indices = pointOrder.getData();
-    if (
-      !(indices instanceof Uint32Array) ||
-      pointOrder.getNumberOfComponents() !== 1 ||
-      verts?.getNumberOfCells() ||
-      !allBelow(indices, count)
-    ) {
-      throw new Error(
-        'pointOrder requires one-component Uint32 input point ids and no verts cells.'
-      );
-    }
-    return indices;
+    checkPointOrder(pointOrder, verts, count);
+    return pointOrder.getData();
   }
   if (!verts?.getNumberOfCells()) {
     return null;

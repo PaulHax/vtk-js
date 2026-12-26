@@ -15,6 +15,9 @@ buffer. For caller-ordered source-over blending, install the [source-over pass](
 Emissive opaque-pass splats accumulate additively after ordinary opaque draws
 and do not write depth.
 
+Input that cannot be drawn logs an error once and draws nothing until it is
+corrected, as in WebGL. The rest of the scene is drawn.
+
 The native mapper uploads the input arrays into its own GPU buffers: 64 bytes
 per point, or 16 when `scaleFactor` is zero and the three-component points have
 neither an opacity array nor a `directColorArray`.
