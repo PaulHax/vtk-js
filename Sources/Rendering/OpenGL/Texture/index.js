@@ -354,14 +354,6 @@ function vtkOpenGLTexture(publicAPI, model) {
     }
   };
 
-  ['setMinificationFilter', 'setMagnificationFilter'].forEach((name) => {
-    const superSetFilter = publicAPI[name];
-    publicAPI[name] = (filter) => {
-      model._filterChosen = true;
-      return superSetFilter(filter);
-    };
-  });
-
   const isFilteredLinearly = () =>
     LINEAR_FILTERS.includes(model.minificationFilter) ||
     LINEAR_FILTERS.includes(model.magnificationFilter);
@@ -1726,12 +1718,13 @@ function vtkOpenGLTexture(publicAPI, model) {
     // Values beyond the half float range would all clamp to the same value,
     // so they stay float32 and are sampled with nearest filtering instead.
     // The filter can also be set after the upload, so data that half float
-    // stores well is kept filterable until a filter is chosen.
+    // stores well is kept filterable, unless a mapper that uploads again for
+    // another filter asks for exact values.
     const needsFilterableFloat =
       cannotFilterFloat32 &&
       !model._overflowsHalfFloat &&
       (isFilteredLinearly() ||
-        (!model._filterChosen && isInExactHalfFloatRange(dataArray)));
+        (!model._exactNearest && isInExactHalfFloatRange(dataArray)));
     const forceHalfFloat =
       cannotFilterFloat32 && (isExactHalfFloat || needsFilterableFloat);
     // Half float over float for 16 bit data, norm16 kept when usable (exact)
@@ -1935,6 +1928,10 @@ function vtkOpenGLTexture(publicAPI, model) {
     }
     publicAPI.createTexture();
     publicAPI.bind();
+    if (allocate) {
+      // A handle that stays has the filters of its former format
+      sendFilters();
+    }
 
     const is3DArray = true;
 
@@ -2220,9 +2217,6 @@ const DEFAULT_VALUES = {
 
 export function extend(publicAPI, model, initialValues = {}) {
   Object.assign(model, DEFAULT_VALUES, initialValues);
-  model._filterChosen = ['minificationFilter', 'magnificationFilter'].some(
-    (name) => name in initialValues
-  );
 
   // Inheritance
   vtkViewNode.extend(publicAPI, model, initialValues);

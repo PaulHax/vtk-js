@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import { createTrackedRenderView } from 'vtk.js/Sources/Testing/renderTestUtils';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
@@ -81,19 +82,22 @@ function sample(gl, target, handle, at) {
   return pixel[0];
 }
 
-describe.skipIf(__VTK_TEST_NO_WEBGL__)('textures of an application', () => {
-  it('filters float data when the filter is set after the upload', () => {
-    // Many phones cannot filter 32 bit floats
-    const { getExtension } = WebGL2RenderingContext.prototype;
-    vi.spyOn(
-      WebGL2RenderingContext.prototype,
-      'getExtension'
-    ).mockImplementation(function getOther(name) {
+// Many phones cannot filter 32 bit floats
+function forbidFloatFiltering() {
+  const { getExtension } = WebGL2RenderingContext.prototype;
+  vi.spyOn(WebGL2RenderingContext.prototype, 'getExtension').mockImplementation(
+    function getOther(name) {
       return name === 'OES_texture_float_linear'
         ? null
         : getExtension.call(this, name);
-    });
-    onTestFinished(() => vi.restoreAllMocks());
+    }
+  );
+  onTestFinished(() => vi.restoreAllMocks());
+}
+
+describe.skipIf(__VTK_TEST_NO_WEBGL__)('textures of an application', () => {
+  it('filters float data when the filter is set after the upload', () => {
+    forbidFloatFiltering();
 
     const { gl, createTexture } = createView();
     const texture = createTexture();
@@ -116,6 +120,48 @@ describe.skipIf(__VTK_TEST_NO_WEBGL__)('textures of an application', () => {
       [0.5, 0.5, 0.5]
     );
     expect(value).toBe(102);
+  });
+
+  // The larger numbers do not fit in a half float
+  it.each([
+    [
+      'bytes after floats',
+      [
+        [Float32Array, 1e5],
+        [Uint8Array, 204],
+      ],
+      102,
+    ],
+    [
+      'floats after bytes',
+      [
+        [Uint8Array, 204],
+        [Float32Array, 1e5],
+      ],
+      255,
+    ],
+  ])('filters %s in a resizable 3D texture', (_, uploads, expected) => {
+    forbidFloatFiltering();
+    allowLogs('warn', /cannot filter the texture format/, 1);
+    const { gl, createTexture } = createView();
+    const texture = createTexture({ resizable: true });
+    texture.setMinificationFilter(Filter.LINEAR);
+    texture.setMagnificationFilter(Filter.LINEAR);
+    uploads.forEach(([TypedArray, value]) => {
+      texture.resetFormatAndType();
+      texture.create3DFilterableFromDataArray({
+        width: 2,
+        height: 2,
+        depth: 2,
+        dataArray: vtkDataArray.newInstance({
+          values: TypedArray.from({ length: 8 }, (__, i) => (i % 2) * value),
+        }),
+      });
+    });
+    expect(gl.getError()).toBe(gl.NO_ERROR);
+    expect(
+      sample(gl, gl.TEXTURE_3D, texture.getHandle(), [0.5, 0.5, 0.5])
+    ).toBe(expected);
   });
 
   it('keeps the handle of a resizable 3D texture that grows', () => {

@@ -1319,6 +1319,10 @@ function vtkOpenGLImageMapper(publicAPI, model) {
         }
         model.openGLTexture.setMagnificationFilter(Filter.LINEAR);
       }
+      model.openGLTexture.set(
+        { _exactNearest: iType === InterpolationType.NEAREST },
+        true
+      );
       model.openGLTexture.setWrapS(Wrap.CLAMP_TO_EDGE);
       model.openGLTexture.setWrapT(Wrap.CLAMP_TO_EDGE);
       const sliceSize = dims[0] * dims[1] * numComp;
