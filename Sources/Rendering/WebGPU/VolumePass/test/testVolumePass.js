@@ -268,6 +268,49 @@ it.skipIf(!__VTK_TEST_WEBGPU__).for([
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'an application changes the vertex shader that casts the volumes of every renderer',
+  async (context) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { view, addRenderer, capture } = await createScene(gc, context);
+      const pass = macro.newInstance((publicAPI, model, initialValues) => {
+        vtkWebGPUVolumePass.extend(publicAPI, model, initialValues);
+        const superInitialize = publicAPI.initialize;
+        publicAPI.initialize = (viewNode) => {
+          superInitialize(viewNode);
+          const quad = model.fullScreenQuad;
+          const template = quad.getVertexShaderTemplate();
+          if (!template.includes('+= 4.0')) {
+            // Moves the quad out of the image
+            quad.setVertexShaderTemplate(
+              template.replace(
+                'return output;',
+                'output.Position.x += 4.0; return output;'
+              )
+            );
+          }
+        };
+      })();
+      view.getRenderPasses()[0].setVolumePass(gc.registerResource(pass));
+      const renderers = [0, 1].map((blendMode) => {
+        const renderer = addRenderer({ background: [0, 0, 0] });
+        lookAtOrigin(renderer, 16);
+        const volume = createSolidVolume(gc, [1, 0, 0]);
+        volume.getMapper().setBlendMode(blendMode);
+        renderer.addVolume(volume);
+        return renderer;
+      });
+      for (let frame = 0; frame < 2; frame++) {
+        renderers.forEach((renderer, i) => renderer.setDraw(i === frame));
+        expect(pixelAt(await capture(), HALF, HALF)).toEqual([0, 0, 0, 255]);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 // A volume that reaches past every edge of the view, cast at a tenth of the
 // size while the interactor animates.
 async function createAnimatedScene(gc, context) {
