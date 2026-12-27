@@ -134,6 +134,13 @@ function vtkWebGPUVolumePass(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPUVolumePass');
 
+  const createRayCastQuad = (device) => {
+    const quad = vtkWebGPUVolumePassFSQ.newInstance();
+    quad.setDevice(device);
+    quad.setTextureViews([...model._depthRangeEncoder.getColorTextureViews()]);
+    return quad;
+  };
+
   // create the required textures, encoders, FSQ etc
   publicAPI.initialize = (viewNode) => {
     if (!model._clearEncoder) {
@@ -151,13 +158,10 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     if (!model._depthRangeEncoder) {
       publicAPI.createDepthRangeEncoder(viewNode);
     }
-  };
 
-  const createRayCastQuad = (device) => {
-    const quad = vtkWebGPUVolumePassFSQ.newInstance();
-    quad.setDevice(device);
-    quad.setTextureViews([...model._depthRangeEncoder.getColorTextureViews()]);
-    return quad;
+    if (!model.fullScreenQuad) {
+      model.fullScreenQuad = createRayCastQuad(viewNode.getDevice());
+    }
   };
 
   const createCopyQuad = (device) => {
@@ -174,7 +178,7 @@ function vtkWebGPUVolumePass(publicAPI, model) {
 
   const releaseQuads = ({ rayCastQuads, copyQuad }) =>
     [...rayCastQuads, copyQuad].forEach((quad) =>
-      quad.releaseGraphicsResources()
+      quad?.releaseGraphicsResources()
     );
 
   // The buffers of a frame are written before its command encoder is
@@ -194,6 +198,18 @@ function vtkWebGPUVolumePass(publicAPI, model) {
       });
     }
     return model._quads.get(renNode);
+  };
+
+  // The first quad of a frame is model.fullScreenQuad, which a subclass can
+  // replace.
+  const getRayCastQuad = (renNode, device, group) => {
+    const { rayCastQuads } = getQuads(renNode, device);
+    const [firstRenderer] = model._quads.keys();
+    if (group === 0 && renNode === firstRenderer) {
+      return model.fullScreenQuad;
+    }
+    rayCastQuads[group] ??= createRayCastQuad(device);
+    return rayCastQuads[group];
   };
 
   publicAPI.traverse = (renNode, viewNode) => {
@@ -355,11 +371,8 @@ function vtkWebGPUVolumePass(publicAPI, model) {
   };
 
   publicAPI.rayCastPass = (viewNode, renNode, volumes) => {
-    const device = viewNode.getDevice();
-    const { rayCastQuads } = getQuads(renNode, device);
     const group = model._groupCount++;
-    rayCastQuads[group] ??= createRayCastQuad(device);
-    const quad = rayCastQuads[group];
+    const quad = getRayCastQuad(renNode, viewNode.getDevice(), group);
     const encoder = group === 0 ? model._clearEncoder : model._mergeEncoder;
     encoder.attachTextureViews();
     encoder.begin(viewNode.getCommandEncoder());
@@ -780,6 +793,7 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     model._mapper.releaseGraphicsResources?.();
     model._quads.forEach(releaseQuads);
     model._quads.clear();
+    model.fullScreenQuad?.releaseGraphicsResources?.();
 
     model._clearEncoder = null;
     model._mergeEncoder = null;
@@ -789,6 +803,7 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     model._colorTextureView = null;
     model._depthRangeTexture = null;
     model._depthRangeTexture2 = null;
+    model.fullScreenQuad = null;
     model.colorTextureView = null;
     model.depthTextureView = null;
   };

@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import 'vtk.js/Sources/Rendering/Profiles/Volume';
+import macro from 'vtk.js/Sources/macros';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
@@ -11,6 +12,9 @@ import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
+import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
+import vtkWebGPUVolumePass from 'vtk.js/Sources/Rendering/WebGPU/VolumePass';
+import vtkWebGPUVolumePassFSQ from 'vtk.js/Sources/Rendering/WebGPU/VolumePassFSQ';
 import { createVolume } from 'vtk.js/Sources/Testing/renderTestUtils';
 import testUtils, {
   countDifferingPixels,
@@ -168,6 +172,64 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(shown).toEqual(
         colors.map((rgb) => [...rgb, 1].map((v) => 255 * v))
       );
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+function swapRedAndGreen(quad) {
+  const replacements = quad.getShaderReplacements();
+  const replaceOutput = replacements.get('replaceShaderRenderEncoder');
+  replacements.set('replaceShaderRenderEncoder', (hash, pipeline, input) => {
+    const description = pipeline.getShaderDescription('fragment');
+    const tag = '//VTK::RenderEncoder::Impl';
+    description.setCode(
+      vtkWebGPUShaderCache.substitute(description.getCode(), tag, [
+        'computedColor = computedColor.grba;',
+        tag,
+      ]).result
+    );
+    replaceOutput(hash, pipeline, input);
+  });
+}
+
+it.skipIf(!__VTK_TEST_WEBGPU__).for([
+  ['the quad of the pass', () => null],
+  ['a quad of its own', () => vtkWebGPUVolumePassFSQ.newInstance()],
+])(
+  'an application changes how volumes are cast with %s',
+  async ([, createQuad], context) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { view, addRenderer, capture } = await createScene(gc, context);
+      const quad = createQuad();
+      const pass = macro.newInstance((publicAPI, model, initialValues) => {
+        vtkWebGPUVolumePass.extend(publicAPI, model, initialValues);
+        const superInitialize = publicAPI.initialize;
+        publicAPI.initialize = (viewNode) => {
+          superInitialize(viewNode);
+          if (model.isPrepared) {
+            return;
+          }
+          model.isPrepared = true;
+          if (quad) {
+            quad.setDevice(viewNode.getDevice());
+            quad.setTextureViews(model.fullScreenQuad.getTextureViews());
+            model.fullScreenQuad = quad;
+          }
+          swapRedAndGreen(model.fullScreenQuad);
+        };
+      })();
+      view.getRenderPasses()[0].setVolumePass(gc.registerResource(pass));
+
+      const renderer = addRenderer({ background: [0, 0, 0] });
+      lookAtOrigin(renderer, 16);
+      renderer.addVolume(createSolidVolume(gc, [1, 0, 0]));
+      for (let frame = 0; frame < 2; frame++) {
+        const image = await capture();
+        expect(pixelAt(image, HALF, HALF)).toEqual([0, 255, 0, 255]);
+      }
     } finally {
       gc.releaseResources();
     }
