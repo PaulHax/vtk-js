@@ -149,6 +149,7 @@ function vtkWebGPUVolumePass(publicAPI, model) {
   let ownQuad = null;
   let ownQuadCode = [];
   const getQuadCode = (quad) => [
+    quad.getVertexShaderTemplate(),
     quad.getFragmentShaderTemplate(),
     ...[...quad.getShaderReplacements()].flat(),
   ];
