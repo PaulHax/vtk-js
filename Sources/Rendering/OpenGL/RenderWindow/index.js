@@ -162,10 +162,6 @@ export function popMonitorGLContextCount(cb) {
   return GL_CONTEXT_LISTENERS.pop();
 }
 
-function _preventDefault(e) {
-  e.preventDefault();
-}
-
 // ----------------------------------------------------------------------------
 // vtkOpenGLRenderWindow methods
 // ----------------------------------------------------------------------------
@@ -187,8 +183,13 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
 
   // prevent default context lost handler; an externally owned canvas
   // (manageCanvas=false) keeps its host's context-loss handling
+  let isContextLost = false;
+  const handleContextLost = (event) => {
+    event.preventDefault();
+    isContextLost = true;
+  };
   if (model.manageCanvas) {
-    model.canvas.addEventListener('webglcontextlost', _preventDefault, false);
+    model.canvas.addEventListener('webglcontextlost', handleContextLost, false);
   }
 
   // Auto update style
@@ -402,8 +403,12 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     graphicsResourceGeneration += 1;
     publicAPI.releaseGraphicsResources();
     // Every node may hold objects of the lost context, so the next render
-    // starts with new ones.
-    removeRendererNodes(publicAPI);
+    // starts with new ones. Without an event of the canvas, an application that
+    // calls this keeps its nodes.
+    if (!model.manageCanvas || isContextLost) {
+      removeRendererNodes(publicAPI);
+    }
+    isContextLost = false;
     model.cullFaceEnabled = false;
     model.cullFaceMode = null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1159,7 +1164,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
   };
 
   function clearEvents() {
-    model.canvas.removeEventListener('webglcontextlost', _preventDefault);
+    model.canvas.removeEventListener('webglcontextlost', handleContextLost);
     model.canvas.removeEventListener('webglcontextrestored', restoreContext);
   }
 
@@ -1262,8 +1267,13 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     }
   };
 
-  publicAPI.getGraphicsResourceForObject = (coreObject) =>
-    model._graphicsResources.get(coreObject);
+  // Resources that were released while they still have users
+  const releasedResources = new WeakSet();
+
+  publicAPI.getGraphicsResourceForObject = (coreObject) => {
+    const resource = model._graphicsResources.get(coreObject);
+    return releasedResources.has(resource) ? undefined : resource;
+  };
 
   publicAPI.setGraphicsResourceForObject = (coreObject, oglObject, hash) => {
     if (!coreObject) {
@@ -1302,6 +1312,8 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       publicAPI.setGraphicsResourceForObject(coreObject, null, null);
       if (users.size === 0) {
         model._graphicsResources.delete(coreObject);
+      } else {
+        releasedResources.add(model._graphicsResources.get(coreObject));
       }
     });
     if (model.textureUnitManager !== null) {

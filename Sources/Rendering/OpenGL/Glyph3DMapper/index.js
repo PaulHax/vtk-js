@@ -31,6 +31,8 @@ function vtkOpenGLGlyph3DMapper(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLGlyph3DMapper');
 
+  let lastInput = null;
+
   // Capture 'parentClass' api for internal use
   const superClass = { ...publicAPI };
 
@@ -39,10 +41,11 @@ function vtkOpenGLGlyph3DMapper(publicAPI, model) {
     if (!model.renderable.getStatic()) {
       model.renderable.update();
     }
-    const input = model.renderable.getInputData(1);
-    // A filter can return an output that is older than the buffers
-    if (model.currentInput !== input) {
-      model.currentInput = input;
+    model.currentInput = model.renderable.getInputData(1);
+    // A filter can return an output that is older than the buffers. A subclass
+    // can replace the current input, so it is not compared.
+    if (lastInput !== model.currentInput) {
+      lastInput = model.currentInput;
       publicAPI.modified();
     }
     publicAPI.invokeEvent(EndEvent);

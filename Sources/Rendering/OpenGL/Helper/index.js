@@ -24,13 +24,18 @@ function vtkOpenGLHelper(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLHelper');
 
-  // A failed shader build sets a null program. Keep an unbuilt one (handle 0)
-  // instead: the helper stays usable and the next render rebuilds it.
+  // A failed shader build sets a null program. An unbuilt one takes its place, so
+  // that the next render can rebuild it. getProgram() returns null until then.
+  let hasProgram = true;
   const superSetProgram = publicAPI.setProgram;
-  publicAPI.setProgram = (program) =>
-    superSetProgram(program ?? vtkShaderProgram.newInstance());
+  publicAPI.setProgram = (program) => {
+    hasProgram = !!program;
+    return superSetProgram(program ?? vtkShaderProgram.newInstance());
+  };
+  publicAPI.getProgram = () => (hasProgram ? model.program : null);
 
   publicAPI.setOpenGLRenderWindow = (win) => {
+    hasProgram = true;
     model.context = win.getContext();
     model.program.setContext(model.context);
     model.VAO.setOpenGLRenderWindow(win);
@@ -158,7 +163,7 @@ function vtkOpenGLHelper(publicAPI, model) {
     // mapper modified (lighting complexity)
     if (
       oglMapper.getNeedToRebuildShaders(publicAPI, ren, actor) ||
-      publicAPI.getProgram().getHandle() === 0 ||
+      !publicAPI.getProgram()?.getHandle() ||
       publicAPI.getShaderSourceTime().getMTime() < oglMapper.getMTime() ||
       publicAPI.getShaderSourceTime().getMTime() < actor.getMTime()
     ) {
