@@ -3,6 +3,7 @@ import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayM
 import {
   haveInputsChanged,
   keepInputs,
+  rememberDrawingParts,
 } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
@@ -486,6 +487,8 @@ export function extend(publicAPI, model, initialValues = {}) {
   const sr = model.shaderReplacements;
   sr.set('replaceShaderPosition', publicAPI.replaceShaderPosition);
   sr.set('replaceShaderNormal', publicAPI.replaceShaderNormal);
+
+  rememberDrawingParts(publicAPI, model);
 }
 
 // ----------------------------------------------------------------------------

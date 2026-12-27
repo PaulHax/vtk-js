@@ -120,6 +120,32 @@ export function keepInputs(record) {
   record.next = current.fill(undefined);
 }
 
+// What decides how a cell array mapper packs and draws its vertices
+function getDrawingParts(publicAPI, model) {
+  return [
+    publicAPI.updateBuffers,
+    publicAPI.buildVertexInput,
+    publicAPI.generateShaderDescriptions,
+    publicAPI.replaceShaderIOStructs,
+    model.vertexShaderTemplate,
+    model.fragmentShaderTemplate,
+    ...model.shaderReplacements.values(),
+  ];
+}
+
+/**
+ * Remember how a class of the toolkit draws. Every such class calls this at the
+ * end of its extend(), so that isCustomized() finds what an application changes
+ * after that.
+ */
+export function rememberDrawingParts(publicAPI, model) {
+  model._toolkitParts = getDrawingParts(publicAPI, model);
+}
+
+export function isCustomized(publicAPI, model) {
+  return !sameValues(getDrawingParts(publicAPI, model), model._toolkitParts);
+}
+
 export default {
   getMaterialFeatureFlags,
   getUV,

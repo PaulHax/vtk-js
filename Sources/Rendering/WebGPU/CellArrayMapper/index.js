@@ -18,7 +18,9 @@ import { UV_TRANSFORM_KEYS } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapp
 import {
   getMaterialFeatureFlags,
   haveInputsChanged,
+  isCustomized,
   keepInputs,
+  rememberDrawingParts,
   sameValues,
 } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import {
@@ -812,6 +814,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
 
   publicAPI.getTopologyFromUsage = (usage) => getTopologyFromUsageHelper(usage);
 
+  publicAPI.isCustomized = () => isCustomized(publicAPI, model);
+
   publicAPI.buildVertexInput = () => {
     buildVertexInputHelper(publicAPI, model);
   };
@@ -1562,6 +1566,8 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   // Object methods
   vtkWebGPUCellArrayMapper(publicAPI, model);
+
+  rememberDrawingParts(publicAPI, model);
 }
 
 // ----------------------------------------------------------------------------
