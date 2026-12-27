@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { mat4 } from 'gl-matrix';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
+import * as macro from 'vtk.js/Sources/macros';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkLight from 'vtk.js/Sources/Rendering/Core/Light';
@@ -23,11 +24,9 @@ const BLACK = [0, 0, 0];
 
 // A white diffuse plane facing a parallel camera, with a function that
 // renders a frame and returns the RGBA at the center of the view.
-async function createScene(gc) {
+async function createScene(gc, newRenderer = vtkRenderer.newInstance) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
-  const renderer = gc.registerResource(
-    vtkRenderer.newInstance({ background: [0, 0, 1] })
-  );
+  const renderer = gc.registerResource(newRenderer({ background: [0, 0, 1] }));
   renderWindow.addRenderer(renderer);
   const view = gc.registerResource(renderWindow.newAPISpecificView('WebGPU'));
   view.setContainer(testUtils.createRenderContainer(gc, SIZE));
@@ -140,6 +139,32 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 
       scene.renderer.removeLight(first);
       await expectCenter(scene, [102, 0, 0]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU meshes are lit by what the light getters of an application return',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const newRenderer = macro.newInstance((publicAPI, model, values) => {
+        vtkRenderer.extend(publicAPI, model, values);
+        const { getLights } = publicAPI;
+        publicAPI.getLights = () => getLights().slice(1);
+      });
+      const newLight = macro.newInstance((publicAPI, model, values) => {
+        vtkLight.extend(publicAPI, model, values);
+        publicAPI.getColor = () => [0, 0.8, 0];
+      });
+      const scene = await createScene(gc, newRenderer);
+      scene.renderer.addLight(createLight(RED));
+      const light = newLight({ position: [0, 0, 4], focalPoint: [0, 0, 0] });
+      light.setLightTypeToSceneLight();
+      scene.renderer.addLight(light);
+      await expectCenter(scene, [0, 204, 0]);
     } finally {
       gc.releaseResources();
     }
