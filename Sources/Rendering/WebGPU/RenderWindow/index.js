@@ -79,6 +79,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   let hasLateCallback = false;
   // Whether a frame waits for the event, with no callback registered after it
   let frameIsQueued = false;
+  let releaseCount = 0;
 
   publicAPI.onInitialized = (callback, priority) => {
     if (!callback?.apply) {
@@ -306,8 +307,8 @@ function vtkWebGPURenderWindow(publicAPI, model) {
 
     // releaseGraphicsResources() supersedes a pending attempt, which must then
     // leave the state of the attempt that follows it alone.
-    const generation = model.deviceGeneration;
-    const isSuperseded = () => generation !== model.deviceGeneration;
+    const releasesBefore = releaseCount;
+    const isSuperseded = () => releasesBefore !== releaseCount;
     model.initializing = true;
     const initializationPromise = publicAPI
       .create3DContextAsync()
@@ -444,6 +445,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   };
 
   publicAPI.releaseGraphicsResources = () => {
+    releaseCount += 1;
     model.deviceGeneration += 1;
     model.deviceLostSubscription?.unsubscribe();
     model.deviceLostSubscription = null;

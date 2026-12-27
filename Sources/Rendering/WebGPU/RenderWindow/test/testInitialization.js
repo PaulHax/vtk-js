@@ -13,6 +13,7 @@ import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuration';
 import vtkWebGPUConvolution2DPass from 'vtk.js/Sources/Rendering/WebGPU/Convolution2DPass';
+import vtkWebGPUDevice from 'vtk.js/Sources/Rendering/WebGPU/Device';
 import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPURenderWindow from 'vtk.js/Sources/Rendering/WebGPU/RenderWindow';
 import vtkWebGPUVolumePass from 'vtk.js/Sources/Rendering/WebGPU/VolumePass';
@@ -47,6 +48,21 @@ function createConeScene(gc, viewValues = {}) {
   view.setSize(64, 64);
 
   return { renderWindow, renderer, view, actor };
+}
+
+// Shows the render window with a view class of an application.
+function replaceView(gc, renderWindow, replaceMethods) {
+  const newView = macro.newInstance((publicAPI, model, initialValues) => {
+    vtkWebGPURenderWindow.extend(publicAPI, model, initialValues);
+    replaceMethods(publicAPI, model);
+  });
+  renderWindow.getViews().forEach(renderWindow.removeView);
+  const view = gc.registerResource(newView());
+  view.setRenderable(renderWindow);
+  view.setContainer(testUtils.createRenderContainer(gc, 64));
+  renderWindow.addView(view);
+  view.setSize(64, 64);
+  return view;
 }
 
 function countInitializedEvents(view) {
@@ -192,6 +208,38 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU render window draws with a device that a view class makes',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow } = createConeScene(gc);
+    const device = vtkWebGPUDevice.newInstance();
+    const view = replaceView(gc, renderWindow, (publicAPI, model) => {
+      publicAPI.create3DContextAsync = async () => {
+        await model.webGPUConfiguration.initialize();
+        device.initialize(model.webGPUConfiguration.getDevice());
+        model.device = device;
+        model.deviceGeneration += 1;
+        model.context = model.canvas.getContext('webgpu');
+        return true;
+      };
+    });
+
+    try {
+      const image = await renderAndCapture(renderWindow, view);
+      expect(view.getDevice()).toBe(device);
+      const [red, green, blue] = centerPixel(
+        await testUtils.getImageDataFromURI(image)
+      );
+      // The gray cone and not the blue background
+      expect(red).toBeGreaterThan(0);
+      expect([green, blue]).toEqual([red, red]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU render window reports a failed initialization and recovers',
   async () => {
     const gc = testUtils.createGarbageCollector();
@@ -241,20 +289,13 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU hardware selection waits for a view class that returns no promise',
   async () => {
     const gc = testUtils.createGarbageCollector();
-    const newView = macro.newInstance((publicAPI, model, initialValues) => {
-      vtkWebGPURenderWindow.extend(publicAPI, model, initialValues);
+    const { renderWindow, renderer, actor } = createConeScene(gc);
+    const view = replaceView(gc, renderWindow, (publicAPI) => {
       const { initialize } = publicAPI;
       publicAPI.initialize = () => {
         initialize();
       };
     });
-    const { renderWindow, renderer, actor } = createConeScene(gc);
-    renderWindow.getViews().forEach(renderWindow.removeView);
-    const view = gc.registerResource(newView());
-    view.setRenderable(renderWindow);
-    view.setContainer(testUtils.createRenderContainer(gc, 64));
-    renderWindow.addView(view);
-    view.setSize(64, 64);
 
     try {
       const selector = gc.registerResource(view.createSelector());
