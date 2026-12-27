@@ -232,12 +232,13 @@ function vtkPointGaussianMapper(publicAPI, model) {
     if (state && sameKey(key, state.key)) {
       return state.opaque;
     }
-    const [low, high] = array.getRange(
+    // An array of strings has no range
+    const [low, high] = array.getRange?.(
       resolveComponent(
         array.getNumberOfComponents(),
         model.opacityArrayComponent
       )
-    );
+    ) ?? [0, 0];
     const table = buildTable(
       model.scalarOpacityFunction,
       model.opacityTableSize
@@ -276,7 +277,7 @@ function vtkPointGaussianMapper(publicAPI, model) {
       ? isOpacityArrayOpaque(opacities)
       : directColors && publicAPI.getScalarVisibility()
         ? directColors.getNumberOfComponents() === 4 &&
-          directColors.getRange(3)[0] >= 1.0
+          directColors.getRange?.(3)[0] >= 1.0
         : superClass.getIsOpaque();
   };
 }

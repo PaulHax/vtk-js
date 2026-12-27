@@ -9,6 +9,7 @@ import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianM
 import vtkPointSpriteMapper from 'vtk.js/Sources/Rendering/Core/PointSpriteMapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkStringArray from 'vtk.js/Sources/Common/Core/StringArray';
 import {
   capture,
   createPolyData,
@@ -61,6 +62,11 @@ async function createScene(gc, mapper) {
     dataArray(Float32Array.of(1, 0, 0, 1, 0, 0), 3, 'rgb'),
     dataArray(Uint8Array.of(255, 0, 0, 255, 255, 0, 0, 255), 4, 'bytes'),
     dataArray(Float32Array.from(red), 4, 'one tuple'),
+    vtkStringArray.newInstance({
+      name: 'strings',
+      numberOfComponents: 4,
+      values: [...red, ...red].map(String),
+    }),
   ].forEach((array) => polyData.getPointData().addArray(array));
   addPoints(
     vtkPointGaussianMapper.newInstance({ emissive: false, scaleFactor: 0 }),
@@ -110,6 +116,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__ && !__VTK_TEST_WEBGPU__).each([
     'one tuple',
   ],
   ['points with a missing color array', points, 'missing'],
+  ['points with strings as colors', points, 'strings'],
 ])(
   'vtkPointGaussianMapper logs an error for %s and draws the rest of the scene',
   async (name, values, badArray) => {
