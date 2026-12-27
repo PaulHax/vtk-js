@@ -1,6 +1,7 @@
 #! /usr/bin/env node
 
 var fs = require('fs');
+var path = require('path');
 var { program } = require('commander');
 var xml2js = require('xml2js');
 
@@ -16,7 +17,10 @@ fs.readFile(options.input, function (err, data) {
   parser.parseString(data, function (err, result) {
     var dataToWrite = result;
     if (options.process) {
-      var postProcessor = require('./' + options.process + '/post-process.cjs');
+      // The converters of this package are .cjs files, others can be .js files
+      var converter = path.join(__dirname, options.process, 'post-process');
+      var extension = fs.existsSync(converter + '.cjs') ? '.cjs' : '.js';
+      var postProcessor = require(converter + extension);
       dataToWrite = postProcessor(result);
     }
     fs.writeFile(options.output, JSON.stringify(dataToWrite, null, 2), function(err) {
