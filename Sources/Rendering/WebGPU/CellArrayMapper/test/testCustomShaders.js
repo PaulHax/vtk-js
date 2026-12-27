@@ -7,11 +7,16 @@ import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkGlyph3DMapper from 'vtk.js/Sources/Rendering/Core/Glyph3DMapper';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkWebGPUGlyph3DMapper from 'vtk.js/Sources/Rendering/WebGPU/Glyph3DMapper';
+import vtkWebGPUPolyDataMapper from 'vtk.js/Sources/Rendering/WebGPU/PolyDataMapper';
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
-import testUtils, { pixelAt } from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, {
+  centerPixel,
+  pixelAt,
+} from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 64;
 const RED = [255, 0, 0, 255];
@@ -66,8 +71,17 @@ function createPolyData(gc, points, { lines = [], polys = [] }) {
   return polyData;
 }
 
-// An unlit actor in a view that shows two units around the origin
-function createScene(gc, mapper) {
+// A square that fills the view of createScene()
+function createSquare(gc, x) {
+  return createPolyData(
+    gc,
+    [x - 1, -1, 0, x + 1, -1, 0, x + 1, 1, 0, x - 1, 1, 0],
+    { polys: [4, 0, 1, 2, 3] }
+  );
+}
+
+// An unlit actor in a view that shows two units around (x, 0, 0)
+function createScene(gc, mapper, x = 0) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
   const renderer = gc.registerResource(vtkRenderer.newInstance());
   renderWindow.addRenderer(renderer);
@@ -84,8 +98,8 @@ function createScene(gc, mapper) {
   const camera = renderer.getActiveCamera();
   camera.setParallelProjection(true);
   camera.setParallelScale(1);
-  camera.setFocalPoint(0, 0, 0);
-  camera.setPosition(0, 0, 4);
+  camera.setFocalPoint(x, 0, 0);
+  camera.setPosition(x, 0, 4);
   camera.setClippingRange(1, 8);
 
   return {
@@ -135,5 +149,26 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     expect(countPixels(left, BLUE), 'blue at the left glyph').toBe(0);
     expect(countPixels(right, BLUE), 'right glyph').toBeGreaterThan(0);
     expect(countPixels(right, RED), 'red at the right glyph').toBe(0);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU shaders of an application get the normals of a mesh without lighting',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const mapper = createMapper(gc, vtkMapper, vtkWebGPUPolyDataMapper, {
+      fragment: 'diffuseColor = vec4<f32>(abs(input.normalVC), 1.0);',
+    });
+    const square = createSquare(gc, 0);
+    square.getPointData().setNormals(
+      vtkDataArray.newInstance({
+        name: 'Normals',
+        numberOfComponents: 3,
+        values: Float32Array.from([1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]),
+      })
+    );
+    mapper.setInputData(square);
+    const { draw } = createScene(gc, mapper);
+    expect(centerPixel(await draw())).toEqual(RED);
   }
 );

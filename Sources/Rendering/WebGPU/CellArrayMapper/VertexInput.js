@@ -57,13 +57,14 @@ export function getTopologyFromUsage(usage) {
 }
 
 // TODO: calculate tangents
-// Only lighting and displacement read the normals. There is no lighting on
-// Property2D, and none in display coordinates.
-export function usesNormals(model, property) {
+// In the toolkit only lighting and displacement read the normals. There is no
+// lighting on Property2D, and none in display coordinates.
+export function usesNormals(publicAPI, model, property) {
   return (
     !model.is2D &&
     ((property.getLighting() && model.useRendererMatrix) ||
-      !!property.getDisplacementTexture())
+      !!property.getDisplacementTexture() ||
+      publicAPI.isCustomized())
   );
 }
 
@@ -159,7 +160,7 @@ export function buildVertexInput(publicAPI, model) {
     (primType === PrimitiveTypes.Triangles ||
       primType === PrimitiveTypes.TriangleStrips);
   if (
-    usesNormals(model, actor.getProperty()) &&
+    usesNormals(publicAPI, model, actor.getProperty()) &&
     (usage === BufferUsage.Triangles ||
       usage === BufferUsage.Strips ||
       isWireframeFromTriangles)

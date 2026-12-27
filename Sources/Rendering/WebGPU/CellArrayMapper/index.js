@@ -1114,7 +1114,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     inputs[n++] = model.cellOffset;
     inputs[n++] = mapper;
     inputs[n++] = representation;
-    inputs[n++] = usesNormals(model, property);
+    inputs[n++] = usesNormals(publicAPI, model, property);
     inputs[n++] = selector;
     inputs[n++] = selector?.getFieldAssociation();
     n = readVertexInputs(inputs, n);
