@@ -31,19 +31,6 @@ function createImageData() {
   return imageData;
 }
 
-// The manager patches only a texture that it returned for the same scalars.
-// Return `texture` from a first full upload of the image.
-function seedLiveTexture(textureManager, imageData, texture) {
-  const device = textureManager.getDevice();
-  textureManager.setDevice({
-    getTextureManager: () => ({ getTexture: () => texture }),
-    hasCachedObject: () => undefined,
-    hasFeature: () => false,
-  });
-  textureManager.getTextureForImageData(imageData);
-  textureManager.setDevice(device);
-}
-
 function getWriteRequest(
   extent,
   hasCachedObject = false,
@@ -74,10 +61,8 @@ function getWriteRequest(
     },
     hasFeature: (name) => name === 'float32-filterable' && supportsFloat32,
   };
-  const image = imageData || createImageData();
-  seedLiveTexture(textureManager, image, existingTexture);
   textureManager.setDevice(device);
-  textureManager.getTextureForImageData(image, {
+  textureManager.getTextureForImageData(imageData || createImageData(), {
     existingTexture,
     updatedExtents: [extent],
   });
@@ -106,9 +91,10 @@ describe('vtkWebGPUTextureManager partial texture updates', () => {
     expect(request).toBeDefined();
   });
 
-  it('uploads the full image if the partial write fails', () => {
+  it('builds a new texture if the partial write fails', () => {
     const imageData = createImageData();
-    const fullWrites = [];
+    const rebuiltTexture = {};
+    let cachedPatch = false;
     const existingTexture = {
       getDepth: () => 2,
       getFormat: () => 'r16float',
@@ -117,24 +103,25 @@ describe('vtkWebGPUTextureManager partial texture updates', () => {
       getMipLevel: () => 0,
       getUsage: () => DEFAULT_TEXTURE_USAGE,
       getWidth: () => 4,
-      writeImageData: (request) => fullWrites.push(request),
       writeSubImageData: () => false,
     };
     const textureManager = vtkWebGPUTextureManager.newInstance();
     textureManager.setDevice({
-      getCachedObject: (hash, createTexture) => createTexture(),
+      getCachedObject: () => {
+        cachedPatch = true;
+      },
+      getTextureManager: () => ({ getTexture: () => rebuiltTexture }),
       hasCachedObject: () => undefined,
       hasFeature: (name) => name === 'float32-filterable',
     });
-    seedLiveTexture(textureManager, imageData, existingTexture);
 
     const result = textureManager.getTextureForImageData(imageData, {
       existingTexture,
       updatedExtents: [[0, 1, 0, 1, 0, 0]],
     });
 
-    expect(result).toBe(existingTexture);
-    expect(fullWrites).toHaveLength(1);
+    expect(result).toBe(rebuiltTexture);
+    expect(cachedPatch).toBe(false);
   });
 
   it('does not scan values outside the declared update extents', () => {
@@ -170,7 +157,6 @@ describe('vtkWebGPUTextureManager partial texture updates', () => {
       hasCachedObject: () => undefined,
       hasFeature: (name) => name === 'float32-filterable',
     });
-    seedLiveTexture(textureManager, imageData, existingTexture);
 
     const result = textureManager.getTextureForImageData(imageData, {
       existingTexture,
@@ -205,10 +191,8 @@ describe('vtkWebGPUTextureManager partial texture updates', () => {
       hasCachedObject: () => cachedTexture,
       hasFeature: () => false,
     });
-    const imageData = createImageData();
-    seedLiveTexture(textureManager, imageData, existingTexture);
 
-    const result = textureManager.getTextureForImageData(imageData, {
+    const result = textureManager.getTextureForImageData(createImageData(), {
       existingTexture,
       updatedExtents: [[1, 2, 1, 2, 0, 1]],
     });
@@ -254,7 +238,6 @@ describe('vtkWebGPUTextureManager partial texture updates', () => {
       hasCachedObject: () => undefined,
       hasFeature: () => false,
     });
-    seedLiveTexture(textureManager, imageData, existingTexture);
 
     const result = textureManager.getTextureForImageData(imageData, {
       existingTexture,
@@ -284,14 +267,11 @@ describe('vtkWebGPUTextureManager partial texture updates', () => {
       hasFeature: () => false,
     });
 
-    const imageData = createImageData();
-    seedLiveTexture(textureManager, imageData, existingTexture);
-
     const previousErrorLogger = console.error;
     macro.setLoggerFunction('error', () => {});
     let result;
     try {
-      result = textureManager.getTextureForImageData(imageData, {
+      result = textureManager.getTextureForImageData(createImageData(), {
         existingTexture,
         updatedExtents: [[1, 2, 1, 2, 0, 1]],
       });
@@ -337,7 +317,6 @@ describe('vtkWebGPUTextureManager partial texture updates', () => {
       hasCachedObject: () => undefined,
       hasFeature: () => false,
     });
-    seedLiveTexture(textureManager, imageData, existingTexture);
 
     const result = textureManager.getTextureForImageData(imageData, {
       existingTexture,
@@ -369,10 +348,8 @@ describe('vtkWebGPUTextureManager partial texture updates', () => {
       hasCachedObject: () => undefined,
       hasFeature: () => false,
     });
-    const imageData = createImageData();
-    seedLiveTexture(textureManager, imageData, existingTexture);
 
-    const result = textureManager.getTextureForImageData(imageData, {
+    const result = textureManager.getTextureForImageData(createImageData(), {
       existingTexture,
       updatedExtents: [[0, 1, 0, 1, 0, 0]],
     });
@@ -413,7 +390,6 @@ describe('vtkWebGPUTextureManager partial texture updates', () => {
       hasCachedObject: () => undefined,
       hasFeature: () => false,
     });
-    seedLiveTexture(textureManager, imageData, existingTexture);
 
     textureManager.getTextureForImageData(imageData, {
       existingTexture,

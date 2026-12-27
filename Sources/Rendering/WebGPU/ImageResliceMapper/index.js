@@ -160,11 +160,17 @@ function getCachedInputTexture(model, imageData, index, property) {
   const scalars = imageData.getPointData().getScalars();
   const currentMTime = scalars.getMTime();
   const cachedInfo = model.scalarTextures[index];
+  const owner = getScalarTextureOwner(model, index);
   const updatedExtents = property?.getUpdatedExtents?.() ?? [];
   const preferSizeOverAccuracy =
     !!model.renderable.getPreferSizeOverAccuracy?.();
+  // Streamed updates go into a texture that all owners use for one image, so
+  // the texture manager has to know when an owner shows another one, also with
+  // the same scalars.
+  const isNewImage = !!owner.image && owner.image.deref() !== imageData;
   if (
     cachedInfo &&
+    !isNewImage &&
     cachedInfo.mtime === currentMTime &&
     cachedInfo.preferSizeOverAccuracy === preferSizeOverAccuracy &&
     !updatedExtents.length
@@ -179,8 +185,9 @@ function getCachedInputTexture(model, imageData, index, property) {
     .getTextureForImageData(imageData, {
       updatedExtents,
       preferSizeOverAccuracy,
-      owner: getScalarTextureOwner(model, index),
+      owner,
     });
+  owner.image = new WeakRef(imageData);
   if (updatedExtents.length) {
     property.setUpdatedExtents([]);
   }
