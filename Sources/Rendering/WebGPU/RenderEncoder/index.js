@@ -1,9 +1,12 @@
-import * as macro from 'vtk.js/Sources/macros';
+import macro from 'vtk.js/Sources/macros';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 import { getTimestampWrites as getFrameTimestampWrites } from 'vtk.js/Sources/Rendering/WebGPU/FrameTimer';
 import { getTimestampWrites } from 'vtk.js/Sources/Rendering/WebGPU/RenderTimerLog';
 
-const { vtkErrorMacro } = macro;
+const { getCurrentGlobalMTime, vtkErrorMacro } = macro;
+
+// methods we forward to the handle
+const forwarded = ['draw', 'drawIndexed', 'setScissorRect', 'setViewport'];
 
 // ----------------------------------------------------------------------------
 // vtkWebGPURenderEncoder methods
@@ -12,73 +15,57 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkWebGPURenderEncoder');
 
-  // The bind groups and buffers set on the pass. WebGPU keeps them across
-  // draws and pipeline changes, so setting the same one again is skipped.
-  function resetBoundState() {
-    model.boundBindGroups.length = 0;
-    model.boundVertexBuffers.length = 0;
-    model.boundIndexBuffer = null;
-    model.boundIndexFormat = null;
-  }
+  // The bind groups and buffers that are set on the pass. WebGPU keeps them
+  // across draws and pipeline changes, so setting the same one again is
+  // skipped. This needs a pass that nobody else can change: one that begin()
+  // made and whose handle no other code has.
+  let bound = null;
 
-  // Code that uses the pass handle directly can change any of that state.
+  const isKnownPass = () => bound !== null && bound.pass === model.handle;
+
   publicAPI.getHandle = () => {
-    resetBoundState();
+    bound = null;
     return model.handle;
   };
 
   // WebGPU picks the overload from the number of arguments, so the dynamic
   // offsets are passed on only when given.
   publicAPI.setBindGroup = (index, bindGroup, ...offsets) => {
-    const plain = !offsets.length;
-    if (plain && model.boundBindGroups[index] === bindGroup) {
-      return;
+    if (isKnownPass()) {
+      const plain = !offsets.length;
+      if (plain && bound.bindGroups[index] === bindGroup) {
+        return;
+      }
+      bound.bindGroups[index] = plain ? bindGroup : undefined;
     }
     model.handle.setBindGroup(index, bindGroup, ...offsets);
-    model.boundBindGroups[index] = plain ? bindGroup : undefined;
   };
 
-  publicAPI.setVertexBuffer = (slot, buffer, offset, size) => {
-    const whole = offset === undefined && size === undefined;
-    if (whole && model.boundVertexBuffers[slot] === buffer) {
-      return;
+  publicAPI.setVertexBuffer = (slot, buffer, ...range) => {
+    if (isKnownPass()) {
+      const whole = !range.length;
+      if (whole && bound.vertexBuffers[slot] === buffer) {
+        return;
+      }
+      bound.vertexBuffers[slot] = whole ? buffer : undefined;
     }
-    model.handle.setVertexBuffer(slot, buffer, offset, size);
-    model.boundVertexBuffers[slot] = whole ? buffer : undefined;
+    model.handle.setVertexBuffer(slot, buffer, ...range);
   };
 
-  publicAPI.setIndexBuffer = (buffer, format, offset, size) => {
-    const whole = offset === undefined && size === undefined;
-    if (
-      whole &&
-      model.boundIndexBuffer === buffer &&
-      model.boundIndexFormat === format
-    ) {
-      return;
+  publicAPI.setIndexBuffer = (buffer, format, ...range) => {
+    if (isKnownPass()) {
+      const whole = !range.length;
+      if (
+        whole &&
+        bound.indexBuffer === buffer &&
+        bound.indexFormat === format
+      ) {
+        return;
+      }
+      bound.indexBuffer = whole ? buffer : null;
+      bound.indexFormat = format;
     }
-    model.handle.setIndexBuffer(buffer, format, offset, size);
-    model.boundIndexBuffer = whole ? buffer : null;
-    model.boundIndexFormat = format;
-  };
-
-  publicAPI.draw = (vertexCount, instanceCount, firstVertex, firstInstance) => {
-    model.handle.draw(vertexCount, instanceCount, firstVertex, firstInstance);
-  };
-
-  publicAPI.drawIndexed = (
-    indexCount,
-    instanceCount,
-    firstIndex,
-    baseVertex,
-    firstInstance
-  ) => {
-    model.handle.drawIndexed(
-      indexCount,
-      instanceCount,
-      firstIndex,
-      baseVertex,
-      firstInstance
-    );
+    model.handle.setIndexBuffer(buffer, format, ...range);
   };
 
   publicAPI.begin = (encoder) => {
@@ -93,14 +80,41 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
         ? { ...model.description, timestampWrites }
         : model.description
     );
-    resetBoundState();
+    bound = {
+      pass: model.handle,
+      bindGroups: [],
+      vertexBuffers: [],
+      indexBuffer: null,
+      indexFormat: null,
+    };
     if (model.label) {
       model.handle.pushDebugGroup(model.label);
     }
   };
 
-  // The draw callbacks only bind and draw, so while they run the bind groups
-  // they share (such as the renderer's) do not change and are looked up once.
+  // Bind group -> handle, while end() runs the draw callbacks. They share some
+  // bind groups, such as the one of the renderer, so each is looked up once as
+  // long as no object is modified.
+  let replayed = null;
+  let replayedTime = 0;
+
+  function getBindGroupHandle(bindGroup, device) {
+    if (!replayed) {
+      return bindGroup.getBindGroup(device);
+    }
+    const time = getCurrentGlobalMTime();
+    if (time !== replayedTime) {
+      replayed.clear();
+      replayedTime = time;
+    }
+    let handle = replayed.get(bindGroup);
+    if (!handle) {
+      handle = bindGroup.getBindGroup(device);
+      replayed.set(bindGroup, handle);
+    }
+    return handle;
+  }
+
   function replay(group) {
     for (let g = 0; g < group.length; g++) {
       const { pipeline, callbacks } = group[g];
@@ -112,18 +126,16 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   }
 
   publicAPI.end = () => {
-    model.replayBindGroups = new Map();
+    replayed = new Map();
     replay(model.drawCallbacks);
     replay(model._lateDrawCallbacks);
     model._lateDrawCallbacks = [];
-    model.replayBindGroups = null;
+    replayed = null;
     if (model.label) {
       model.handle.popDebugGroup();
     }
     model.handle.end();
     model.boundPipeline = null;
-    // setHandle() can give the next pass, without begin()
-    resetBoundState();
   };
 
   publicAPI.setPipeline = (pl) => {
@@ -199,13 +211,7 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
     }
     // A layout mismatch is a WebGPU validation error at draw time, which the
     // device reports, so the draw path does not compare layouts itself.
-    const replayed = model.replayBindGroups;
-    let handle = replayed?.get(bg);
-    if (!handle) {
-      handle = bg.getBindGroup(device);
-      replayed?.set(bg, handle);
-    }
-    publicAPI.setBindGroup(midx, handle);
+    publicAPI.setBindGroup(midx, getBindGroupHandle(bg, device));
   };
 
   publicAPI.attachTextureViews = () => {
@@ -254,6 +260,11 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
 
     group.push({ pipeline, callbacks: [cb] });
   };
+
+  // simple forwarders
+  for (let i = 0; i < forwarded.length; i++) {
+    publicAPI[forwarded[i]] = (...args) => model.handle[forwarded[i]](...args);
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -338,10 +349,6 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   model.colorTextureViews = [];
   model.resolveTextureViews = [];
-  model.boundBindGroups = [];
-  model.boundVertexBuffers = [];
-  // bind group -> handle while end() replays the draw callbacks
-  model.replayBindGroups = null;
 
   macro.get(publicAPI, model, ['boundPipeline', 'colorTextureViews']);
 

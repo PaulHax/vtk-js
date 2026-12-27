@@ -4,7 +4,7 @@ import vtkWebGPUConfiguration from 'vtk.js/Sources/Rendering/WebGPU/Configuratio
 import vtkWebGPURenderEncoder from 'vtk.js/Sources/Rendering/WebGPU/RenderEncoder';
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'sets a buffer or bind group once on each pass, also on a pass given with setHandle',
+  'sets a buffer or bind group once on each pass whose handle nobody else has',
   async () => {
     const configuration = vtkWebGPUConfiguration.newInstance();
     onTestFinished(() => {
@@ -51,11 +51,6 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     encoder.end();
     setters.forEach((setter) => expect(setter).toHaveBeenCalledTimes(1));
 
-    encoder.setHandle(commandEncoder.beginRenderPass(description));
-    bindTwice();
-    encoder.end();
-    setters.forEach((setter) => expect(setter).toHaveBeenCalledTimes(2));
-
     // A binding with an offset is another one than the whole buffer.
     encoder.begin(commandEncoder);
     encoder.setVertexBuffer(0, buffer, 4);
@@ -63,6 +58,18 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     encoder.setBindGroup(0, bindGroup, []);
     bindTwice();
     encoder.end();
-    setters.forEach((setter) => expect(setter).toHaveBeenCalledTimes(4));
+    setters.forEach((setter) => expect(setter).toHaveBeenCalledTimes(3));
+
+    // The owner of the handle can set others at any time.
+    encoder.begin(commandEncoder);
+    encoder.getHandle();
+    bindTwice();
+    encoder.end();
+    setters.forEach((setter) => expect(setter).toHaveBeenCalledTimes(5));
+
+    encoder.setHandle(commandEncoder.beginRenderPass(description));
+    bindTwice();
+    encoder.end();
+    setters.forEach((setter) => expect(setter).toHaveBeenCalledTimes(7));
   }
 );

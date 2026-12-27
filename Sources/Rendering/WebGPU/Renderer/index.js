@@ -340,24 +340,22 @@ function vtkWebGPURenderer(publicAPI, model) {
 
   publicAPI.scissorAndViewport = (encoder) => {
     const tsize = publicAPI.getScaledYInvertedTiledSizeAndOrigin();
-    encoder
-      .getHandle()
-      .setViewport(
-        tsize.lowerLeftU,
-        tsize.lowerLeftV,
-        tsize.usize,
-        tsize.vsize,
-        0.0,
-        1.0
-      );
-    encoder
-      .getHandle()
-      .setScissorRect(
-        tsize.lowerLeftU,
-        tsize.lowerLeftV,
-        tsize.usize,
-        tsize.vsize
-      );
+    // An application can give an object that has only getHandle().
+    const pass = encoder.setViewport ? encoder : encoder.getHandle();
+    pass.setViewport(
+      tsize.lowerLeftU,
+      tsize.lowerLeftV,
+      tsize.usize,
+      tsize.vsize,
+      0.0,
+      1.0
+    );
+    pass.setScissorRect(
+      tsize.lowerLeftU,
+      tsize.lowerLeftV,
+      tsize.usize,
+      tsize.vsize
+    );
   };
 
   publicAPI.bindUBO = (renderEncoder) => {

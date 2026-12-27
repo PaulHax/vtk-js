@@ -101,7 +101,8 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
   ): void;
 
   /**
-   * Set a bind group on the render pass, unless it is already set there.
+   * Set a bind group on the render pass. This and the two methods for buffers
+   * skip what is set already, until application code gets the pass handle.
    */
   setBindGroup(
     index: GPUIndex32,
@@ -110,7 +111,7 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
   ): void;
 
   /**
-   * Set the index buffer of the render pass, unless it is already set there.
+   * Set the index buffer of the render pass.
    */
   setIndexBuffer(
     buffer: GPUBuffer,
@@ -120,7 +121,7 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
   ): void;
 
   /**
-   * Set a vertex buffer on the render pass, unless it is already set there.
+   * Set a vertex buffer of the render pass.
    */
   setVertexBuffer(
     slot: GPUIndex32,
@@ -148,6 +149,23 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
     firstIndex?: GPUSize32,
     baseVertex?: GPUSignedOffset32,
     firstInstance?: GPUSize32
+  ): void;
+
+  /**
+   * Forwarded to the underlying render pass encoder.
+   */
+  setScissorRect(x: number, y: number, width: number, height: number): void;
+
+  /**
+   * Forwarded to the underlying render pass encoder.
+   */
+  setViewport(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    minDepth: number,
+    maxDepth: number
   ): void;
 
   /**
@@ -186,8 +204,8 @@ export interface vtkWebGPURenderEncoder extends vtkObject {
 
   /**
    * Get the underlying render pass encoder, valid between begin() and end().
-   * Get it again each time before you set bind groups or buffers on it
-   * directly: that tells this encoder that its own may not be set any more.
+   * Its owner can set bind groups and buffers on it, so from then on this
+   * encoder sets its own for every draw of the pass.
    */
   getHandle(): Nullable<GPURenderPassEncoder>;
 
