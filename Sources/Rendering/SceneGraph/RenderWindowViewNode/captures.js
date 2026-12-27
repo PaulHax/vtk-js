@@ -59,6 +59,27 @@ export default function createCaptures(publicAPI, model, resizeView) {
   // The capture whose size the view has
   let current = null;
   let drawnFrames = 0;
+  // The frame whose image the listeners get
+  let published = null;
+  let notifiedBefore = false;
+
+  function wait(capture) {
+    if (waiting.size === 0) {
+      // Tells the view, and an application that draws it, to deliver images
+      notifiedBefore = model.notifyStartCaptureImage;
+      model.notifyStartCaptureImage = true;
+    }
+    waiting.add(capture);
+  }
+
+  function settle(capture, imageURL) {
+    waiting.delete(capture);
+    capture.subscription.unsubscribe();
+    if (waiting.size === 0) {
+      model.notifyStartCaptureImage &&= notifiedBefore;
+    }
+    capture.resolve(imageURL);
+  }
 
   function resize(size) {
     resizeView(size);
@@ -96,36 +117,44 @@ export default function createCaptures(publicAPI, model, resizeView) {
     publicAPI.traverseAllPasses();
   }
 
-  function deliver(getImageURL, frame) {
-    const settle = (capture) => {
-      waiting.delete(capture);
-      capture.resolve(getImageURL(capture.format));
-    };
-    const ready = [...waiting].filter(
-      ({ requestFrame }) => frame > requestFrame
-    );
-    if (current === null) {
-      ready.filter(({ size }) => !size).forEach(settle);
-      const next = ready.find(({ size }) => size);
-      if (next) {
-        start(next, getImageURL(next.format));
-      }
-    } else if (ready.includes(current)) {
-      const done = current;
-      settle(done);
-      finish(done);
+  // A capture listens to the images like an application does, so it takes its
+  // turn among the other listeners. An image that did not come from publish()
+  // shows the current scene.
+  function receive(capture, imageURL) {
+    const { frame, getImageURL } =
+      published?.imageURL === imageURL
+        ? published
+        : { frame: published?.frame ?? Infinity, getImageURL: () => imageURL };
+    const take = (ready) => settle(ready, getImageURL(ready.format));
+    const isReady = ({ requestFrame }) => frame > requestFrame;
+
+    if (!waiting.has(capture) || !isReady(capture)) {
+      return;
+    }
+    if (current === capture) {
+      take(capture);
+      finish(capture);
+    } else if (current === null && !capture.size) {
+      take(capture);
+    } else if (current === null) {
+      [...waiting]
+        .filter((other) => !other.size && isReady(other))
+        .forEach(take);
+      start(capture, getImageURL(capture.format));
     }
   }
 
-  const { invokeImageReady } = publicAPI;
-
-  // The listeners come first, because a capture can draw more frames.
   function publish(getImageURL, frame) {
-    invokeImageReady(getImageURL(model.imageFormat));
-    deliver(getImageURL, frame);
+    // A capture can draw another frame before all listeners have this one.
+    const outer = published;
+    const imageURL = getImageURL(model.imageFormat);
+    published = { imageURL, getImageURL, frame };
+    try {
+      publicAPI.invokeImageReady(imageURL);
+    } finally {
+      published = outer;
+    }
   }
-
-  publicAPI.invokeImageReady = (imageURL) => publish(() => imageURL, Infinity);
 
   return {
     // The size of the view when no capture has it resized
@@ -136,13 +165,17 @@ export default function createCaptures(publicAPI, model, resizeView) {
     request({ format, size, resetCamera }) {
       model.imageFormat = format;
       return new Promise((resolve) => {
-        waiting.add({
+        const capture = {
           format,
           size,
           resetCamera,
           resolve,
           requestFrame: drawnFrames,
-        });
+        };
+        capture.subscription = publicAPI.onImageReady((imageURL) =>
+          receive(capture, imageURL)
+        );
+        wait(capture);
       });
     },
 
@@ -165,11 +198,10 @@ export default function createCaptures(publicAPI, model, resizeView) {
 
     // The view draws no more frames, so the captures get no image.
     cancel() {
-      waiting.forEach(({ resolve, uncoverCanvas }) => {
-        uncoverCanvas?.();
-        resolve('');
+      waiting.forEach((capture) => {
+        capture.uncoverCanvas?.();
+        settle(capture, '');
       });
-      waiting.clear();
     },
   };
 }
