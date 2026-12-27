@@ -55,6 +55,9 @@ function vtkWebGPURenderer(publicAPI, model) {
   // the number of lights the storage buffer is laid out for
   let ssboLightCount;
 
+  // the uniform buffer and the values that setImageUniforms() wrote last
+  let imageUniforms = [];
+
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -143,18 +146,35 @@ function vtkWebGPURenderer(publicAPI, model) {
     return count;
   };
 
+  // Sets the uniforms for the part of the render target that shows the
+  // renderer, and returns whether they changed.
+  const setImageUniforms = () => {
+    const renderScale = publicAPI.getRenderScale();
+    const image = publicAPI.getScaledYInvertedTiledSizeAndOrigin();
+    const origin = [image.lowerLeftU, image.lowerLeftV];
+    const size = [image.usize, image.vsize];
+    const values = [model.UBO, ...renderScale, ...origin, ...size];
+    if (values.every((value, i) => value === imageUniforms[i])) {
+      return false;
+    }
+    imageUniforms = values;
+    model.UBO.setArray('renderScale', renderScale);
+    model.UBO.setArray('imageOrigin', origin);
+    model.UBO.setArray('imageSize', size);
+    return true;
+  };
+
   publicAPI.updateUBO = () => {
     // make sure the data is up to date
     // has the camera changed?
     const utime = model.UBO.getSendTime();
-    const renderScale = publicAPI.getRenderScale();
+    const isImageChanged = setImageUniforms();
     if (
+      isImageChanged ||
       model._parent.getMTime() > utime ||
       publicAPI.getMTime() > utime ||
       model.camera.getMTime() > utime ||
-      model.renderable.getMTime() > utime ||
-      renderScale[0] !== model.uboRenderScale[0] ||
-      renderScale[1] !== model.uboRenderScale[1]
+      model.renderable.getMTime() > utime
     ) {
       const keyMats = model.webgpuCamera.getKeyMatrices(publicAPI);
       model.UBO.setArray('WCVCMatrix', keyMats.wcvc);
@@ -191,11 +211,6 @@ function vtkWebGPURenderer(publicAPI, model) {
         'cameraParallel',
         model.camera.getParallelProjection()
       );
-      model.UBO.setArray('renderScale', renderScale);
-      const image = publicAPI.getScaledYInvertedTiledSizeAndOrigin();
-      model.UBO.setArray('imageOrigin', [image.lowerLeftU, image.lowerLeftV]);
-      model.UBO.setArray('imageSize', [image.usize, image.vsize]);
-      model.uboRenderScale = renderScale;
 
       const device = model._parent.getDevice();
       model.UBO.sendIfNeeded(device);
@@ -361,12 +376,20 @@ function vtkWebGPURenderer(publicAPI, model) {
     renderEncoder.activateBindGroup(model.bindGroup);
   };
 
+  const updateBuffers = () => {
+    publicAPI.updateUBO();
+    // An updateUBO() of an application need not know the image uniforms.
+    if (setImageUniforms()) {
+      model.UBO.sendIfNeeded(model._parent.getDevice());
+    }
+    publicAPI.updateSSBO();
+  };
+
   // Renders myself
   publicAPI.opaquePass = (prepass) => {
     if (prepass) {
       model.renderEncoder.begin(model._parent.getCommandEncoder());
-      publicAPI.updateUBO();
-      publicAPI.updateSSBO();
+      updateBuffers();
     } else {
       publicAPI.scissorAndViewport(model.renderEncoder);
       publicAPI.clear();
@@ -377,8 +400,7 @@ function vtkWebGPURenderer(publicAPI, model) {
   publicAPI.zBufferPass = (prepass) => {
     if (prepass) {
       model.renderEncoder.begin(model._parent.getCommandEncoder());
-      publicAPI.updateUBO();
-      publicAPI.updateSSBO();
+      updateBuffers();
     } else {
       publicAPI.scissorAndViewport(model.renderEncoder);
       model.renderEncoder.end();
@@ -552,7 +574,6 @@ export function extend(publicAPI, model, initialValues = {}) {
   // The render target pixels of this renderer, which show its viewport.
   model.UBO.addEntry('imageOrigin', 'vec2<f32>');
   model.UBO.addEntry('imageSize', 'vec2<f32>');
-  model.uboRenderScale = [1, 1];
 
   // SSBO (Light data)
   model.SSBO = vtkWebGPUStorageBuffer.newInstance({

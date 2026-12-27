@@ -6,13 +6,18 @@ import macro from 'vtk.js/Sources/macros';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
+import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
 import vtkVolume from 'vtk.js/Sources/Rendering/Core/Volume';
 import vtkVolumeMapper from 'vtk.js/Sources/Rendering/Core/VolumeMapper';
+import vtkWebGPURenderer from 'vtk.js/Sources/Rendering/WebGPU/Renderer';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
+import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 import vtkWebGPUVolumePass from 'vtk.js/Sources/Rendering/WebGPU/VolumePass';
 import vtkWebGPUVolumePassFSQ from 'vtk.js/Sources/Rendering/WebGPU/VolumePassFSQ';
 import { createVolume } from 'vtk.js/Sources/Testing/renderTestUtils';
@@ -39,8 +44,8 @@ async function createScene(gc, context) {
   await view.initialize();
   skipVolumesOnSoftware(context, view);
 
-  const addRenderer = (options) => {
-    const renderer = gc.registerResource(vtkRenderer.newInstance(options));
+  const addRenderer = (options, newRenderer = vtkRenderer.newInstance) => {
+    const renderer = gc.registerResource(newRenderer(options));
     renderWindow.addRenderer(renderer);
     return renderer;
   };
@@ -230,6 +235,65 @@ it.skipIf(!__VTK_TEST_WEBGPU__).for([
         const image = await capture();
         expect(pixelAt(image, HALF, HALF)).toEqual([0, 255, 0, 255]);
       }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+const newOwnRenderer = macro.newInstance((publicAPI, model, initialValues) => {
+  vtkRenderer.extend(publicAPI, model, initialValues);
+  model.classHierarchy.push('vtkOwnRenderer');
+});
+
+registerOverride(
+  'vtkOwnRenderer',
+  macro.newInstance((publicAPI, model, initialValues) => {
+    vtkWebGPURenderer.extend(publicAPI, model, initialValues);
+    publicAPI.updateUBO = () => {
+      const matrices = model.webgpuCamera.getKeyMatrices(publicAPI);
+      ['wcvc', 'scpc', 'pcsc', 'scvc', 'vcpc'].forEach((name) =>
+        model.UBO.setArray(`${name.toUpperCase()}Matrix`, matrices[name])
+      );
+      model.UBO.setArray('WCVCNormals', matrices.normalMatrix);
+      const { usize, vsize, lowerLeftU, lowerLeftV } =
+        publicAPI.getYInvertedTiledSizeAndOrigin();
+      model.UBO.setArray('viewportSize', [usize, vsize]);
+      model.UBO.setArray('viewportOrigin', [lowerLeftU, lowerLeftV]);
+      model.UBO.setValue('cameraParallel', true);
+      model.UBO.sendIfNeeded(model._parent.getDevice());
+    };
+  })
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'a mesh hides the volume behind it when an application writes the uniforms of the renderer',
+  async (context) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { addRenderer, capture } = await createScene(gc, context);
+      const renderer = addRenderer({ background: [0, 0, 0] }, newOwnRenderer);
+      lookAtOrigin(renderer, 16);
+      renderer.addVolume(createSolidVolume(gc, [1, 0, 0]));
+      // In front of the left half
+      const plane = gc.registerResource(
+        vtkPlaneSource.newInstance({
+          origin: [-8, -8, 5],
+          point1: [0, -8, 5],
+          point2: [-8, 8, 5],
+        })
+      );
+      const mapper = gc.registerResource(vtkMapper.newInstance());
+      mapper.setInputConnection(plane.getOutputPort());
+      const actor = gc.registerResource(vtkActor.newInstance());
+      actor.setMapper(mapper);
+      actor.getProperty().setColor(0, 1, 0);
+      actor.getProperty().setLighting(false);
+      renderer.addActor(actor);
+
+      const image = await capture();
+      expect(pixelAt(image, HALF - 20, HALF)).toEqual([0, 255, 0, 255]);
+      expect(pixelAt(image, HALF + 20, HALF)).toEqual([255, 0, 0, 255]);
     } finally {
       gc.releaseResources();
     }
