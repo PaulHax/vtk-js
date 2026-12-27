@@ -1090,16 +1090,19 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
 // initializeOutputData(output, inputs)
 // ----------------------------------------------------------------------------
 
-const SHAREABLE_DATA_FIELDS = [
-  'points',
-  'verts',
-  'lines',
-  'polys',
-  'strips',
-  'pointData',
-  'cellData',
-  'fieldData',
-];
+// The fields that data objects share. The class is that of the library, because
+// an application may not have registered its own.
+const FIELD_CLASSES = {
+  points: 'vtkPoints',
+  verts: 'vtkCellArray',
+  lines: 'vtkCellArray',
+  polys: 'vtkCellArray',
+  strips: 'vtkCellArray',
+  pointData: 'vtkDataSetAttributes',
+  cellData: 'vtkDataSetAttributes',
+  fieldData: 'vtkDataSetAttributes',
+};
+const SHAREABLE_DATA_FIELDS = Object.keys(FIELD_CLASSES);
 
 // The points, cells and attributes that an output has from the filter's inputs
 const borrowedFields = new WeakMap();
@@ -1120,10 +1123,10 @@ function rememberBorrowedFields(output, inputs) {
   });
 }
 
-function newEmptyField(field) {
-  const vtkClass = field.getClassName();
+function newEmptyField(name, field) {
+  const vtkClass = FIELD_CLASSES[name];
   return vtk(
-    field.getDataType
+    field.getDataType && !field.isDeleted()
       ? {
           vtkClass,
           dataType: field.getDataType(),
@@ -1147,7 +1150,7 @@ export function initializeOutputData(output, inputs = []) {
       output[`set${_capitalize(name)}`](null);
     } else if (borrowedFields.get(output)?.has(field)) {
       // An input that the filter had before still holds it
-      output[`set${_capitalize(name)}`](newEmptyField(field));
+      output[`set${_capitalize(name)}`](newEmptyField(name, field));
     }
   });
   return output.initialize();
