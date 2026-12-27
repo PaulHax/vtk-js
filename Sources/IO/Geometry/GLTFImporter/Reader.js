@@ -362,39 +362,40 @@ async function createPolyDataFromGLTFMesh(primitive) {
 }
 
 /**
- * Takes the alpha off the vertex colours for an opaque material, or puts it
- * back for another one.
+ * Keeps the alphas that the file gives the vertices. An opaque material ignores
+ * them, but a blended or masked variant of it does not.
+ * @param {object} model - The vtk model object
+ * @param {vtkPolyData} polyData - The polydata of a primitive
+ */
+function rememberVertexAlphas(model, polyData) {
+  const colors = polyData?.getPointData().getScalars();
+  if (colors?.getNumberOfComponents() === 4) {
+    const alphas = colors.getData().filter((_, i) => i % 4 === 3);
+    model.vertexAlphas.set(colors, { alphas, isOpaque: false });
+  }
+}
+
+/**
+ * Makes the vertex colours of the file opaque for an opaque material, or gives
+ * them their alphas back for another one.
  * @param {object} model - The vtk model object
  * @param {vtkActor} actor - The VTK actor
  * @param {boolean} isOpaque - Whether the material of the actor is opaque
  */
-function updateVertexColors(model, actor, isOpaque) {
-  const pointData = actor.getMapper().getInputData()?.getPointData();
-  const colors = pointData?.getScalars();
-  if (!isOpaque) {
-    const rgba = model.rgbaColors.get(colors);
-    if (rgba) {
-      pointData.setScalars(rgba);
-    }
+function updateVertexAlphas(model, actor, isOpaque) {
+  const colors = actor.getMapper().getInputData()?.getPointData().getScalars();
+  const state = model.vertexAlphas.get(colors);
+  if (!state || state.isOpaque === isOpaque) {
     return;
   }
-  if (colors?.getNumberOfComponents() !== 4) {
-    return;
-  }
-  const rgba = colors.getData();
-  const values = new rgba.constructor((rgba.length / 4) * 3);
-  for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
-    values[j] = rgba[i];
-    values[j + 1] = rgba[i + 1];
-    values[j + 2] = rgba[i + 2];
-  }
-  const rgb = vtkDataArray.newInstance({
-    name: colors.getName(),
-    values,
-    numberOfComponents: 3,
+  // A copy, because the primitives of a file can share the values
+  const values = colors.getData().slice();
+  const opaque = values instanceof Float32Array ? 1 : 255;
+  state.alphas.forEach((alpha, i) => {
+    values[4 * i + 3] = isOpaque ? opaque : alpha;
   });
-  model.rgbaColors.set(rgb, colors);
-  pointData.setScalars(rgb);
+  state.isOpaque = isOpaque;
+  colors.setData(values);
 }
 
 /**
@@ -743,7 +744,7 @@ async function createPropertyFromGLTFMaterial(
   if (isOpaque) {
     property.setOpacity(1);
   }
-  updateVertexColors(model, actor, isOpaque);
+  updateVertexAlphas(model, actor, isOpaque);
 
   // Reset translucency (may be re-enabled below for BLEND/transmission)
   actor.setForceTranslucent(false);
@@ -822,6 +823,7 @@ async function createActorFromGTLFPrimitive(
 
   const polydata = await createPolyDataFromGLTFMesh(primitive);
   mapper.setInputData(polydata);
+  rememberVertexAlphas(model, polydata);
 
   // Store morph target data for animation
   if (primitive.targets && primitive.targets.length > 0 && model.morphTargets) {
@@ -857,7 +859,7 @@ async function createActorFromGTLFPrimitive(
     }
   } else {
     // The default material is opaque.
-    updateVertexColors(model, actor, true);
+    updateVertexAlphas(model, actor, true);
   }
 
   if (primitive.extensions != null) {

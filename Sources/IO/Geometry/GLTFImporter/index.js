@@ -137,9 +137,7 @@ function vtkGLTFImporter(publicAPI, model) {
     model.nodeAnimations = []; // Store node transform animations
     model.morphTargets = new Map(); // Store morph target data per actor
     model.materialProperties = new Map(); // Store material index → [vtkProperty]
-    // The colours with alpha that the RGB colours of opaque materials were made
-    // from. A blended or masked material variant needs them back.
-    model.rgbaColors = new WeakMap();
+    model.vertexAlphas = new WeakMap(); // Store vertex colours → alphas of the file
     model.pointerAnimations = []; // Store KHR_animation_pointer animations
 
     await createVTKObjects(model);
@@ -447,7 +445,7 @@ function vtkGLTFImporter(publicAPI, model) {
     model.skins?.clear?.();
     model.morphTargets?.clear?.();
     model.materialProperties?.clear?.();
-    model.rgbaColors = new WeakMap();
+    model.vertexAlphas = new WeakMap();
     model.pointerAnimations = [];
     model.nodeAnimations = [];
     model.animationClips = [];

@@ -214,3 +214,39 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it('glTF vertex colours keep four components for every alpha mode', async () => {
+  const gc = testUtils.createGarbageCollector();
+  const importer = gc.registerResource(vtkGLTFImporter.newInstance());
+  const renderer = gc.registerResource(vtkRenderer.newInstance());
+  importer.setRenderer(renderer);
+  await new Promise((resolve) => {
+    importer.onReady(resolve);
+    importer.parseAsBinary(
+      triangleGLTF([{ alphaMode: 'OPAQUE' }, { alphaMode: 'BLEND' }])
+    );
+  });
+  importer.importActors();
+
+  // Each node also has an actor without a mesh
+  const [pointData] = renderer
+    .getActors()
+    .map((actor) => actor.getMapper().getInputData())
+    .filter((polyData) => polyData.getNumberOfPoints())
+    .map((polyData) => polyData.getPointData());
+  const colors = pointData.getScalars();
+  for (const variant of [0, 1, 0]) {
+    await importer.switchToVariant(variant);
+    expect(pointData.getScalars()).toBe(colors);
+    expect(colors.getNumberOfComponents()).toBe(4);
+    expect(colors.getNumberOfTuples()).toBe(3);
+    // What the application paints stays when the material changes
+    const values = colors.getData();
+    values.set([0, 0, 1], 4 * variant);
+    colors.modified();
+  }
+  expect(Array.from(colors.getData())).toEqual([
+    0, 0, 1, 1, 0, 0, 1, 1, 1, 0, 0, 1,
+  ]);
+  gc.releaseResources();
+});
