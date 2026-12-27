@@ -337,3 +337,21 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     gc.releaseResources();
   }
 );
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkOrientationMarkerWidget stays in its corner when it is enabled in a view without a size',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { grw, interactor, widget } = createViewWithMarker(gc);
+    const view = grw.getApiSpecificRenderWindow();
+    view.setSize(0, 0);
+    widget.setEnabled(true);
+    await nextFrames();
+
+    view.setSize(400, 200);
+    interactor.render();
+    expectViewport(widget.getRenderer().getViewport(), [0, 0, 0.1, 0.2]);
+
+    gc.releaseResources();
+  }
+);

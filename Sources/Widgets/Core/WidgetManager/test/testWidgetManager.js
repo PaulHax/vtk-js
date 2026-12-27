@@ -5,6 +5,7 @@ import {
   readCenterPixel,
 } from 'vtk.js/Sources/Testing/renderTestUtils';
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
+import macro from 'vtk.js/Sources/macros';
 import vtkGenericRenderWindow from 'vtk.js/Sources/Rendering/Misc/GenericRenderWindow';
 import vtkPolyLineWidget from 'vtk.js/Sources/Widgets/Widgets3D/PolyLineWidget';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
@@ -365,7 +366,11 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
 // A view whose widgets have one handle each, to hover and drag with the events
 // a mouse causes.
-function createWidgetView(gc, initialValues) {
+function createWidgetView(
+  gc,
+  initialValues,
+  newManager = vtkWidgetManager.newInstance
+) {
   const genericRenderWindow = gc.registerResource(
     vtkGenericRenderWindow.newInstance({ listenWindowResize: false })
   );
@@ -378,7 +383,7 @@ function createWidgetView(gc, initialValues) {
   renderer.resetCamera([-1, 1, -1, 1, -1, 1]);
   renderWindow.render();
   const interactor = renderWindow.getInteractor();
-  const widgetManager = vtkWidgetManager.newInstance(initialValues);
+  const widgetManager = newManager(initialValues);
   widgetManager.setRenderer(renderer);
 
   function addHandle(origin) {
@@ -617,6 +622,30 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(removed.viewWidget.isDeleted()).toBe(true);
     expect(interactor.isAnimating()).toBe(false);
     await hover(other);
+    widgetManager.delete();
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'removeWidget() releases the focus with the method of a subclass',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    let releases = 0;
+    const newManager = macro.newInstance((publicAPI, model, initialValues) => {
+      vtkWidgetManager.extend(publicAPI, model, initialValues);
+      const { releaseFocus } = publicAPI;
+      publicAPI.releaseFocus = () => {
+        releases += 1;
+        releaseFocus();
+      };
+    });
+    const { widgetManager, addHandle } = createWidgetView(gc, {}, newManager);
+    const { widget } = addHandle([0, 0, 0]);
+    widgetManager.grabFocus(widget);
+    widgetManager.removeWidget(widget);
+    expect(releases).toBe(1);
+
     widgetManager.delete();
     gc.releaseResources();
   }
