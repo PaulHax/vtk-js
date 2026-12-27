@@ -173,15 +173,15 @@ function vtkOpenGLSkybox(publicAPI, model) {
                // our tcoords. Otherwise text would
                // be flipped
                vec3 tc = normalize(TexCoords - camPos);
-               if (abs(tc.z) < max(abs(tc.x),abs(tc.y)))
+               vec3 side = vec3(1.0, 1.0, -1.0);
+               if (abs(tc.z) >= max(abs(tc.x),abs(tc.y)))
                {
-                 tc = vec3(1.0, 1.0, -1.0) * tc;
+                 side = vec3(-1.0, 1.0, 1.0);
                }
-               else
-               {
-                 tc = vec3(-1.0, 1.0, 1.0) * tc;
-               }
-               gl_FragData[0] = textureCube(sbtexture, tc);
+               // side jumps at the edges of a face, where the derivatives of
+               // the product would choose a coarse mip level
+               gl_FragData[0] = textureGrad(sbtexture, side * tc,
+                 side * dFdx(tc), side * dFdy(tc));
              }`,
             ''
           )

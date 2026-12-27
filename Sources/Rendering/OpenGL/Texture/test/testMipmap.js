@@ -176,6 +176,29 @@ describe.skipIf(__VTK_TEST_NO_WEBGL__)('the mip levels of a texture', () => {
     gc.releaseResources();
   });
 
+  it('leave the picture in place while a new image loads', async () => {
+    const gc = testUtils.createGarbageCollector();
+    const texture = gc.registerResource(
+      vtkTexture.newInstance({ interpolate: true })
+    );
+    await SOURCES['an image'](texture);
+    const draw = createSmallSquare(gc, texture);
+    const before = draw();
+
+    // This one can finish only after the test has drawn
+    const next = new Image();
+    next.src = document.createElement('canvas').toDataURL();
+    expect(next.complete).toBe(false);
+    texture.setImage(next);
+    const loaded = new Promise((resolve) => {
+      next.addEventListener('load', resolve);
+    });
+    texture.setMipmap(true);
+    expect(countDifferingPixels(draw(), before)).toBe(0);
+    await loaded;
+    gc.releaseResources();
+  });
+
   it('are drawn for a resizable image without the setting', async () => {
     const gc = testUtils.createGarbageCollector();
     const texture = gc.registerResource(

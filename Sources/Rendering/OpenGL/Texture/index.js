@@ -51,6 +51,13 @@ function vtkOpenGLTexture(publicAPI, model) {
 
   // generateMipmap() works for images and for input data of 8 bits
   function sourceAllowsMipmaps() {
+    // WebGL cannot generate levels for this format
+    if (
+      model._forceInternalFormat &&
+      model.internalFormat === model.context.SRGB8
+    ) {
+      return false;
+    }
     const scalars = model.renderable
       .getInputData()
       ?.getPointData()
@@ -89,10 +96,11 @@ function vtkOpenGLTexture(publicAPI, model) {
       );
     }
     model.context = model._openGLRenderWindow.getContext();
-    const mipmapStorage =
+    const mipmapStorage = Boolean(
       model.renderable.getInterpolate() &&
       model.renderable.getMipmap() &&
-      sourceAllowsMipmaps();
+      sourceAllowsMipmaps()
+    );
     if (model._mipmapStorage && !mipmapStorage) {
       publicAPI.setGenerateMipmap(false);
     }
@@ -124,8 +132,11 @@ function vtkOpenGLTexture(publicAPI, model) {
       !model.handle ||
       model.renderable.getMTime() > model.textureBuildTime.getMTime()
     ) {
-      if (model._mipmapStorage !== mipmapStorage) {
-        publicAPI.destroyTexture();
+      // An image that still loads leaves the present texture in place
+      const isLoading =
+        model.renderable.getImage() && !model.renderable.getImageLoaded();
+      if (!isLoading && model._mipmapStorage !== mipmapStorage) {
+        publicAPI.releaseGraphicsResources();
         model._mipmapStorage = mipmapStorage;
       }
       if (model.renderable.getImageBitmap() !== null) {
@@ -337,6 +348,8 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.width = 0;
     model.height = 0;
     model.depth = 0;
+    model.baseLevel = 0;
+    model.maxLevel = 1000;
     publicAPI.resetFormatAndType();
   };
 
@@ -415,6 +428,8 @@ function vtkOpenGLTexture(publicAPI, model) {
       model.width = 0;
       model.height = 0;
       model.depth = 0;
+      model.baseLevel = 0;
+      model.maxLevel = 1000;
       model.allocatedGPUMemoryInBytes = 0;
     }
     if (model.shaderProgram) {
