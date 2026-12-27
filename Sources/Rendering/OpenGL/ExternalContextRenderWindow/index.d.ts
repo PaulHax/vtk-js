@@ -32,6 +32,9 @@ export interface IHostGLState {
 }
 
 export interface vtkExternalContextRenderWindow extends vtkOpenGLRenderWindow {
+  /** The context of the host, or null before the window is initialized. */
+  getContext(): WebGL2RenderingContext | null;
+
   /**
    * Reset vtk.js render state and render into the host-owned WebGL2 context.
    * Call this from the host's render loop.

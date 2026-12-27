@@ -60,9 +60,6 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
   /** Changes when WebGL resources need recreation on the same context. */
   getGraphicsResourceGeneration(): number;
 
-  /** Current live WebGL context once initialized. */
-  getContext(): WebGL2RenderingContext | null;
-
   /** Upload polygonal geometry for an actor attached to the given renderer. */
   preparePolygonalGeometry(
     renderer: vtkRenderer,
