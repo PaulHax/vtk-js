@@ -161,9 +161,11 @@ fn getLabelOutlineThickness(vNum: i32, segmentIndex: i32) -> i32
 // covers a part of the canvas.
 fn getLabelOutlineStep(thickness: i32) -> vec2<f32>
 {
+  // A volume pass of an application can leave out the size of its ray cast.
+  let rays = select(mapperUBO.RayCastSize, rendererUBO.viewportSize,
+    mapperUBO.RayCastSize == vec2<f32>(0.0));
   return max(1.0 / rendererUBO.viewportSize,
-    1.0 / (f32(thickness) *
-      min(mapperUBO.RayCastSize, rendererUBO.imageSize)));
+    1.0 / (f32(thickness) * min(rays, rendererUBO.imageSize)));
 }
 
 // project a viewport tcoord (0..1) at the given NDC depth into the volume's
