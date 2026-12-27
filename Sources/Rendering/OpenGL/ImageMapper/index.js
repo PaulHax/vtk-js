@@ -55,6 +55,8 @@ function vtkOpenGLImageMapper(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLImageMapper');
 
+  let lastImage = null;
+
   // The window frees a shared texture once no mapper holds its core object, so
   // the mapper holds the one it draws with whether it built it or found it
   // cached.
@@ -67,9 +69,9 @@ function vtkOpenGLImageMapper(publicAPI, model) {
     model[key] = coreObject;
   }
 
-  publicAPI.releaseGraphicsResources = (
-    renderWindow = model._openGLRenderWindow
-  ) => {
+  // delete() and a change of the window call this one, so that a subclass with a
+  // releaseGraphicsResources() of its own does not keep these resources.
+  function releaseOwnResources(renderWindow = model._openGLRenderWindow) {
     if (!renderWindow) {
       return;
     }
@@ -92,7 +94,8 @@ function vtkOpenGLImageMapper(publicAPI, model) {
     ].forEach((key) => holdSharedResource(renderWindow, key, null));
     // Upload the scalar texture and quad again on the next render
     model.VBOBuildString = null;
-  };
+  }
+  publicAPI.releaseGraphicsResources = releaseOwnResources;
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -111,7 +114,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
         !oldOglRenderWindow.isDeleted() &&
         oldOglRenderWindow !== model._openGLRenderWindow
       ) {
-        publicAPI.releaseGraphicsResources(oldOglRenderWindow);
+        releaseOwnResources(oldOglRenderWindow);
       }
       model.context = model._openGLRenderWindow.getContext();
       model.tris.setOpenGLRenderWindow(model._openGLRenderWindow);
@@ -588,7 +591,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
     if (
       needRebuild ||
       model.lastHaveSeenDepthRequest !== model.haveSeenDepthRequest ||
-      cellBO.getProgram()?.getHandle() === 0 ||
+      !cellBO.getProgram()?.getHandle() ||
       cellBO.getShaderSourceTime().getMTime() < publicAPI.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.renderable.getMTime() ||
       cellBO.getShaderSourceTime().getMTime() < model.currentInput.getMTime() ||
@@ -922,6 +925,9 @@ function vtkOpenGLImageMapper(publicAPI, model) {
 
   publicAPI.renderPieceDraw = (ren, actor) => {
     const gl = model.context;
+    if (!model.openGLTexture?.getHandle()) {
+      return;
+    }
 
     // activate the texture
     model.openGLTexture.activate();
@@ -960,20 +966,17 @@ function vtkOpenGLImageMapper(publicAPI, model) {
 
     publicAPI.invokeEvent({ type: 'StartEvent' });
     model.renderable.update();
-    const image = model.renderable.getCurrentImage();
-    // A filter can return an output that is older than the buffers
-    if (model.currentInput !== image) {
-      model.currentInput = image;
+    model.currentInput = model.renderable.getCurrentImage();
+    // A filter can return an output that is older than the buffers. A subclass
+    // can replace the current input, so it is not compared.
+    if (lastImage !== model.currentInput) {
+      lastImage = model.currentInput;
       publicAPI.modified();
     }
     publicAPI.invokeEvent({ type: 'EndEvent' });
 
     if (!model.currentInput) {
       vtkErrorMacro('No input!');
-      return;
-    }
-    if (!hasScalars(model.currentInput)) {
-      publicAPI.releaseGraphicsResources();
       return;
     }
 
@@ -990,6 +993,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
   };
 
   publicAPI.getNeedToRebuildBufferObjects = (ren, actor) =>
+    model.currentInput.isDeleted() ||
     model.VBOBuildTime.getMTime() < publicAPI.getMTime() ||
     model.VBOBuildTime.getMTime() < actor.getMTime() ||
     model.VBOBuildTime.getMTime() < model.renderable.getMTime() ||
@@ -1004,6 +1008,11 @@ function vtkOpenGLImageMapper(publicAPI, model) {
 
   publicAPI.buildBufferObjects = (ren, actor) => {
     const image = model.currentInput;
+    // Checked here, because a subclass can supply the scalars itself
+    if (!hasScalars(image)) {
+      releaseOwnResources();
+      return;
+    }
     const imgScalars = image.getPointData().getScalars();
     const dataType = imgScalars.getDataType();
     const numComp = imgScalars.getNumberOfComponents();
@@ -1647,10 +1656,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
     return [lowerLeftU, lowerLeftV];
   };
 
-  publicAPI.delete = macro.chain(
-    () => publicAPI.releaseGraphicsResources(),
-    publicAPI.delete
-  );
+  publicAPI.delete = macro.chain(() => releaseOwnResources(), publicAPI.delete);
 }
 
 // ----------------------------------------------------------------------------

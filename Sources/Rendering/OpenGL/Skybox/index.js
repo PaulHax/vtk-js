@@ -52,7 +52,7 @@ function vtkOpenGLSkybox(publicAPI, model) {
       publicAPI.updateBufferObjects();
 
       // Nothing to draw with until a shader build succeeds
-      if (model.tris.getProgram().getHandle() === 0) {
+      if (!model.tris.getProgram()?.getHandle()) {
         return;
       }
 
@@ -135,7 +135,7 @@ function vtkOpenGLSkybox(publicAPI, model) {
     // update the program, or build it again after a failed build
     if (
       model.renderable.getFormat() !== model.lastFormat ||
-      model.tris.getProgram().getHandle() === 0
+      !model.tris.getProgram()?.getHandle()
     ) {
       model.lastFormat = model.renderable.getFormat();
 
@@ -213,7 +213,7 @@ function vtkOpenGLSkybox(publicAPI, model) {
         );
       }
 
-      if (model.tris.getProgram().getHandle() === 0) {
+      if (!model.tris.getProgram()?.getHandle()) {
         return;
       }
 

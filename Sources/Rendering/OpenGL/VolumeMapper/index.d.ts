@@ -319,8 +319,14 @@ export interface vtkOpenGLVolumeMapper extends vtkViewNode {
    * @param cellBO The OpenGL helper carrying the shader program.
    * @param {vtkRenderer} ren The renderer.
    * @param {vtkVolume} actor The volume being rendered.
+   * @returns {boolean} false when the shader build failed and nothing may be
+   * drawn. An override may return nothing.
    */
-  updateShaders(cellBO: any, ren: vtkRenderer, actor: vtkVolume): void;
+  updateShaders(
+    cellBO: any,
+    ren: vtkRenderer,
+    actor: vtkVolume
+  ): boolean | void;
 
   /**
    * Resolve the ancestors this mapper renders with and render the volume.

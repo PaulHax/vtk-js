@@ -186,12 +186,14 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
 
   publicAPI.setType(ObjectType.ARRAY_BUFFER);
 
-  // The buffer of the scalar colors belongs to this object, so one that is
-  // replaced is freed here.
+  // The buffer that createVBO() made belongs to this object, so it is freed when
+  // it is replaced. Any other one belongs to the caller of setColorBO().
+  let ownColorBO = null;
   const superSetColorBO = publicAPI.setColorBO;
   publicAPI.setColorBO = (colorBO) => {
-    if (model.colorBO && model.colorBO !== colorBO) {
-      model.colorBO.releaseGraphicsResources();
+    if (ownColorBO && ownColorBO !== colorBO) {
+      ownColorBO.releaseGraphicsResources();
+      ownColorBO = null;
     }
     return superSetColorBO(colorBO);
   };
@@ -265,7 +267,8 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
       model.colorOffset = 0;
       colorData = options.colors.getData();
       if (!model.colorBO) {
-        model.colorBO = vtkBufferObject.newInstance();
+        ownColorBO = vtkBufferObject.newInstance();
+        model.colorBO = ownColorBO;
       }
       model.colorBO.setOpenGLRenderWindow(model._openGLRenderWindow);
     } else {

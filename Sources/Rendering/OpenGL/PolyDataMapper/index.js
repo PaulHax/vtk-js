@@ -52,6 +52,8 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLPolyDataMapper');
 
+  let lastInput = null;
+
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
       model.currentRenderPass = null;
@@ -111,10 +113,11 @@ function vtkOpenGLPolyDataMapper(publicAPI, model) {
   publicAPI.getGeometryInput = () => model.renderable.getInputData();
 
   function updateCurrentInput() {
-    const input = publicAPI.getGeometryInput();
-    // A filter can return an output that is older than the buffers
-    if (model.currentInput !== input) {
-      model.currentInput = input;
+    model.currentInput = publicAPI.getGeometryInput();
+    // A filter can return an output that is older than the buffers. A subclass
+    // can replace the current input, so it is not compared.
+    if (lastInput !== model.currentInput) {
+      lastInput = model.currentInput;
       publicAPI.modified();
     }
   }

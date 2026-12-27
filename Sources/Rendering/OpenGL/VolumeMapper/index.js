@@ -61,6 +61,8 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLVolumeMapper');
 
+  let lastImages = [];
+
   function isLabelmapOutlineRequired(actorProperty) {
     return (
       actorProperty.getUseLabelOutline() ||
@@ -503,7 +505,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     // since they are used in the shader template replacement step.
     // We also need to rebuild if the shader source time is outdated.
     if (
-      cellBO.getProgram()?.getHandle() === 0 ||
+      !cellBO.getProgram()?.getHandle() ||
       !model.previousState ||
       !DeepEqual(model.previousState, currentState)
     ) {
@@ -1408,7 +1410,7 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
     ];
     allTextures.forEach((texture) => texture.activate());
 
-    if (!publicAPI.updateShaders(model.tris, ren, actor)) {
+    if (publicAPI.updateShaders(model.tris, ren, actor) === false) {
       allTextures.forEach((texture) => texture.deactivate());
       return;
     }
@@ -1518,16 +1520,14 @@ function vtkOpenGLVolumeMapper(publicAPI, model) {
 
     // Get the valid image data inputs
     model.renderable.update();
-    const previousInputs = model.currentValidInputs;
     model.currentValidInputs = getDrawableInputs(model.renderable);
-    // A filter can return an output that is older than the buffers
-    if (
-      model.currentValidInputs.some(
-        ({ imageData }, i) => imageData !== previousInputs?.[i]?.imageData
-      )
-    ) {
+    // A filter can return an output that is older than the buffers. A subclass
+    // can replace the current inputs, so they are not compared.
+    const images = model.currentValidInputs.map(({ imageData }) => imageData);
+    if (images.some((image, i) => image !== lastImages[i])) {
       publicAPI.modified();
     }
+    lastImages = images;
     let newNumberOfLights = 0;
     if (model.currentValidInputs.length > 0) {
       const volumeProperties = actor.getProperties();

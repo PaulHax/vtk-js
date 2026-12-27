@@ -35,6 +35,8 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLImageCPRMapper');
 
+  let lastImage = null;
+
   // The window frees a shared texture once no mapper holds its core object, so
   // the mapper holds the one it draws with whether it built it or found it
   // cached.
@@ -47,9 +49,9 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     model[key] = coreObject;
   }
 
-  publicAPI.releaseGraphicsResources = (
-    renderWindow = model._openGLRenderWindow
-  ) => {
+  // delete() and a change of the window call this one, so that a subclass with a
+  // releaseGraphicsResources() of its own does not keep these resources.
+  function releaseOwnResources(renderWindow = model._openGLRenderWindow) {
     if (!renderWindow) {
       return;
     }
@@ -67,7 +69,8 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     // Upload the quad again on the next render, even when a shared volume
     // texture outlives the release
     model.VBOBuildTime.set({ mtime: 0 });
-  };
+  }
+  publicAPI.releaseGraphicsResources = releaseOwnResources;
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -86,7 +89,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
         !oldOglRenderWindow.isDeleted() &&
         oldOglRenderWindow !== model._openGLRenderWindow
       ) {
-        publicAPI.releaseGraphicsResources(oldOglRenderWindow);
+        releaseOwnResources(oldOglRenderWindow);
       }
       model.context = model._openGLRenderWindow.getContext();
       model.openGLCamera = model._openGLRenderer.getViewNodeFor(
@@ -144,10 +147,11 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
       return;
     }
 
-    const image = model.renderable.getInputData(0);
-    // A filter can return an output that is older than the buffers
-    if (model.currentImageDataInput !== image) {
-      model.currentImageDataInput = image;
+    model.currentImageDataInput = model.renderable.getInputData(0);
+    // A filter can return an output that is older than the buffers. A subclass
+    // can replace the current input, so it is not compared.
+    if (lastImage !== model.currentImageDataInput) {
+      lastImage = model.currentImageDataInput;
       publicAPI.modified();
     }
     model.currentCenterlineInput = model.renderable.getOrientedCenterline();
@@ -625,7 +629,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
       model.renderable.getProjectionMode();
 
     if (
-      cellBO.getProgram()?.getHandle() === 0 ||
+      !cellBO.getProgram()?.getHandle() ||
       model.lastUseCenterPoint !== useCenterPoint ||
       model.lastUseUniformOrientation !== useUniformOrientation ||
       model.lastProjectionMode !== projectionMode ||
@@ -1414,10 +1418,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     return true;
   };
 
-  publicAPI.delete = macro.chain(
-    () => publicAPI.releaseGraphicsResources(),
-    publicAPI.delete
-  );
+  publicAPI.delete = macro.chain(() => releaseOwnResources(), publicAPI.delete);
 }
 
 // ----------------------------------------------------------------------------
