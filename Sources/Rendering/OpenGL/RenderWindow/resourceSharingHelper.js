@@ -47,6 +47,7 @@ function createScalarTexture(openGLRenderWindow, filter, uploadOptions) {
   // With linear filters, the upload takes a format that this device can filter
   texture.setMinificationFilter(filter);
   texture.setMagnificationFilter(filter);
+  texture.set({ _exactNearest: filter === Filter.NEAREST }, true);
   texture.resetFormatAndType();
   texture.create3DFilterableFromDataArray(uploadOptions);
   scalarTypes.set(texture, uploadOptions.dataArray.getDataType());
