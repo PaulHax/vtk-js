@@ -76,7 +76,7 @@ export interface IWebGPUWindowResizeEvent {
 }
 
 /**
- * The image that the canvas presents.
+ * An image read back from the GPU.
  */
 export interface IWebGPUPixels {
   width: number;
@@ -87,12 +87,17 @@ export interface IWebGPUPixels {
    * a multiple of 256 bytes, as WebGPU requires.
    */
   colorBufferWidth: number;
+
+  /**
+   * The size of the readback buffer. A texel takes 8 bytes in the color texture
+   * of a pass, and 4 on the canvas.
+   */
   colorBufferSizeInBytes: number;
 
   /**
-   * The RGBA values of the image with straight (not premultiplied) alpha, as
-   * `ImageData` holds them, tightly packed at `width` pixels per row and with
-   * the top row first.
+   * The RGBA values of the image, tightly packed at `width` pixels per row and
+   * with the top row first. The colors are premultiplied by alpha, and those of
+   * an `ImageData` are not.
    */
   colorValues: Uint8ClampedArray;
 }
@@ -205,13 +210,14 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
 
   /**
    * Capture a screenshot of the contents of this render window: the image
-   * the canvas presents at the next frame (see `getPixelsAsync`), with the
-   * canvases of props that have their own container drawn over it. The options
-   * object can include a `size` array (`[w, h]`) or a `scale` floating point
-   * value, as well as a `resetCamera` boolean. Captures that wait at the same
-   * time each get their own format and size. Returns a promise that resolves to
-   * the captured screenshot, or to an empty string when the render window is
-   * deleted first. Returns null when it was already deleted.
+   * the canvas presents at the next frame, with the canvases of props that
+   * have their own container drawn over it. If the canvas cannot be read, the
+   * image is the one of `getPixelsAsync`. The options object can include a
+   * `size` array (`[w, h]`) or a `scale` floating point value, as well as a
+   * `resetCamera` boolean. Captures that wait at the same time each get their
+   * own format and size. Returns a promise that resolves to the captured
+   * screenshot, or to an empty string when the render window is deleted first.
+   * Returns null when it was already deleted.
    * @param {String} format
    * @param {IWebGPUCaptureOptions} options
    */
@@ -246,24 +252,19 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
   getPropFromID(id: number): Nullable<vtkViewNode>;
 
   /**
-   * Read back the image that the canvas presents: every renderer, viewport
-   * and layer composited, at the canvas size, whatever the image reduction
-   * factor of the forward pass. The counterpart of
-   * `vtkRenderWindow::GetPixelData` in VTK.
+   * Read back the image of the last frame: every renderer, viewport and layer
+   * composited, at the canvas size, whatever the image reduction factor of the
+   * forward pass. The counterpart of `vtkRenderWindow::GetPixelData` in VTK.
    *
-   * A call in the task that rendered the last frame reads that frame:
+   * The pixels come from the color texture of the first render pass. What later
+   * passes draw on the canvas is only in a capture (`captureNextImage`).
    *
-   * ```js
-   * renderWindow.render();
-   * const pixels = await view.getPixelsAsync();
-   * ```
-   *
-   * A canvas can be read only in the task that rendered it, so a call in a
-   * later task renders the view once more and reads that frame, which also
-   * shows what changed in the scene since the last one.
-   *
-   * The image is transparent black, and nothing is rendered, before the first
-   * frame and when no renderer drew in the last one.
+   * They come from the canvas if the first pass has no color texture with the
+   * whole image (see `holdsImage` of the forward pass). A canvas can be read
+   * only in the task that rendered it, so a call in a later task then renders
+   * the view once more, which also shows what changed in the scene since the
+   * last frame. Before the first frame, and when no renderer drew in the last
+   * one, that image is transparent black.
    */
   getPixelsAsync(): Promise<IWebGPUPixels>;
 

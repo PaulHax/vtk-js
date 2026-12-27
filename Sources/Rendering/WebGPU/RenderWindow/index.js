@@ -1,4 +1,5 @@
 import macro from 'vtk.js/Sources/macros';
+import HalfFloat from 'vtk.js/Sources/Common/Core/HalfFloat';
 import { registerViewConstructor } from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPUBuffer from 'vtk.js/Sources/Rendering/WebGPU/Buffer';
@@ -30,26 +31,51 @@ function getSharedDevice(deviceHandle) {
   return device;
 }
 
-// Tightly packed RGBA with straight alpha, as ImageData holds it, from rows
-// of the canvas texture. The canvas holds premultiplied color in RGBA or BGRA
-// order.
-function straightRGBA(bytes, bytesPerRow, width, height, bgra) {
-  const red = bgra ? 2 : 0;
-  const blue = bgra ? 0 : 2;
-  const pixels = new Uint8ClampedArray(width * height * 4);
+// The byte of a color for every half float
+let halfFloatBytes = null;
+
+function getHalfFloatBytes() {
+  halfFloatBytes ??= Uint8ClampedArray.from(
+    { length: 0x10000 },
+    (_, bits) => 255 * HalfFloat.fromHalf(bits)
+  );
+  return halfFloatBytes;
+}
+
+// Tightly packed RGBA bytes from the rows of a texture copy
+function packPixels(buffer, { width, height, format }, pixelsPerRow) {
+  const isHalfFloat = format === 'rgba16float';
+  const values = isHalfFloat ? new Uint16Array(buffer) : new Uint8Array(buffer);
+  const bytes = getHalfFloatBytes();
+  const toByte = isHalfFloat ? (value) => bytes[value] : (value) => value;
+  const red = format.startsWith('bgra') ? 2 : 0;
+  const blue = 2 - red;
+  const pixels = new Uint8ClampedArray(4 * width * height);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      const source = y * bytesPerRow + x * 4;
-      const target = (y * width + x) * 4;
-      const alpha = bytes[source + 3];
-      const scale = alpha > 0 ? 255 / alpha : 0;
-      pixels[target] = bytes[source + red] * scale;
-      pixels[target + 1] = bytes[source + 1] * scale;
-      pixels[target + 2] = bytes[source + blue] * scale;
-      pixels[target + 3] = alpha;
+      const source = 4 * (y * pixelsPerRow + x);
+      const target = 4 * (y * width + x);
+      pixels[target] = toByte(values[source + red]);
+      pixels[target + 1] = toByte(values[source + 1]);
+      pixels[target + 2] = toByte(values[source + blue]);
+      pixels[target + 3] = toByte(values[source + 3]);
     }
   }
   return pixels;
+}
+
+// ImageData holds straight colors, and the passes draw premultiplied ones.
+function toImageData({ width, height, colorValues }) {
+  const pixels = Uint8ClampedArray.from(colorValues);
+  for (let i = 0; i < pixels.length; i += 4) {
+    const alpha = pixels[i + 3];
+    if (alpha > 0 && alpha < 255) {
+      pixels[i] *= 255 / alpha;
+      pixels[i + 1] *= 255 / alpha;
+      pixels[i + 2] *= 255 / alpha;
+    }
+  }
+  return new ImageData(pixels, width, height);
 }
 
 // ----------------------------------------------------------------------------
@@ -287,7 +313,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         device: model.device.getHandle(),
         format: model.presentationFormat,
         alphaMode: 'premultiplied',
-        // COPY_SRC lets getPixelsAsync() read the canvas.
+        // COPY_SRC is for reading the image back.
         usage:
           GPUTextureUsage.RENDER_ATTACHMENT |
           GPUTextureUsage.COPY_DST |
@@ -574,18 +600,115 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     }
   };
 
+  async function readTexture(texture) {
+    const { width, height, format } = texture;
+    const bytesPerPixel = format === 'rgba16float' ? 8 : 4;
+    // Rows of a buffer copy are a multiple of 256 bytes.
+    const bytesPerRow = 256 * Math.ceil((bytesPerPixel * width) / 256);
+    const colorBufferWidth = bytesPerRow / bytesPerPixel;
+    const colorBufferSizeInBytes = bytesPerRow * height;
+    const buffer = vtkWebGPUBuffer.newInstance({ label: 'imagePixels' });
+    buffer.setDevice(model.device);
+    /* eslint-disable no-bitwise */
+    /* eslint-disable no-undef */
+    buffer.create(
+      colorBufferSizeInBytes,
+      GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+    );
+    /* eslint-enable no-bitwise */
+    const commandEncoder = model.device.createCommandEncoder();
+    commandEncoder.copyTextureToBuffer(
+      { texture },
+      { buffer: buffer.getHandle(), bytesPerRow, rowsPerImage: height },
+      [width, height]
+    );
+    model.device.submitCommandEncoder(commandEncoder);
+    await buffer.mapAsync(GPUMapMode.READ);
+    /* eslint-enable no-undef */
+    const colorValues = packPixels(
+      buffer.getMappedRange(),
+      texture,
+      colorBufferWidth
+    );
+    buffer.unmap();
+    buffer.getHandle().destroy();
+    return {
+      width,
+      height,
+      colorBufferWidth,
+      colorBufferSizeInBytes,
+      colorValues,
+    };
+  }
+
+  // The canvas that the last frame drew. A canvas can be read only in the task
+  // that rendered it. A read in a later task gets an empty texture, which the
+  // canvas then presents, so the view is drawn into it first. Frames keep no
+  // copy of the canvas for a read that may never come.
+  async function readCanvas() {
+    if (
+      model._presentedTexture &&
+      model._presentedTexture !== model.context.getCurrentTexture()
+    ) {
+      model.renderable?.preRender();
+      isDrawingForRead = true;
+      try {
+        publicAPI.traverseAllPasses();
+      } finally {
+        isDrawingForRead = false;
+      }
+    }
+    if (!model._presentedTexture) {
+      // The last frame drew nothing, or there was none.
+      const [width, height] = model.size;
+      return {
+        width,
+        height,
+        colorBufferWidth: 64 * Math.ceil(width / 64),
+        colorBufferSizeInBytes: 256 * Math.ceil(width / 64) * height,
+        colorValues: new Uint8ClampedArray(width * height * 4),
+      };
+    }
+    return readTexture(model._presentedTexture);
+  }
+
+  // The color texture that the first render pass blits to the canvas, unless it
+  // needs more than one blit to put the image together or magnifies it
+  function getImageTexture() {
+    const renderPass = model.renderPasses?.[0];
+    if (renderPass?.holdsImage?.() === false) {
+      return null;
+    }
+    const opaquePass = renderPass?.getOpaquePass?.();
+    const texture =
+      opaquePass?.getResolveColorTexture?.() ?? opaquePass?.getColorTexture?.();
+    return texture?.getHandle() ?? null;
+  }
+
+  async function getPixelsAsync() {
+    const texture = getImageTexture();
+    return texture ? readTexture(texture) : readCanvas();
+  }
+  publicAPI.getPixelsAsync = getPixelsAsync;
+
+  // Whether a capture right after a frame can read the canvas. An application
+  // can configure the canvas or read the pixels in its own way, and its passes
+  // can keep the image off the canvas.
+  const canReadCanvas = () =>
+    publicAPI.getPixelsAsync === getPixelsAsync &&
+    // eslint-disable-next-line no-bitwise, no-undef
+    ((model._presentedTexture?.usage ?? 0) & GPUTextureUsage.COPY_SRC) !== 0;
+
   // A copy of the canvas with the canvases of props over it
   async function copyCanvas() {
-    const result = await publicAPI.getPixelsAsync();
+    const result = await (canReadCanvas()
+      ? readTexture(model._presentedTexture)
+      : publicAPI.getPixelsAsync());
     const temporaryCanvas = document.createElement('canvas');
     const temporaryContext = temporaryCanvas.getContext('2d');
     temporaryCanvas.width = result.width;
     temporaryCanvas.height = result.height;
-    temporaryContext.putImageData(
-      new ImageData(result.colorValues, result.width, result.height),
-      0,
-      0
-    );
+    temporaryContext.putImageData(toImageData(result), 0, 0);
 
     // Get current client rect to place canvas
     const mainBoundingClientRect = model.canvas.getBoundingClientRect();
@@ -619,6 +742,9 @@ function vtkWebGPURenderWindow(publicAPI, model) {
 
     return temporaryCanvas;
   }
+
+  // Whether readCanvas() draws a frame, which is no image for captures
+  let isDrawingForRead = false;
 
   const captures = createCaptures(publicAPI, model, (size) => {
     model.size = size;
@@ -670,7 +796,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         if (model.commandEncoder) {
           model.device.submitCommandEncoder(model.commandEncoder);
           model.commandEncoder = null;
-          const publishImage = captures.frameDrawn();
+          const publishImage = isDrawingForRead ? null : captures.frameDrawn();
           if (publishImage) {
             copyCanvas()
               .then(publishImage)
@@ -732,65 +858,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       }
     }
     return null;
-  };
-
-  // A canvas can be read only in the task that rendered it. A read in a later
-  // task gets an empty texture, which the canvas then presents, so the view
-  // is drawn into it first. Frames keep no copy of the canvas for a read that
-  // may never come.
-  publicAPI.getPixelsAsync = async () => {
-    if (
-      model._presentedTexture &&
-      model._presentedTexture !== model.context.getCurrentTexture()
-    ) {
-      model.renderable?.preRender();
-      publicAPI.traverseAllPasses();
-    }
-    const texture = model._presentedTexture;
-    const [width, height] = texture
-      ? [texture.width, texture.height]
-      : model.size;
-    // Rows of a buffer copy are a multiple of 256 bytes.
-    const bytesPerRow = 256 * Math.ceil((4 * width) / 256);
-    const result = {
-      width,
-      height,
-      colorBufferWidth: bytesPerRow / 4,
-      colorBufferSizeInBytes: bytesPerRow * height,
-    };
-    if (!texture) {
-      // The last frame drew nothing, or there was none.
-      result.colorValues = new Uint8ClampedArray(width * height * 4);
-      return result;
-    }
-    const buffer = vtkWebGPUBuffer.newInstance({ label: 'presentedPixels' });
-    buffer.setDevice(model.device);
-    /* eslint-disable no-bitwise */
-    /* eslint-disable no-undef */
-    buffer.create(
-      result.colorBufferSizeInBytes,
-      GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
-    );
-    /* eslint-enable no-bitwise */
-    const commandEncoder = model.device.createCommandEncoder();
-    commandEncoder.copyTextureToBuffer(
-      { texture },
-      { buffer: buffer.getHandle(), bytesPerRow, rowsPerImage: height },
-      [width, height]
-    );
-    model.device.submitCommandEncoder(commandEncoder);
-    await buffer.mapAsync(GPUMapMode.READ);
-    /* eslint-enable no-undef */
-    result.colorValues = straightRGBA(
-      new Uint8Array(buffer.getMappedRange()),
-      bytesPerRow,
-      width,
-      height,
-      texture.format.startsWith('bgra')
-    );
-    buffer.unmap();
-    buffer.getHandle().destroy();
-    return result;
   };
 
   publicAPI.createSelector = () => {

@@ -328,6 +328,54 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+// With more than one sample, the canvas joins the renderers.
+it.skipIf(!__VTK_TEST_WEBGPU__).for([
+  [1, 0],
+  [4, 1],
+])(
+  'pixels of a first forward pass need one more frame only if its texture lacks the image, at %i samples',
+  async ([multiSample, framesForSeveral]) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc, { multiSample });
+      const { renderWindow, view, forwardPass } = scene;
+      view.setRenderPasses([...view.getRenderPasses()].reverse());
+      renderWindow.setNumberOfLayers(2);
+      const left = addRenderer(gc, scene, [0, 0, 0.5, 1], [1, 0, 0]);
+      addSquare(gc, left, 10, 0, [0, 1, 0]);
+
+      const readLater = async () => {
+        const shown = show(scene);
+        await nextPaint();
+        let pixels;
+        const frames = await countFrames(scene, async () => {
+          pixels = await view.getPixelsAsync();
+        });
+        expect([pixels.width, pixels.height]).toEqual([WIDTH, HEIGHT]);
+        expect(Array.from(pixels.colorValues)).toEqual(Array.from(shown.data));
+        return { frames, shown };
+      };
+      expect((await readLater()).frames).toBe(0);
+
+      addRenderer(gc, scene, [0.5, 0, 1, 1], [0, 0, 1]);
+      const overlay = addRenderer(gc, scene, [0, 0, 1, 1], [0, 0, 0], 1);
+      addSquare(gc, overlay, 5, 0, [1, 1, 0]);
+      const { frames, shown } = await readLater();
+      expect(frames).toBe(framesForSeveral);
+      expect(rgbaAt(shown, WIDTH / 4, HEIGHT / 2)).toEqual([0, 255, 0, 255]);
+      expect(rgbaAt(shown, WIDTH / 2, HEIGHT / 2)).toEqual([255, 255, 0, 255]);
+      expect(rgbaAt(shown, WIDTH - 3, 2)).toEqual([0, 0, 255, 255]);
+
+      forwardPass.setImageReductionFactor(2);
+      expect((await readLater()).frames).toBe(1);
+      forwardPass.setImageReductionFactor(1);
+      expect((await readLater()).frames).toBe(framesForSeveral);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'pixels of a view whose last frame drew nothing are transparent and leave the canvas alone',
   async () => {
