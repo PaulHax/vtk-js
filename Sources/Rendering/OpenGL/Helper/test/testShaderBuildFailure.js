@@ -19,6 +19,7 @@ import vtkLight from 'vtk.js/Sources/Rendering/Core/Light';
 import vtkPiecewiseFunction from 'vtk.js/Sources/Common/DataModel/PiecewiseFunction';
 import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkPlaneSource from 'vtk.js/Sources/Filters/Sources/PlaneSource';
+import vtkPointGaussianMapper from 'vtk.js/Sources/Rendering/Core/PointGaussianMapper';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkSkybox from 'vtk.js/Sources/Rendering/Core/Skybox';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
@@ -30,6 +31,7 @@ import vtkOpenGLHelper from 'vtk.js/Sources/Rendering/OpenGL/Helper';
 import vtkOpenGLImageCPRMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageCPRMapper';
 import vtkOpenGLImageMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageMapper';
 import vtkOpenGLImageResliceMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageResliceMapper';
+import vtkOpenGLPointGaussianMapper from 'vtk.js/Sources/Rendering/OpenGL/PointGaussianMapper';
 import vtkOpenGLPolyDataMapper from 'vtk.js/Sources/Rendering/OpenGL/PolyDataMapper';
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 
@@ -100,6 +102,16 @@ function createGlyphActor(gc) {
   const mapper = gc.registerResource(vtkGlyph3DMapper.newInstance());
   mapper.setInputConnection(planeSource.getOutputPort(), 0);
   mapper.setInputConnection(coneSource.getOutputPort(), 1);
+  const actor = gc.registerResource(vtkActor.newInstance());
+  actor.setMapper(mapper);
+  return actor;
+}
+
+function createSplatActor(gc) {
+  const planeSource = gc.registerResource(vtkPlaneSource.newInstance());
+  const mapper = gc.registerResource(vtkPointGaussianMapper.newInstance());
+  mapper.setInputConnection(planeSource.getOutputPort());
+  mapper.setScaleFactor(0.3);
   const actor = gc.registerResource(vtkActor.newInstance());
   actor.setMapper(mapper);
   return actor;
@@ -214,7 +226,12 @@ const newHelperWithoutResult = macro.newInstance(
 const extendWithHelpers = (parent) => (publicAPI, model, initialValues) => {
   parent.extend(publicAPI, model, initialValues);
   model.primitives = model.primitives.map((primitive, primitiveType) =>
-    newHelperWithoutResult({ primitiveType })
+    newHelperWithoutResult({
+      primitiveType,
+      lastLightComplexity: 0,
+      lastLightCount: 0,
+      lastSelectionPass: false,
+    })
   );
 };
 
@@ -252,6 +269,12 @@ describe.skipIf(__VTK_TEST_NO_WEBGL__)('overridden updateShaders()', () => {
       'vtkGlyph3DMapper',
       createGlyphActor,
       vtkOpenGLGlyph3DMapper,
+      extendWithHelpers,
+    ],
+    [
+      'vtkPointGaussianMapper',
+      createSplatActor,
+      vtkOpenGLPointGaussianMapper,
       extendWithHelpers,
     ],
   ])(

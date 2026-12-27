@@ -239,7 +239,8 @@ export interface vtkTexture extends vtkTextureBase {
    * and 8 bit input data can have them.
    *
    * Without it WebGL makes mip levels only for textures that are `resizable`.
-   * WebGPU makes them for every interpolated texture.
+   * WebGPU makes them for every interpolated texture. When a sampler is set,
+   * its `minFilter` decides instead.
    * @param mipmap
    * @default false
    */

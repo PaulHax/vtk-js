@@ -566,7 +566,7 @@ function vtkOpenGLPointGaussianMapper(publicAPI, model) {
     const primitive = getPointsPrimitive();
     model.lastBoundBO = primitive;
     try {
-      if (!primitive.updateShaders(ren, actor, publicAPI)) {
+      if (primitive.updateShaders(ren, actor, publicAPI) === false) {
         return;
       }
       if (isSplatting()) {
