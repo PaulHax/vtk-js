@@ -143,13 +143,14 @@ export function buildVertexInput(publicAPI, model) {
   // Normals
   const usage = getUsage(representation, primType);
   model._usesCellNormals = false;
-  // Only lighting and displacement read the normals. There is no lighting on
-  // Property2D, and none in display coordinates.
+  // In the toolkit only lighting and displacement read the normals. There is
+  // no lighting on Property2D, and none in display coordinates.
   const property = actor.getProperty();
   const usesNormals =
     !model.is2D &&
     ((property.getLighting() && model.useRendererMatrix) ||
-      !!property.getDisplacementTexture());
+      !!property.getDisplacementTexture() ||
+      publicAPI.isCustomized());
   // Add normals for triangles/strips, AND for lines in wireframe mode (converted from triangles)
   const isWireframeFromTriangles =
     representation === Representation.WIREFRAME &&
