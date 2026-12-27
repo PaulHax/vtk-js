@@ -60,6 +60,8 @@ function vtkCircleContextRepresentation(publicAPI, model) {
 // ----------------------------------------------------------------------------
 
 function defaultValues(initialValues) {
+  // The option had the name pipeline before
+  const pipeline = initialValues.pipeline ?? initialValues._pipeline;
   return {
     behavior: Behavior.CONTEXT,
     glyphResolution: 32,
@@ -68,7 +70,7 @@ function defaultValues(initialValues) {
     ...initialValues,
     _pipeline: {
       glyph:
-        initialValues?._pipeline?.glyph ??
+        pipeline?.glyph ??
         vtkCircleSource.newInstance({
           resolution: initialValues.glyphResolution ?? 32,
           radius: 1,
@@ -76,7 +78,7 @@ function defaultValues(initialValues) {
           face: initialValues.drawFace ?? true,
           direction: [0, 0, 1],
         }),
-      ...initialValues?._pipeline,
+      ...pipeline,
     },
   };
 }

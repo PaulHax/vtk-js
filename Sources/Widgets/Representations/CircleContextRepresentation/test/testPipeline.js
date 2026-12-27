@@ -18,3 +18,11 @@ it('vtkCircleContextRepresentation uses the pipeline given to it', () => {
   expect(withActor.getActor()).toBe(actor);
   expect(withActor.getGlyph().isA('vtkCircleSource')).toBe(true);
 });
+
+it('vtkCircleContextRepresentation takes a pipeline by its former name', () => {
+  const glyph = vtkCircleSource.newInstance();
+  const representation = vtkCircleContextRepresentation.newInstance({
+    pipeline: { glyph },
+  });
+  expect(representation.getGlyph()).toBe(glyph);
+});
