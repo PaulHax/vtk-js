@@ -122,3 +122,20 @@ it.each(attrTypes)(
     expect(attributes[`get${attType}`]().getName()).toBe('chosen');
   }
 );
+
+it.each(['deepCopy', 'copyStructure'])(
+  'Test vtkDataSetAttributes %s takes the active array of its source',
+  (copy) => {
+    const createArray = (name) =>
+      vtkDataArray.newInstance({ name, values: new Float32Array(3) });
+    const attributes = vtkDataSetAttributes.newInstance();
+    attributes.setScalars(createArray('first'));
+    const source = vtkDataSetAttributes.newInstance();
+    source.setScalars(createArray('second'));
+    source.addArray(createArray('first'));
+
+    attributes.initialize();
+    attributes[copy](source);
+    expect(attributes.getScalars().getName()).toBe('second');
+  }
+);

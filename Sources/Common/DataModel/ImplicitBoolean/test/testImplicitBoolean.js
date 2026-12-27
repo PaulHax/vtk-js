@@ -31,12 +31,15 @@ it.each([
 );
 
 it('vtkImplicitBoolean subtracts an object that only has evaluateFunction', () => {
+  const halfSpace = {
+    offset: 5,
+    evaluateFunction([x]) {
+      return x - this.offset;
+    },
+  };
   const implicitBoolean = vtkImplicitBoolean.newInstance({
     operation: Operation.DIFFERENCE,
-    functions: [
-      vtkSphere.newInstance({ radius: 1 }),
-      { evaluateFunction: ([x]) => x - 5 },
-    ],
+    functions: [vtkSphere.newInstance({ radius: 1 }), halfSpace],
   });
   expect(implicitBoolean.evaluateFunction([1, 0, 0])).toBe(4);
 });

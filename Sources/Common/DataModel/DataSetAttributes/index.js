@@ -45,9 +45,13 @@ function vtkDataSetAttributes(publicAPI, model) {
   // array that fills them again under such a name is active again.
   let formerNames = {};
 
-  function reactivateAttributes() {
+  // The active arrays of the attributes that are copied come first
+  function reactivateAttributes(copied) {
     Object.entries(formerNames).forEach(([attType, name]) => {
-      const { index } = publicAPI.getArrayWithIndex(name);
+      const active = copied?.[`get${attType}`]?.();
+      const index = active
+        ? copied.getArrays().indexOf(active)
+        : publicAPI.getArrayWithIndex(name).index;
       if (index !== -1) {
         model[`active${attType}`] = index;
         delete formerNames[attType];
@@ -55,11 +59,16 @@ function vtkDataSetAttributes(publicAPI, model) {
     });
   }
 
-  ['addArray', 'copyStructure', 'deepCopy'].forEach((name) => {
-    publicAPI[name] = (...args) => {
-      const result = superClass[name](...args);
-      reactivateAttributes();
-      return result;
+  publicAPI.addArray = (array) => {
+    const index = superClass.addArray(array);
+    reactivateAttributes();
+    return index;
+  };
+
+  ['copyStructure', 'deepCopy'].forEach((name) => {
+    publicAPI[name] = (other) => {
+      superClass[name](other);
+      reactivateAttributes(other);
     };
   });
 

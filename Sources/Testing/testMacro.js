@@ -949,3 +949,50 @@ it('Macro initializeOutputData keeps points that a filter owns', () => {
     expect(filter.getOutputData().getNumberOfPoints()).toBe(3);
   });
 });
+
+it.each(['getPoints', 'getPolys'])(
+  'Macro initializeOutputData works after an application deleted %s of the earlier input',
+  (getField) => {
+    const filter = newPolyDataFilter((input, output) => {
+      output.setPoints(input.getPoints());
+      output.setPolys(input.getPolys());
+      output.setPointData(input.getPointData());
+    });
+    const earlier = newTriangle();
+    filter.setInputData(earlier);
+    filter.getOutputData();
+    earlier[getField]().delete();
+    filter.setInputData(newTriangle());
+    const output = filter.getOutputData();
+    expect([
+      output.getNumberOfPoints(),
+      output.getNumberOfPolys(),
+      output.getPointData().getNumberOfArrays(),
+    ]).toEqual([3, 1, 1]);
+  }
+);
+
+it('Macro initializeOutputData replaces points of an application class', () => {
+  const newOwnPoints = macro.newInstance((publicAPI, model, initialValues) => {
+    vtkPoints.extend(publicAPI, model, initialValues);
+    model.classHierarchy.push('ApplicationPoints');
+  });
+  const newInput = () => {
+    const input = newTriangle();
+    input.setPoints(newOwnPoints({ values: new Float32Array(9) }));
+    return input;
+  };
+  const [earlier, current] = [newInput(), newInput()];
+  const filter = newPolyDataFilter((input, output) => {
+    if (input === earlier) {
+      output.setPoints(input.getPoints());
+    } else {
+      output.getPoints().setData(new Float32Array(6), 3);
+    }
+  });
+  filter.setInputData(earlier);
+  filter.getOutputData();
+  filter.setInputData(current);
+  expect(filter.getOutputData().getNumberOfPoints()).toBe(2);
+  expect(earlier.getNumberOfPoints()).toBe(3);
+});
