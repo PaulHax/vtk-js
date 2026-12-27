@@ -84,6 +84,13 @@ function vtkOpenGLTexture(publicAPI, model) {
 
   // generateMipmap() works for images and for input data of 8 bits
   function sourceAllowsMipmaps() {
+    // WebGL cannot generate levels for this format
+    if (
+      model._forceInternalFormat &&
+      model.internalFormat === model.context.SRGB8
+    ) {
+      return false;
+    }
     const scalars = model.renderable
       .getInputData()
       ?.getPointData()
@@ -133,10 +140,11 @@ function vtkOpenGLTexture(publicAPI, model) {
     const wantsMipmaps = sampler
       ? samplerUsesMipmaps(sampler)
       : model.renderable.getInterpolate();
-    const hasMipChain =
+    const hasMipChain = Boolean(
       wantsMipmaps &&
       (sampler !== null || model.renderable.getMipmap()) &&
-      (hasCompressedData ? completeCompressedChain : sourceAllowsMipmaps());
+      (hasCompressedData ? completeCompressedChain : sourceAllowsMipmaps())
+    );
     const mipmapStorage = hasMipChain && !hasCompressedData;
     if (
       hasCompressedData ||
@@ -191,11 +199,14 @@ function vtkOpenGLTexture(publicAPI, model) {
       !model.handle ||
       model.renderable.getMTime() > model.textureBuildTime.getMTime()
     ) {
-      if (
-        (model.compressed && !hasCompressedData) ||
-        model._mipmapStorage !== mipmapStorage
-      ) {
+      // An image that still loads leaves the present texture in place
+      const isLoading =
+        model.renderable.getImage() && !model.renderable.getImageLoaded();
+      if (model.compressed && !hasCompressedData) {
         publicAPI.destroyTexture();
+        model._mipmapStorage = mipmapStorage;
+      } else if (!isLoading && model._mipmapStorage !== mipmapStorage) {
+        publicAPI.releaseGraphicsResources();
         model._mipmapStorage = mipmapStorage;
       }
       if (hasCompressedData) {
