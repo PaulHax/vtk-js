@@ -1,3 +1,7 @@
+// Only these come back after a resetCamera function of the application. Its other
+// changes to the camera stay.
+const RESTORED_AFTER_CALLBACK = ['focalPoint', 'position', 'parallelScale'];
+
 // What a reset of the camera changes
 const CAMERA_FIELDS = [
   'focalPoint',
@@ -36,10 +40,10 @@ function coverCanvas({ canvas, el }, imageURL) {
 }
 
 // Returns a function that puts the cameras of the renderers back.
-function saveCameras(renderers) {
+function saveCameras(renderers, fields) {
   const cameras = renderers.map((renderer) => {
     const camera = renderer.getActiveCamera();
-    return { camera, state: structuredClone(camera.get(...CAMERA_FIELDS)) };
+    return { camera, state: structuredClone(camera.get(...fields)) };
   });
   return () => cameras.forEach(({ camera, state }) => camera.set(state));
 }
@@ -99,7 +103,10 @@ export default function createCaptures(publicAPI, model, resizeView) {
     if (resetCamera) {
       const renderers = model.renderable.getRenderers();
       // Renderers can share a camera, so save all before the first reset.
-      capture.restoreCameras = saveCameras(renderers);
+      capture.restoreCameras = saveCameras(
+        renderers,
+        resetCamera === true ? CAMERA_FIELDS : RESTORED_AFTER_CALLBACK
+      );
       renderers.forEach((renderer) =>
         resetCamera === true
           ? renderer.resetCamera()
