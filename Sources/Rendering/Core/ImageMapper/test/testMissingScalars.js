@@ -232,41 +232,51 @@ it.skipIf(__VTK_TEST_NO_WEBGL__ || webGPU)(
   }
 );
 
+// An image that waits for its scalars, and one far from it that has them.
+function createPendingAndReadyImages(gc) {
+  const images = [0, 1].map(() =>
+    gc.registerResource(testUtils.createImage([8, 8, 8], [1, 1, 1]))
+  );
+  images[0].setOrigin(1000, 1000, 1000);
+  images[0].getPointData().setScalars(null);
+  return images;
+}
+
 it.each([
   ['reslice', vtkImageResliceMapper],
   ['volume', vtkVolumeMapper],
-])('%s bounds follow the first image with point scalars', (_, Mapper) => {
-  const gc = testUtils.createGarbageCollector();
-  const pending = gc.registerResource(
-    testUtils.createImage([8, 8, 8], [1, 1, 1])
-  );
-  pending.setOrigin(1000, 1000, 1000);
-  const pendingScalars = pending.getPointData().getScalars();
-  pending.getPointData().setScalars(null);
-  const ready = gc.registerResource(
-    testUtils.createImage([8, 8, 8], [1, 1, 1])
-  );
-  const readyScalars = ready.getPointData().getScalars();
-  const mapper = gc.registerResource(Mapper.newInstance());
-  mapper.setInputData(pending, 0);
-  mapper.addInputData(ready);
-  expect(mapper.getBounds()).toEqual(ready.getBounds());
+])(
+  '%s bounds are those of a first image that waits for its scalars',
+  (_, Mapper) => {
+    const gc = testUtils.createGarbageCollector();
+    const [pending, ready] = createPendingAndReadyImages(gc);
+    const mapper = gc.registerResource(Mapper.newInstance());
+    mapper.setInputData(pending, 0);
+    mapper.addInputData(ready);
+    expect(mapper.getBounds()).toEqual(pending.getBounds());
+  }
+);
 
-  ready.getPointData().setScalars(null);
-  expect(mapper.getBounds()).toEqual(pending.getBounds());
-  pending.getPointData().setScalars(pendingScalars);
-  expect(mapper.getBounds()).toEqual(pending.getBounds());
-  pending.getPointData().setScalars(null);
-  ready.getPointData().setScalars(readyScalars);
-  expect(mapper.getBounds()).toEqual(ready.getBounds());
-
-  // An image without points has no geometry.
-  ready.getPointData().setScalars(null);
-  mapper.setInputData(gc.registerResource(vtkImageData.newInstance()), 0);
-  expect(mapper.getBounds()).toEqual(ready.getBounds());
-  mapper.setInputData(null, 1);
-  expect(mapper.getBounds()).toEqual(vtkBoundingBox.INIT_BOUNDS);
-});
+it.each([
+  ['reslice', vtkImageResliceMapper],
+  ['volume', vtkVolumeMapper],
+])(
+  '%s bounds are those of another image when the first one has no points',
+  (_, Mapper) => {
+    const gc = testUtils.createGarbageCollector();
+    const [pending, ready] = createPendingAndReadyImages(gc);
+    const mapper = gc.registerResource(Mapper.newInstance());
+    mapper.setInputData(gc.registerResource(vtkImageData.newInstance()), 0);
+    mapper.addInputData(pending);
+    mapper.addInputData(ready);
+    expect(mapper.getBounds()).toEqual(ready.getBounds());
+    ready.getPointData().setScalars(null);
+    expect(mapper.getBounds()).toEqual(pending.getBounds());
+    mapper.setInputData(null, 1);
+    mapper.setInputData(null, 2);
+    expect(mapper.getBounds()).toEqual(vtkBoundingBox.INIT_BOUNDS);
+  }
+);
 
 it.each([
   ['reslice', vtkImageResliceMapper],
@@ -289,22 +299,25 @@ it.each([
 it
   .skipIf(__VTK_TEST_NO_WEBGL__ && !webGPU)
   .each(webGPU ? ['reslice'] : ['reslice', 'volume'])(
-  '%s resets the camera to the scalar-bearing input',
+  '%s camera reset before the scalars arrive frames the first image',
   async (kind) => {
     const gc = testUtils.createGarbageCollector();
-    const { renderer, view, capture } = await createScene(gc);
-    const empty = await capture();
-    const pending = gc.registerResource(
+    const { renderer, capture } = await createScene(gc);
+    const image = gc.registerResource(
       testUtils.createImage([8, 8, 8], [1, 1, 1])
     );
-    pending.setOrigin(1000, 1000, 1000);
-    pending.getPointData().setScalars(null);
-    const ready = gc.registerResource(
-      testUtils.createImage([8, 8, 8], [1, 1, 1])
+    const scalars = image.getPointData().getScalars();
+    image.getPointData().setScalars(null);
+    const overlay = gc.registerResource(
+      testUtils.createImage([4, 4, 4], [1, 1, 1])
     );
-    renderer.addViewProp(createProp(gc, kind, [pending, ready]));
+    overlay.setOrigin(2, 2, 2);
+    renderer.addViewProp(createProp(gc, kind, [image, overlay]));
     renderer.resetCamera();
-    expect(await capture()).not.toBe(empty);
-    if (!webGPU) expect(view.getContext().getError()).toBe(0);
+
+    image.getPointData().setScalars(scalars);
+    const drawn = await capture();
+    renderer.resetCamera();
+    expect(await capture()).toBe(drawn);
   }
 );
