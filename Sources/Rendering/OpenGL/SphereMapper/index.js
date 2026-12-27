@@ -280,7 +280,9 @@ function vtkOpenGLSphereMapper(publicAPI, model) {
       }
       vbo.getColorBO().setOpenGLRenderWindow(model._openGLRenderWindow);
     } else if (vbo.getColorBO()) {
-      ownColorBO?.releaseGraphicsResources();
+      if (vbo.getColorBO() === ownColorBO) {
+        ownColorBO.releaseGraphicsResources();
+      }
       ownColorBO = null;
       vbo.setColorBO(null);
     }

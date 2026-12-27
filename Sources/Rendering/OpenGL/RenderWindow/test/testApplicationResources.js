@@ -1,4 +1,4 @@
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
   createTrackedRenderView,
@@ -246,6 +246,19 @@ describe.skipIf(__VTK_TEST_NO_WEBGL__)('resources of an application', () => {
       expect(Array.from(readCenterPixel(scene.view))).toEqual([255, 0, 0, 255]);
     }
   );
+
+  it('a view leaves no object behind when its host restores the context first', () => {
+    const scene = createHostScene();
+    const gl = scene.view.getCanvas().getContext('webgl2');
+    scene.view.setContext(gl);
+    const createShader = vi.spyOn(gl, 'createShader');
+    onTestFinished(() => createShader.mockRestore());
+    scene.view.restoreContext();
+    scene.renderWindow.render();
+    scene.gc.releaseResources();
+    const shaders = createShader.mock.results.map(({ value }) => value);
+    expect(shaders.filter((shader) => gl.isShader(shader))).toEqual([]);
+  });
 
   it('a view that takes over the canvas of a host draws again after a lost context', async () => {
     const scene = createHostScene();

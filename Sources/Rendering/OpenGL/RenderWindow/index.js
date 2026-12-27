@@ -190,8 +190,12 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
 
   // An object of the context, which WebGL no longer knows after a loss
   let contextMarker = null;
+  const holdsMarker = () =>
+    !!contextMarker && !!model.context.isShader?.(contextMarker);
   function markContext() {
-    contextMarker = model.context.createShader(model.context.VERTEX_SHADER);
+    if (!holdsMarker()) {
+      contextMarker = model.context.createShader?.(model.context.VERTEX_SHADER);
+    }
   }
 
   // Auto update style
@@ -407,7 +411,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     publicAPI.releaseGraphicsResources();
     // Every node may hold objects of a lost context, so the next render starts
     // with new ones. With a living context, an application keeps its nodes.
-    if (!gl.isShader(contextMarker)) {
+    if (!holdsMarker()) {
       removeRendererNodes(publicAPI);
       markContext();
     }
@@ -1219,7 +1223,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       captures.cancel();
       releaseRenderPassResources(model.renderPasses);
       if (model.context) {
-        if (model.context.isShader(contextMarker)) {
+        if (holdsMarker()) {
           model.context.deleteShader(contextMarker);
         }
         deleteGLContext();

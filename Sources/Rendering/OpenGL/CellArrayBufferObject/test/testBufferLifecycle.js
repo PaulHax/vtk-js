@@ -101,7 +101,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 );
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
-  'releases replaced colors and migrates colored geometry between contexts',
+  'leaves replaced colors alone and migrates colored geometry between contexts',
   () => {
     const gc = testUtils.createGarbageCollector();
     const { view } = createTrackedRenderView(gc);
@@ -109,13 +109,14 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const gl = view.getContext();
     const otherGL = otherView.getContext();
     const { buffer, upload } = createColoredTriangle(gc, view);
-    const oldColor = buffer.getColorBO().getHandle();
+    const oldBuffer = buffer.getColorBO();
     const color = gc.registerResource(vtkBufferObject.newInstance(), 1);
     color.setOpenGLRenderWindow(view);
     color.upload(new Uint8Array(12), ObjectType.ARRAY_BUFFER);
     buffer.setColorBO(color);
     upload();
-    expect(gl.isBuffer(oldColor)).toBe(false);
+    expect(gl.isBuffer(oldBuffer.getHandle())).toBe(true);
+    oldBuffer.releaseGraphicsResources();
     expect(gl.isBuffer(color.getHandle())).toBe(true);
     expect(buffer.getAllocatedGPUMemoryInBytes()).toBe(
       allocatedBufferBytes(gl, buffer)
@@ -134,6 +135,59 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     );
     expect(gl.getError()).toBe(gl.NO_ERROR);
     expect(otherGL.getError()).toBe(otherGL.NO_ERROR);
+    gc.releaseResources();
+  }
+);
+
+const firstByte = (gl, colorBuffer) => {
+  colorBuffer.bind();
+  const bytes = new Uint8Array(1);
+  gl.getBufferSubData(gl.ARRAY_BUFFER, 0, bytes);
+  return bytes[0];
+};
+
+const newColors = (value) =>
+  vtkDataArray.newInstance({
+    numberOfComponents: 4,
+    values: new Uint8Array(12).fill(value),
+  });
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each([
+  ['other colors', ({ upload }) => upload({ colors: newColors(20) })],
+  ['no colors', ({ upload }) => upload({ colors: null })],
+  ['nothing left', ({ buffer }) => buffer.releaseGraphicsResources()],
+])(
+  'colors moved to another mesh stay when the first mesh has %s',
+  (_, change) => {
+    const gc = testUtils.createGarbageCollector();
+    const { view } = createTrackedRenderView(gc);
+    const gl = view.getContext();
+    const first = createColoredTriangle(gc, view);
+    const second = createColoredTriangle(gc, view);
+    first.upload({ colors: newColors(10) });
+    const moved = first.buffer.getColorBO();
+    second.buffer.getColorBO().releaseGraphicsResources();
+    second.buffer.setColorBO(moved);
+    first.buffer.setColorBO(null);
+    change(first);
+    expect(gl.isBuffer(moved.getHandle())).toBe(true);
+    expect(firstByte(gl, moved)).toBe(10);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'builds a mesh again after an application deleted its color buffer',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { view } = createTrackedRenderView(gc);
+    const { buffer, upload } = createColoredTriangle(gc, view);
+    const taken = buffer.getColorBO();
+    buffer.setColorBO(null);
+    taken.releaseGraphicsResources();
+    taken.delete();
+    upload({ colors: newColors(20) });
+    expect(firstByte(view.getContext(), buffer.getColorBO())).toBe(20);
     gc.releaseResources();
   }
 );
