@@ -405,8 +405,8 @@ function vtkWebGPURenderWindow(publicAPI, model) {
 
     // releaseGraphicsResources() supersedes a pending attempt, which must then
     // leave the state of the attempt that follows it alone.
-    const generation = model.deviceGeneration;
-    const isSuperseded = () => generation !== model.deviceGeneration;
+    const releasesBefore = releaseCount;
+    const isSuperseded = () => releasesBefore !== releaseCount;
     model.initializing = true;
     const initializationPromise = publicAPI
       .create3DContextAsync()
