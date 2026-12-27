@@ -73,8 +73,8 @@ export function applyBehaviors(renderWindow, state, context) {
         }
       }
       if (srcRenderer && dstRenderer) {
-        // The key is the one in the state, so that the loops below update and
-        // delete it like any other behavior.
+        // The key is the one in the state, so that the loop at the end deletes
+        // it like any other behavior.
         localBehaviors.autoOrientation = vtkCameraSynchronizer.newInstance({
           srcRenderer,
           dstRenderer,
@@ -87,7 +87,11 @@ export function applyBehaviors(renderWindow, state, context) {
     }
   }
 
-  const currentSets = Object.keys(state.behaviors);
+  // The auto orientation follows the camera by itself. An update would also
+  // move the camera that the state gives to the axes.
+  const currentSets = Object.keys(state.behaviors).filter(
+    (key) => key !== 'autoOrientation'
+  );
   const existingSets = Object.keys(localBehaviors);
   for (let i = 0; i < currentSets.length; i++) {
     const key = currentSets[i];
