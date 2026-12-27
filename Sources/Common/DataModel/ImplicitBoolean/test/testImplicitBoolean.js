@@ -29,3 +29,14 @@ it.each([
     expect(implicitBoolean.evaluateFunction(point)).toBe(expected);
   }
 );
+
+it('vtkImplicitBoolean subtracts an object that only has evaluateFunction', () => {
+  const implicitBoolean = vtkImplicitBoolean.newInstance({
+    operation: Operation.DIFFERENCE,
+    functions: [
+      vtkSphere.newInstance({ radius: 1 }),
+      { evaluateFunction: ([x]) => x - 5 },
+    ],
+  });
+  expect(implicitBoolean.evaluateFunction([1, 0, 0])).toBe(4);
+});

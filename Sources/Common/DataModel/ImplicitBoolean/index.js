@@ -91,7 +91,8 @@ function vtkImplicitBoolean(publicAPI, model) {
       value = firstF.functionValue(xyz);
       for (let i = 1; i < model.functions.length; ++i) {
         const f = model.functions[i];
-        const v = -1.0 * f.functionValue(xyz);
+        // An object of the application may only have evaluateFunction()
+        const v = -1.0 * (f.functionValue ?? f.evaluateFunction)(xyz);
         if (v > value) {
           value = v;
         }
