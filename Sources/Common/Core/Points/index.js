@@ -18,14 +18,15 @@ function vtkPoints(publicAPI, model) {
   // Forwarding methods
   publicAPI.getNumberOfPoints = publicAPI.getNumberOfTuples;
 
-  publicAPI.setNumberOfPoints = (nbPoints, dimension = 3) => {
-    if (
-      publicAPI.getNumberOfPoints() !== nbPoints ||
-      publicAPI.getNumberOfComponents() !== dimension
-    ) {
+  publicAPI.setNumberOfPoints = (nbPoints, dimension) => {
+    const isOtherDimension =
+      dimension !== undefined &&
+      dimension !== publicAPI.getNumberOfComponents();
+    if (publicAPI.getNumberOfPoints() !== nbPoints || isOtherDimension) {
+      const numberOfComponents = dimension ?? 3;
       publicAPI.setData(
-        macro.newTypedArray(model.dataType, nbPoints * dimension),
-        dimension
+        macro.newTypedArray(model.dataType, nbPoints * numberOfComponents),
+        numberOfComponents
       );
     }
   };
