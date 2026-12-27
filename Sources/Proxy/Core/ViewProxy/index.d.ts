@@ -94,20 +94,21 @@ export interface IViewProxyInitialValues {
   /**
    * The axis that the camera looks along: 0 for X, 1 for Y or 2 for Z.
    */
-  axis?: 0 | 1 | 2;
+  axis?: number;
   disableAnimation?: boolean;
   /**
    * The side of the focal point that the camera is on: 1 for the positive end
    * of the axis, -1 for the negative one.
    */
-  orientation?: -1 | 1;
+  orientation?: number;
   orientationAxesType?: string;
   presetToOrientationAxes?: any;
   resetCameraOnFirstRender?: boolean;
   /**
-   * The view-up of the camera. It must not be parallel to the axis.
+   * The view-up of the camera as three numbers. It must not be parallel to the
+   * axis.
    */
-  viewUp?: Vector3;
+  viewUp?: ArrayLike<number>;
 }
 
 export function newInstance(
