@@ -164,6 +164,32 @@ describe.skipIf(__VTK_TEST_NO_WEBGL__)('textures of an application', () => {
     ).toBe(expected);
   });
 
+  it('filters bytes after floats in a resizable 2D texture', () => {
+    forbidFloatFiltering();
+    allowLogs('warn', /cannot filter the texture format/, 1);
+    const { gl, createTexture } = createView();
+    const texture = createTexture({ resizable: true });
+    texture.setMinificationFilter(Filter.LINEAR);
+    texture.setMagnificationFilter(Filter.LINEAR);
+    [
+      [Float32Array, 1e5],
+      [Uint8Array, 204],
+    ].forEach(([TypedArray, value]) => {
+      texture.resetFormatAndType();
+      texture.create2DFilterableFromDataArray({
+        width: 2,
+        height: 2,
+        dataArray: vtkDataArray.newInstance({
+          values: TypedArray.from([0, value, 0, value]),
+        }),
+      });
+    });
+    expect(gl.getError()).toBe(gl.NO_ERROR);
+    expect(sample(gl, gl.TEXTURE_2D, texture.getHandle(), [0.5, 0.5, 0])).toBe(
+      102
+    );
+  });
+
   it('keeps the handle of a resizable 3D texture that grows', () => {
     const { gl, createTexture } = createView();
     const texture = createTexture({ resizable: true });
