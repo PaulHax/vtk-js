@@ -29,6 +29,23 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each([
     selector[setMaximum](10);
     expect(selector.passRequired(ID_HIGH24)).toBe(false);
     selector.endSelection();
+
+    // An application can set it before the selection, for mappers that do not
+    selector[setMaximum](0x1000000);
+    selector.beginSelection();
+    expect(selector.passRequired(ID_HIGH24)).toBe(true);
+    selector.endSelection();
     gc.releaseResources();
   }
 );
+
+it.each([
+  ['setMaximumPointId', 'getMaximumPointId'],
+  ['setMaximumCellId', 'getMaximumCellId'],
+])('%s() also takes a smaller id', (set, get) => {
+  const selector = vtkOpenGLHardwareSelector.newInstance();
+  selector[set](0x1000000);
+  selector[set](5);
+  expect(selector[get]()).toBe(5);
+  selector.delete();
+});

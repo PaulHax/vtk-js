@@ -340,12 +340,19 @@ function vtkOpenGLHardwareSelector(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLHardwareSelector');
 
+  // Each mapper of a selection sets its maximum, and the largest one counts
+  let largestPointId = 0;
+  let largestCellId = 0;
   const superSetMaximumPointId = publicAPI.setMaximumPointId;
-  publicAPI.setMaximumPointId = (id) =>
-    superSetMaximumPointId(Math.max(model.maximumPointId, id));
+  publicAPI.setMaximumPointId = (id) => {
+    largestPointId = Math.max(largestPointId, id);
+    return superSetMaximumPointId(id);
+  };
   const superSetMaximumCellId = publicAPI.setMaximumCellId;
-  publicAPI.setMaximumCellId = (id) =>
-    superSetMaximumCellId(Math.max(model.maximumCellId, id));
+  publicAPI.setMaximumCellId = (id) => {
+    largestCellId = Math.max(largestCellId, id);
+    return superSetMaximumCellId(id);
+  };
 
   //----------------------------------------------------------------------------
   publicAPI.releasePixBuffers = () => {
@@ -370,8 +377,8 @@ function vtkOpenGLHardwareSelector(publicAPI, model) {
     // library has to be taken over.
     model._openGLRenderer.setSelector(publicAPI);
     model.maxAttributeId = 0;
-    model.maximumPointId = 0;
-    model.maximumCellId = 0;
+    largestPointId = 0;
+    largestCellId = 0;
 
     const size = model._openGLRenderWindow.getSize();
     if (!model.framebuffer) {
@@ -574,12 +581,12 @@ function vtkOpenGLHardwareSelector(publicAPI, model) {
       if (
         model.fieldAssociation === FieldAssociations.FIELD_ASSOCIATION_POINTS
       ) {
-        return model.maximumPointId > 0x00ffffff;
+        return Math.max(largestPointId, model.maximumPointId) > 0x00ffffff;
       }
       if (
         model.fieldAssociation === FieldAssociations.FIELD_ASSOCIATION_CELLS
       ) {
-        return model.maximumCellId > 0x00ffffff;
+        return Math.max(largestCellId, model.maximumCellId) > 0x00ffffff;
       }
     }
     return true;
