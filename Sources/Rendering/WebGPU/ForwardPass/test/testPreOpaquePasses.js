@@ -388,13 +388,14 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__).each([1, 4])(
-  'a renderer with an empty pre-opaque pass shows no hidden actor of the frame before, at %i samples',
+  'in a reduced image, a renderer with an empty pre-opaque pass shows no hidden actor of the frame before, at %i samples',
   async (multiSample) => {
     const gc = testUtils.createGarbageCollector();
     try {
       const { renderWindow, scene, view, forwardPass } =
         await createOverlaidScene(gc, { preserveColorBuffer: true });
       view.setMultiSample(multiSample);
+      forwardPass.setImageReductionFactor(2);
       forwardPass.setPreOpaquePasses(scene, [{ traverse() {} }]);
       const pixel = async () =>
         rgbaAt(

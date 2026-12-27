@@ -218,20 +218,23 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'a renderer without a background shows nothing of an earlier render in the same task',
+  'a renderer that preserves the color buffer draws on an earlier render of the same task',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
       const scene = await createScene(gc);
       const renderer = addRenderer(gc, scene, [0, 0, 1, 1], [1, 0, 0]);
-      addSquare(gc, renderer, 10, 0, [0, 1, 0]);
+      const square = addSquare(gc, renderer, 10, 0, [0, 1, 0]);
       expect(rgbaAt(show(scene), 2, 2)).toEqual([255, 0, 0, 255]);
 
-      // The same task: the canvas texture is the one the first render drew.
       renderer.setPreserveColorBuffer(true);
+      square.setPosition(30, 0, 0);
       const second = show(scene);
-      expect(rgbaAt(second, 2, 2)).toEqual(TRANSPARENT);
+      expect(rgbaAt(second, 2, 2)).toEqual([255, 0, 0, 255]);
       expect(rgbaAt(second, WIDTH / 2, HEIGHT / 2)).toEqual([0, 255, 0, 255]);
+      expect(rgbaAt(second, WIDTH / 2 + 30, HEIGHT / 2)).toEqual([
+        0, 255, 0, 255,
+      ]);
     } finally {
       gc.releaseResources();
     }

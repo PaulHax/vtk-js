@@ -301,15 +301,17 @@ function vtkWebGPURenderWindow(publicAPI, model) {
 
   publicAPI.getCurrentTexture = () => {
     model._presentedTexture = model.context.getCurrentTexture();
+    model._textureRequests += 1;
     return model._presentedTexture;
   };
 
   // The canvas texture of a frame starts with whatever an earlier render of
-  // the same task left in it, so the first pass that writes it clears it.
+  // the same task left in it, so the first pass that writes it clears it. A
+  // pass of an application can write it without a call of this method.
   publicAPI.beginPresentationWrite = () => {
-    const loadOp = model._presentationWritten ? 'load' : 'clear';
+    const isWritten = model._presentationWritten || model._textureRequests > 1;
     model._presentationWritten = true;
-    return loadOp;
+    return isWritten ? 'load' : 'clear';
   };
 
   // Builds myself.
@@ -657,6 +659,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
       renderTimer.markStartEvent('vtkRenderWindow::Render');
       model.frameTimer.beginFrame();
       model._presentedTexture = null;
+      model._textureRequests = 0;
       try {
         if (model.renderPasses) {
           for (let index = 0; index < model.renderPasses.length; ++index) {
@@ -889,6 +892,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   // Create internal instances
   model.canvas = document.createElement('canvas');
   model.canvas.style.width = '100%';
+  model._textureRequests = 0;
 
   // Create internal bgImage
   model.bgImage = new Image();

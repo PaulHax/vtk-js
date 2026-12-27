@@ -121,6 +121,10 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * starts from a cleared canvas, outside every renderer viewport too, even
    * when an earlier render in the same task drew to the same texture. The
    * first pass may load instead if it overwrites every pixel of the canvas.
+   *
+   * Every call of `getCurrentTexture` in a frame counts as a pass that writes
+   * the texture. A pass should therefore get it once, before it calls this
+   * method.
    */
   beginPresentationWrite(): 'clear' | 'load';
 

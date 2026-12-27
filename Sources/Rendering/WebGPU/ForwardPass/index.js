@@ -111,6 +111,9 @@ function reducedImageSizeOf(canvas, factor) {
   return [axis(canvas.width), axis(canvas.height)];
 }
 
+const drawsBackground = (renNode) =>
+  !renNode.getRenderable().getTransparent() && !renNode.getSuppressClear();
+
 const overlap = (a, b) =>
   a.lowerLeftU < b.lowerLeftU + b.usize &&
   b.lowerLeftU < a.lowerLeftU + a.usize &&
@@ -144,13 +147,14 @@ function vtkForwardPass(publicAPI, model) {
   // if both volumes and opaque geometry are present
   // it will mix the two together by capturing a zbuffer
   // first
-  function renderLayers(viewNode, parentCaptures) {
+  function renderLayers(viewNode, parentCaptures, hasNewSize) {
     // build
     publicAPI.setCurrentOperation('buildPass');
     viewNode.traverse(publicAPI);
 
     if (!model.opaquePass) {
-      model.opaquePass = vtkWebGPUOpaquePass.newInstance();
+      model.defaultOpaquePass = vtkWebGPUOpaquePass.newInstance();
+      model.opaquePass = model.defaultOpaquePass;
     }
 
     const renderWindow = viewNode.getRenderable();
@@ -163,7 +167,24 @@ function vtkForwardPass(publicAPI, model) {
     const isReduced = viewNode
       .getActiveRenderScale?.()
       .some((scale) => scale !== 1);
-    let startsEmpty = true;
+    // An application can clear the color texture for every renderer in an opaque
+    // pass of its own, or draw something for each in its finalPass(). Both need a
+    // blit after every renderer.
+    const blitsEachRenderer =
+      publicAPI.finalPass !== finalPass ||
+      model.opaquePass !== model.defaultOpaquePass;
+    // The color texture keeps the last frame, and the renderers at the bottom
+    // decide if a new one starts from it. A renderer above them must not show it
+    // where they do not draw.
+    const drawnAtBottom = renderers.filter(
+      (_, index) =>
+        renderables[index].getDraw() && renderables[index].getLayer() === 0
+    );
+    let startsEmpty =
+      hasNewSize ||
+      (drawnAtBottom.length > 0 && drawnAtBottom.every(drawsBackground));
+    let holdsImage = model._holdsImage;
+    let isFirst = true;
     // The last renderer, whose blit is still due, and its canvas area
     let lastNode = null;
     let lastArea = null;
@@ -188,18 +209,14 @@ function vtkForwardPass(publicAPI, model) {
           publicAPI.setCurrentOperation('cameraPass');
           renNode.traverse(publicAPI);
 
-          // The color texture collects the renderers of a frame. It starts
-          // transparent, so that an overlay shows no earlier frame where nothing
-          // is drawn.
+          // The color texture collects the renderers of a frame.
           // The blit of a reduced image stretches the whole pixels of a renderer
           // over its viewport. This would move other renderers in the texture,
           // unless they have the same area or an opaque background covers them.
           const canvasArea = renNode.getYInvertedTiledSizeAndOrigin();
           const area = Object.values(canvasArea).join();
           const coversOthers =
-            !ren.getTransparent() &&
-            !ren.getTexturedBackground() &&
-            !renNode.getSuppressClear();
+            drawsBackground(renNode) && !ren.getTexturedBackground();
           const clearsColor =
             startsEmpty ||
             (isReduced &&
@@ -209,6 +226,8 @@ function vtkForwardPass(publicAPI, model) {
           if (clearsColor) {
             backgrounds.clear();
           }
+          holdsImage = !isReduced && (isFirst || (holdsImage && !clearsColor));
+          isFirst = false;
           if (coversOthers) {
             const areas = isReduced
               ? [canvasArea, renNode.getScaledYInvertedTiledSizeAndOrigin()]
@@ -305,9 +324,15 @@ function vtkForwardPass(publicAPI, model) {
             model.volumePass.setVolumes(model.volumes);
             model.volumePass.traverse(renNode, viewNode);
           }
+
+          if (blitsEachRenderer && lastNode) {
+            publicAPI.finalPass(viewNode, lastNode);
+            lastNode = null;
+          }
         }
       }
     }
+    model._holdsImage = holdsImage;
     // blit the result into the swap chain, unless a parent pass reads our color
     // texture and writes the final image itself
     if (lastNode) {
@@ -338,7 +363,10 @@ function vtkForwardPass(publicAPI, model) {
     ];
     viewNode.setActiveRenderScale?.(scale);
     try {
-      renderLayers(viewNode, parentCaptures);
+      const hasNewSize = reducedSize.some(
+        (size, axis) => size !== model.reducedImageSize[axis]
+      );
+      renderLayers(viewNode, parentCaptures, hasNewSize);
       model.fullImageSize = [canvas.width, canvas.height];
       model.reducedImageSize = reducedSize;
     } finally {
@@ -362,43 +390,57 @@ function vtkForwardPass(publicAPI, model) {
     return true;
   };
 
-  publicAPI.finalPass = (viewNode, renNode) => {
+  // Whether the color texture of the opaque pass holds the whole last image.
+  publicAPI.holdsImage = () => model._holdsImage;
+
+  // The first blit of a frame replaces the whole canvas, outside every viewport
+  // too. Some GPUs take long to clear a canvas, so a blit that covers it all
+  // overwrites it instead. An application can blend its image in another way.
+  function getOverwritingEncoder(viewNode) {
+    if (
+      model._finalBlitEncoder.getPipelineSettings() !== model._finalBlitSettings
+    ) {
+      return null;
+    }
+    if (!model._overwritingBlitEncoder) {
+      model._overwritingBlitEncoder = createBlitEncoder(
+        'fpfo',
+        finalBlitSettings(viewNode.getPresentationFormat(), true)
+      );
+      model._overwritingBlitEncoder.setColorTextureView(
+        0,
+        model._finalBlitOutputTextureView
+      );
+    }
+    return model._overwritingBlitEncoder;
+  }
+
+  function finalPass(viewNode, renNode) {
     if (!model._finalBlitEncoder) {
       publicAPI.createFinalBlitEncoder(viewNode);
-    }
-    // The opaque pass replaces its color texture when the sample count
-    // changes.
-    const colorView = model.opaquePass.getColorTextureView();
-    if (model._fullScreenQuad.getTextureViews()[0] !== colorView) {
-      model._fullScreenQuad.setTextureViews([colorView]);
     }
     model._finalBlitOutputTextureView.createFromTextureHandle(
       viewNode.getCurrentTexture(),
       { depth: 1, format: viewNode.getPresentationFormat() }
     );
 
-    model._finalBlitEncoder.attachTextureViews();
     // The blit writes the canvas, so it covers the unscaled viewport.
     const tsize = renNode.getYInvertedTiledSizeAndOrigin();
-    // The first blit of a frame replaces the whole canvas, outside every
-    // viewport too. Some GPUs take long to clear a canvas, so a blit that
-    // covers it all overwrites it instead. Later blits draw over it.
     const loadOp = viewNode.beginPresentationWrite();
     const canvas = viewNode.getCanvas();
-    const overwrites =
+    const overwritingEncoder =
       loadOp === 'clear' &&
       tsize.usize === canvas.width &&
-      tsize.vsize === canvas.height;
-    model._finalBlitEncoder.getDescription().colorAttachments[0].loadOp =
-      overwrites ? 'load' : loadOp;
-    if (model._finalBlitEncoder.setPipelineHash(overwrites ? 'fpfo' : 'fpf')) {
-      model._finalBlitEncoder.setPipelineSettings(
-        finalBlitSettings(viewNode.getPresentationFormat(), overwrites)
-      );
+      tsize.vsize === canvas.height
+        ? getOverwritingEncoder(viewNode)
+        : null;
+    const encoder = overwritingEncoder ?? model._finalBlitEncoder;
+    if (!overwritingEncoder) {
+      encoder.getDescription().colorAttachments[0].loadOp = loadOp;
     }
-    model._finalBlitEncoder.begin(viewNode.getCommandEncoder());
-    const handle = model._finalBlitEncoder.getHandle();
-    handle.setViewport(
+    encoder.attachTextureViews();
+    encoder.begin(viewNode.getCommandEncoder());
+    encoder.setViewport(
       tsize.lowerLeftU,
       tsize.lowerLeftV,
       tsize.usize,
@@ -406,29 +448,40 @@ function vtkForwardPass(publicAPI, model) {
       0.0,
       1.0
     );
-    handle.setScissorRect(
+    encoder.setScissorRect(
       tsize.lowerLeftU,
       tsize.lowerLeftV,
       tsize.usize,
       tsize.vsize
     );
-    // Only a reduced image needs the uniforms of the renderer.
-    const [scaleX, scaleY] = renNode.getRenderScale();
-    const reduced = scaleX !== 1 || scaleY !== 1;
-    model._fullScreenQuad.setPipelineHash(reduced ? 'fpfsqm' : 'fpfsq');
-    model._fullScreenQuad.setFragmentShaderTemplate(
-      reduced ? magnifyFragTemplate : finalBlitFragTemplate
-    );
-    model._fullScreenQuad.setWebGPURenderer(reduced ? renNode : null);
-    model._fullScreenQuad.prepareAndDraw(model._finalBlitEncoder);
-    model._finalBlitEncoder.end();
-  };
 
-  publicAPI.createFinalBlitEncoder = (viewNode) => {
-    model._finalBlitEncoder = vtkWebGPURenderEncoder.newInstance({
+    // Only a reduced image needs the uniforms of the renderer.
+    const isReduced = renNode.getRenderScale().some((scale) => scale !== 1);
+    if (isReduced) {
+      model._magnifyingQuad ??= createBlitQuad(
+        viewNode,
+        'fpfsqm',
+        magnifyFragTemplate
+      );
+      model._magnifyingQuad.setWebGPURenderer(renNode);
+    }
+    const quad = isReduced ? model._magnifyingQuad : model._fullScreenQuad;
+    // The opaque pass replaces its color texture when the sample count
+    // changes.
+    const colorView = model.opaquePass.getColorTextureView();
+    if (quad.getTextureViews()[0] !== colorView) {
+      quad.setTextureViews([colorView]);
+    }
+    quad.prepareAndDraw(encoder);
+    encoder.end();
+  }
+  publicAPI.finalPass = finalPass;
+
+  function createBlitEncoder(hash, settings) {
+    const encoder = vtkWebGPURenderEncoder.newInstance({
       label: 'forwardPassBlit',
     });
-    model._finalBlitEncoder.setDescription({
+    encoder.setDescription({
       colorAttachments: [
         {
           view: null,
@@ -438,22 +491,21 @@ function vtkForwardPass(publicAPI, model) {
         },
       ],
     });
-    model._fsqSampler = vtkWebGPUSampler.newInstance({
-      label: 'finalPassSampler',
-    });
-    model._fsqSampler.create(viewNode.getDevice(), {
-      minFilter: 'linear',
-      magFilter: 'linear',
-    });
-    model._fullScreenQuad = vtkWebGPUFullScreenQuad.newInstance();
-    model._fullScreenQuad.setDevice(viewNode.getDevice());
-    model._fullScreenQuad.setTextureViews([
-      model.opaquePass.getColorTextureView(),
-    ]);
-    model._fullScreenQuad.setAdditionalBindables([model._fsqSampler]);
-    model._fullScreenQuad
+    encoder.setPipelineHash(hash);
+    encoder.setPipelineSettings(settings);
+    return encoder;
+  }
+
+  function createBlitQuad(viewNode, hash, fragmentTemplate) {
+    const quad = vtkWebGPUFullScreenQuad.newInstance();
+    quad.setDevice(viewNode.getDevice());
+    quad.setPipelineHash(hash);
+    quad.setTextureViews([model.opaquePass.getColorTextureView()]);
+    quad.setAdditionalBindables([model._fsqSampler]);
+    quad.setFragmentShaderTemplate(fragmentTemplate);
+    quad
       .getShaderReplacements()
-      .set('replaceShaderTCoord', (hash, pipeline) => {
+      .set('replaceShaderTCoord', (_hash, pipeline) => {
         const vDesc = pipeline.getShaderDescription('vertex');
         if (!vDesc.hasOutput('tcoordVS')) {
           vDesc.addOutput('vec2<f32>', 'tcoordVS');
@@ -461,6 +513,32 @@ function vtkForwardPass(publicAPI, model) {
         const fDesc = pipeline.getShaderDescription('fragment');
         fDesc.addBuiltinInput('vec4<f32>', '@builtin(position) fragPos');
       });
+    return quad;
+  }
+
+  // An application can change the encoder and the quad here, or draw with them
+  // in its own finalPass().
+  publicAPI.createFinalBlitEncoder = (viewNode) => {
+    model._finalBlitSettings = finalBlitSettings(
+      viewNode.getPresentationFormat(),
+      false
+    );
+    model._finalBlitEncoder = createBlitEncoder(
+      'fpf',
+      model._finalBlitSettings
+    );
+    model._fsqSampler = vtkWebGPUSampler.newInstance({
+      label: 'finalPassSampler',
+    });
+    model._fsqSampler.create(viewNode.getDevice(), {
+      minFilter: 'linear',
+      magFilter: 'linear',
+    });
+    model._fullScreenQuad = createBlitQuad(
+      viewNode,
+      'fpfsq',
+      finalBlitFragTemplate
+    );
     model._finalBlitOutputTextureView = vtkWebGPUTextureView.newInstance();
     model._finalBlitEncoder.setColorTextureView(
       0,
@@ -527,6 +605,7 @@ function vtkForwardPass(publicAPI, model) {
     });
 
     model.opaquePass = null;
+    model.defaultOpaquePass = null;
     // Keep caller-supplied compositing on device replacement.
     if (model.translucentPass === model.defaultTranslucentPass) {
       model.translucentPass = null;
@@ -534,9 +613,12 @@ function vtkForwardPass(publicAPI, model) {
     model.defaultTranslucentPass = null;
     model.volumePass = null;
     model._finalBlitEncoder = null;
+    model._overwritingBlitEncoder = null;
     model._finalBlitOutputTextureView = null;
     model._fullScreenQuad = null;
+    model._magnifyingQuad = null;
     model._fsqSampler = null;
+    model._holdsImage = false;
   };
 }
 
@@ -560,6 +642,7 @@ const DEFAULT_VALUES = {
 
 export function extend(publicAPI, model, initialValues = {}) {
   Object.assign(model, DEFAULT_VALUES, initialValues);
+  model._holdsImage = false;
 
   // Build VTK API
   vtkRenderPass.extend(publicAPI, model, initialValues);

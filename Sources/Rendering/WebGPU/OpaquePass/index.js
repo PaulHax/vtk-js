@@ -36,6 +36,10 @@ function vtkWebGPUOpaquePass(publicAPI, model) {
     if (!model.renderEncoder) {
       publicAPI.createRenderEncoder(sampleCount);
       model._currentSampleCount = sampleCount;
+      // An own createRenderEncoder() can clear the color texture for every
+      // renderer.
+      model._loadOp =
+        model.renderEncoder.getDescription().colorAttachments[0].loadOp;
 
       const width = viewNode.getCanvas().width;
       const height = viewNode.getCanvas().height;
@@ -115,7 +119,7 @@ function vtkWebGPUOpaquePass(publicAPI, model) {
     model.renderEncoder.attachTextureViews();
     const [colorAttachment] =
       model.renderEncoder.getDescription().colorAttachments;
-    colorAttachment.loadOp = model.clearColor ? 'clear' : 'load';
+    colorAttachment.loadOp = model.clearColor ? 'clear' : model._loadOp;
     if (sampleCount > 1 && model.preserveMultisampledColor) {
       colorAttachment.storeOp = 'store';
     }

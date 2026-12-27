@@ -18,6 +18,26 @@ type WebGPUTranslucentPass =
   | vtkWebGPUOrderIndependentTranslucentPass
   | vtkWebGPUSourceOverTranslucentPass;
 
+type WithOptional<Pass, Members extends keyof Pass> = Omit<Pass, Members> &
+  Partial<Pick<Pass, Members>>;
+
+/**
+ * An opaque pass. A pass of your own can go without the optional members, but
+ * post-opaque passes need `getColorAttachmentTextureView`.
+ */
+export type WebGPUOpaquePass = WithOptional<
+  vtkWebGPUOpaquePass,
+  | 'setPreserveMultisampledColor'
+  | 'setClearColor'
+  | 'getColorAttachmentTextureView'
+>;
+
+/** A volume pass. */
+export type WebGPUVolumePass = WithOptional<
+  vtkWebGPUVolumePass,
+  'getRayCastSize'
+>;
+
 /**
  * A pass the forward pass runs for one renderer before its opaque pass. Any
  * vtkRenderPass, or a plain object, with this shape fits.
@@ -81,9 +101,9 @@ export interface IWebGPUForwardPassInitialValues extends IRenderPassInitialValue
   translucentActorCount?: number;
   volumes?: Nullable<vtkWebGPUVolume[]>;
   opaqueRenderEncoder?: Nullable<vtkWebGPURenderEncoder>;
-  opaquePass?: vtkWebGPUOpaquePass;
+  opaquePass?: WebGPUOpaquePass;
   translucentPass?: Nullable<WebGPUTranslucentPass>;
-  volumePass?: Nullable<vtkWebGPUVolumePass>;
+  volumePass?: Nullable<WebGPUVolumePass>;
   /** See `setImageReductionFactor`. Default 1. */
   imageReductionFactor?: number;
 }
@@ -151,12 +171,23 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
   getReducedImageSize(): [number, number];
 
   /**
+   * Whether the color texture of the opaque pass holds the whole image of the
+   * last frame. It does not after a frame with an image reduction factor above
+   * 1, or when some renderers were joined only on the canvas.
+   */
+  holdsImage(): boolean;
+
+  /**
    * Blit the opaque pass color texture into the current swap chain texture,
    * inside the renderer viewport. The first blit of a frame replaces the whole
    * texture (`beginPresentationWrite` of the render window), so the area
-   * outside every renderer viewport is transparent. To give it a color, add a
-   * renderer on layer 0 that covers the window, drawn first, with that
-   * background, as in VTK.
+   * outside every renderer viewport is transparent, unless an earlier pass
+   * drew on it. To give it a color, add a renderer on layer 0 that covers the
+   * window, drawn first, with that background, as in VTK.
+   *
+   * One blit shows all the renderers that share the color texture. A
+   * `finalPass` of your own is called after every renderer, and so is this one
+   * when you set an opaque pass.
    *
    * @param {vtkWebGPURenderWindow} viewNode The render window view node.
    * @param {vtkWebGPURenderer} renNode The renderer view node, used for its
@@ -166,7 +197,9 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
 
   /**
    * Create the render encoder, sampler and full screen quad the final blit is
-   * drawn with.
+   * drawn with. A subclass can change them after it called this method. Other
+   * pipeline settings and another fragment shader need a pipeline hash of their
+   * own.
    *
    * @param {vtkWebGPURenderWindow} viewNode The render window view node.
    */
@@ -248,13 +281,13 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
    * Set the opaque pass. Do not replace it while a frame is drawn, because its
    * color texture holds the renderers drawn so far.
    *
-   * The forward pass calls `setPreserveMultisampledColor` and `setClearColor` of
-   * this pass for every renderer, so values that you set have no effect. A pass of
-   * your own that does not follow them can show an earlier frame, or blend the
-   * renderers below twice. With more than one sample, it can also lose the opaque
-   * image.
+   * The forward pass calls `setPreserveMultisampledColor` and `setClearColor`
+   * of this pass for every renderer, so values that you set have no effect. A
+   * pass of your own that does not follow them can show an earlier frame, or
+   * blend the renderers below twice. With more than one sample, it can also
+   * lose the opaque image.
    */
-  setOpaquePass(opaquePass: vtkWebGPUOpaquePass): boolean;
+  setOpaquePass(opaquePass: WebGPUOpaquePass): boolean;
 
   /**
    * Get the translucent pass, or `null` while no renderer has held any
@@ -276,7 +309,7 @@ export interface vtkWebGPUForwardPass extends vtkRenderPass {
   /**
    * Set the volume pass.
    */
-  setVolumePass(volumePass: vtkWebGPUVolumePass): boolean;
+  setVolumePass(volumePass: WebGPUVolumePass): boolean;
 }
 
 /**
