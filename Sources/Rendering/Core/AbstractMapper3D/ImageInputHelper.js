@@ -30,19 +30,21 @@ export function getImages(mapper) {
 }
 
 /**
- * The image that gives a mapper its bounds: the first one with scalars, which
- * also defines the geometry when rendering, or the first one with points until
- * scalars arrive.
+ * The image that gives a mapper its bounds: the one of the first port, which
+ * can still wait for its scalars. When that one is missing or has no points,
+ * it is the first one with scalars, or else the first one with points.
  */
 export function getGeometryImage(mapper) {
   const numberOfInputs = mapper.getNumberOfInputPorts();
   let imageWithPoints = null;
   for (let port = 0; port < numberOfInputs; ++port) {
     const image = mapper.getInputData(port);
-    if (hasScalars(image)) {
+    const hasPoints =
+      image && !image.isDeleted() && image.getNumberOfPoints() > 0;
+    if (hasScalars(image) || (port === 0 && hasPoints)) {
       return image;
     }
-    if (image && !image.isDeleted() && image.getNumberOfPoints() > 0) {
+    if (hasPoints) {
       imageWithPoints ??= image;
     }
   }

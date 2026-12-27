@@ -24,9 +24,9 @@ export interface vtkImageResliceMapper
   extends vtkAbstractImageMapper, CoincidentTopologyHelper {
   /**
    * Get the bounds for this mapper as [xmin, xmax, ymin, ymax,zmin, zmax].
-   * They are those of the slice polydata, or else of the first image with point
-   * scalars cut by the slice plane. Until scalars arrive, the first image with
-   * points is used.
+   * They are those of the slice polydata, or else of the first input image cut
+   * by the slice plane. When that image is missing or has no points, the first
+   * image with point scalars is used, or else the first one with points.
    * @return {Bounds} The bounds for the mapper.
    */
   getBounds(): Bounds;
