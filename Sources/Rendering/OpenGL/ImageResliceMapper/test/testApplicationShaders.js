@@ -12,6 +12,7 @@ import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMap
 import { SlabTypes } from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper/Constants';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkOpenGLImageResliceMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageResliceMapper';
+import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 
 const SIZE = 16;
@@ -90,6 +91,93 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       return readCenterPixel(scene.view)[0];
     });
     expect(levels).toEqual([51, 102, 255]);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'removed shader replacements are gone when the slab changes too',
+  () => {
+    const scene = createScene();
+    const { mapper } = addSlice(scene, { slabThickness: 4 });
+    scene.renderer.resetCamera();
+    const draw = () => {
+      scene.renderWindow.render();
+      return readCenterPixel(scene.view)[0];
+    };
+    mapper.setViewSpecificProperties({
+      OpenGL: {
+        ShaderReplacements: [
+          {
+            shaderType: 'Fragment',
+            originalValue: IMPLEMENTATION,
+            replaceFirst: false,
+            replacementValue: 'gl_FragData[0] = vec4(1.0);',
+            replaceAll: false,
+          },
+        ],
+      },
+    });
+    expect(draw()).toBe(255);
+    mapper.setViewSpecificProperties({});
+    mapper.setSlabThickness(6);
+    expect(draw()).toBe(50);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'a render pass can write the slab type into the shader',
+  () => {
+    const scene = createScene();
+    const { actor, mapper } = addSlice(scene, { slabThickness: 4 });
+    actor.getProperty().setOpacity(0.5);
+    scene.renderer.resetCamera();
+    const replace = (shaders) => {
+      shaders.Fragment = shaders.Fragment.replace(
+        IMPLEMENTATION,
+        `gl_FragData[0] = vec4(vec3(${mapper.getSlabType()}.0 / 5.0), 1.0);`
+      );
+    };
+    const pass = macro.newInstance((publicAPI, model, initialValues) => {
+      vtkRenderPass.extend(publicAPI, model, initialValues);
+      publicAPI.getShaderReplacement = () => replace;
+      publicAPI.incrementOpaqueActorCount = () => {};
+      publicAPI.incrementTranslucentActorCount = () => {};
+      publicAPI.traverse = (view) =>
+        ['buildPass', 'cameraPass', 'translucentPass'].forEach((operation) => {
+          publicAPI.setCurrentOperation(operation);
+          view.traverse(publicAPI);
+        });
+    })();
+    scene.view.setRenderPasses([scene.gc.registerResource(pass)]);
+    const levels = [0, 1, 3].map((slabType) => {
+      mapper.setSlabType(slabType);
+      scene.renderWindow.render();
+      return readCenterPixel(scene.view)[0];
+    });
+    expect(levels).toEqual([0, 51, 153]);
+  }
+);
+
+it
+  .skipIf(__VTK_TEST_NO_WEBGL__)
+  .each(['applyShaderReplacements', 'replaceShaderCoincidentOffset'])(
+  'a subclass can change the texture read in %s',
+  (method) => {
+    useOwnMapper((publicAPI) => {
+      const superMethod = publicAPI[method];
+      publicAPI[method] = (shaders, ...rest) => {
+        superMethod(shaders, ...rest);
+        shaders.Fragment = shaders.Fragment.replace(
+          'return texture(volumeTexture[0], tc0);',
+          'return 1.0 - texture(volumeTexture[0], tc0);'
+        );
+      };
+    });
+    const scene = createScene();
+    addSlice(scene);
+    scene.renderer.resetCamera();
+    scene.renderWindow.render();
+    expect(readCenterPixel(scene.view)[0]).toBe(205);
   }
 );
 
