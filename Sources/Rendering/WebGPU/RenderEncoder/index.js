@@ -21,7 +21,7 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   model.classHierarchy.push('vtkWebGPURenderEncoder');
 
   publicAPI.begin = (encoder) => {
-    model._drawCallbacks = [];
+    model.drawCallbacks = [];
     const timestampWrites = getTimestampWrites(encoder, model.label);
     model.handle = encoder.beginRenderPass(
       timestampWrites
@@ -35,8 +35,8 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
 
   publicAPI.end = () => {
     // loop over registered pipelines and their callbacks
-    for (let i = 0; i < model._drawCallbacks.length; i++) {
-      const pStruct = model._drawCallbacks[i];
+    for (let i = 0; i < model.drawCallbacks.length; i++) {
+      const pStruct = model.drawCallbacks[i];
       const pl = pStruct.pipeline;
 
       publicAPI.setPipeline(pl);
@@ -168,14 +168,14 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   // register pipeline callbacks from a mapper
   publicAPI.registerDrawCallback = (pipeline, cb) => {
     // if there is a matching pipeline just add the cb
-    for (let i = 0; i < model._drawCallbacks.length; i++) {
-      if (model._drawCallbacks[i].pipeline === pipeline) {
-        model._drawCallbacks[i].callbacks.push(cb);
+    for (let i = 0; i < model.drawCallbacks.length; i++) {
+      if (model.drawCallbacks[i].pipeline === pipeline) {
+        model.drawCallbacks[i].callbacks.push(cb);
         return;
       }
     }
 
-    model._drawCallbacks.push({ pipeline, callbacks: [cb] });
+    model.drawCallbacks.push({ pipeline, callbacks: [cb] });
   };
 
   // simple forwarders
@@ -204,6 +204,12 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   // Build VTK API
   macro.obj(publicAPI, model);
+
+  // Not enumerable, because the state cannot contain live pipelines.
+  Object.defineProperty(model, 'drawCallbacks', {
+    enumerable: false,
+    writable: true,
+  });
 
   model.description = {
     colorAttachments: [

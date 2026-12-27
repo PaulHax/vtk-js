@@ -142,15 +142,15 @@ function vtkWebGPUDevice(publicAPI, model) {
   };
 
   publicAPI.getPipeline = (hash) => {
-    if (hash in model._pipelines) {
-      return model._pipelines[hash];
+    if (hash in model.pipelines) {
+      return model.pipelines[hash];
     }
     return null;
   };
 
   publicAPI.createPipeline = (hash, pipeline) => {
     pipeline.initialize(publicAPI, hash);
-    model._pipelines[hash] = pipeline;
+    model.pipelines[hash] = pipeline;
   };
 
   publicAPI.onSubmittedWorkDone = () =>
@@ -234,7 +234,12 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.textureManager = vtkWebGPUTextureManager.newInstance();
   model.textureManager.setDevice(publicAPI);
 
-  model._pipelines = {};
+  // Not enumerable, because the state cannot contain live pipelines.
+  Object.defineProperty(model, 'pipelines', {
+    enumerable: false,
+    value: {},
+    writable: true,
+  });
 
   model.afterSubmitCallbacks = [];
 

@@ -35,6 +35,10 @@ export type WebGPUDeviceLostEvent = {
 
 export interface IWebGPUDeviceInitialValues {
   handle?: GPUDevice;
+  /**
+   * @deprecated This has no effect. A device starts without pipelines.
+   */
+  pipelines?: Record<string, unknown>;
   shaderCache?: unknown;
   bindGroupLayouts?: unknown[];
   bufferManager?: vtkWebGPUBufferManager;
