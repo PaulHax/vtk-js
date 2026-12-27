@@ -211,26 +211,6 @@ function vtkTexture(publicAPI, model) {
     return false;
   }
 
-  function clearImageSourcesForPipeline(source) {
-    if (source === null) {
-      return false;
-    }
-    const hadSource =
-      model.image !== null ||
-      model.canvas !== null ||
-      model.jsImageData !== null ||
-      model.imageBitmap !== null ||
-      model.compressedData !== null;
-    clearPendingImageListener();
-    model.image = null;
-    model.canvas = null;
-    model.jsImageData = null;
-    model.imageBitmap = null;
-    model.compressedData = null;
-    model.imageLoaded = false;
-    return hadSource;
-  }
-
   publicAPI.imageLoaded = () => {
     model.image.removeEventListener('load', publicAPI.imageLoaded);
     model.imageLoaded = true;
@@ -309,78 +289,46 @@ function vtkTexture(publicAPI, model) {
     if (image !== null) {
       publicAPI.setInputData(null);
       publicAPI.setInputConnection(null);
-      clearPendingImageListener();
       model.canvas = null;
       model.jsImageData = null;
       model.imageBitmap = null;
       clearCompressedDataForSource(image);
     }
 
+    clearPendingImageListener();
     model.image = image;
     model.imageLoaded = false;
 
-    if (image.complete) {
+    if (image?.complete) {
       publicAPI.imageLoaded();
     } else {
-      image.addEventListener('load', publicAPI.imageLoaded);
+      image?.addEventListener('load', publicAPI.imageLoaded);
     }
 
     publicAPI.modified();
   };
 
-  const setInputData = publicAPI.setInputData;
-  publicAPI.setInputData = (data, port = 0) => {
-    const validPort = Number.isInteger(port) && port >= 0;
-    if (!validPort) {
-      return;
-    }
-    if (
-      data !== null &&
-      !publicAPI.isDeleted() &&
-      port < model.numberOfInputs
-    ) {
-      clearImageSourcesForPipeline(data);
-    }
-    setInputData(data, port);
-  };
-
-  const setInputConnection = publicAPI.setInputConnection;
-  publicAPI.setInputConnection = (connection, port = 0) => {
-    const validPort = Number.isInteger(port) && port >= 0;
-    if (!validPort) {
-      return;
-    }
-    const cleared =
-      connection !== null &&
-      !publicAPI.isDeleted() &&
-      port < model.numberOfInputs
-        ? clearImageSourcesForPipeline(connection)
-        : false;
-    setInputConnection(connection, port);
-    if (cleared) {
-      publicAPI.modified();
-    }
-  };
-
-  function getPortToFill() {
-    let port = model.numberOfInputs;
-    while (
-      port &&
-      !model.inputData[port - 1] &&
-      !model.inputConnection[port - 1]
-    ) {
-      port -= 1;
-    }
-    if (port === model.numberOfInputs) {
-      model.numberOfInputs += 1;
-    }
-    return port;
-  }
-
-  publicAPI.addInputData = (data) =>
-    publicAPI.setInputData(data, getPortToFill());
-  publicAPI.addInputConnection = (connection) =>
-    publicAPI.setInputConnection(connection, getPortToFill());
+  // The other sources stay for the time that the input has no data.
+  [
+    'setInputData',
+    'addInputData',
+    'setInputConnection',
+    'addInputConnection',
+  ].forEach((name) => {
+    const setInput = publicAPI[name];
+    publicAPI[name] = (input, ...port) => {
+      setInput(input, ...port);
+      const inputs = [model.inputData, model.inputConnection];
+      if (
+        input &&
+        model.compressedData &&
+        inputs.some((ports) => ports.includes(input))
+      ) {
+        model.compressedData = null;
+        publicAPI.modified();
+      }
+    };
+  });
 
   publicAPI.hasCompressedData = () => model.compressedData !== null;
 

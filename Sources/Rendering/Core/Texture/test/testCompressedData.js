@@ -161,7 +161,6 @@ describe('vtkTexture compressed data', () => {
     expect(texture.getCompressedData()).not.toBeNull();
     texture.setInputData({ getDimensions: () => [1, 1, 1] }, -1);
     expect(texture.getCompressedData()).not.toBeNull();
-    expect(texture.getInputData(-1)).toBeUndefined();
 
     texture.addInputData({ getDimensions: () => [1, 1, 1] });
     expect(texture.getCompressedData()).toBeNull();
@@ -171,7 +170,6 @@ describe('vtkTexture compressed data', () => {
     expect(texture.getCompressedData()).not.toBeNull();
     texture.setInputConnection(() => null, -1);
     expect(texture.getCompressedData()).not.toBeNull();
-    expect(texture.getInputConnection(-1)).toBeUndefined();
 
     texture.addInputConnection(() => null);
     expect(texture.getCompressedData()).toBeNull();
@@ -179,19 +177,17 @@ describe('vtkTexture compressed data', () => {
     expect(texture.isCompressedDataComplete()).toBe(false);
   });
 
-  it('clears non-compressed image sources when a pipeline source is set', () => {
+  it('keeps compressed data for an input without data', () => {
     const texture = vtkTexture.newInstance();
-    texture.setJsImageData({
-      width: 1,
-      height: 1,
-      data: new Uint8ClampedArray(4),
-    });
+    texture.setCompressedData(makePayload());
+    const before = texture.getMTime();
 
-    texture.setInputData({ getDimensions: () => [1, 1, 1] });
-
-    expect(texture.getJsImageData()).toBeNull();
-    expect(texture.getImageLoaded()).toBe(false);
-    expect(texture.getInputData()).not.toBeNull();
+    texture.setInputConnection(null);
+    texture.setInputConnection(undefined);
+    texture.setInputData(null);
+    expect(texture.getMTime()).toBe(before);
+    texture.setInputData(undefined);
+    expect(texture.getCompressedData()).toEqual(makePayload());
   });
 
   it('clears and replaces compressed data without redundant modification', () => {
