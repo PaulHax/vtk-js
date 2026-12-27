@@ -468,9 +468,6 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     if (actor.getProperty().getLineWidth() <= 1.0) {
       return false;
     }
-    if (model.primitiveType === PrimitiveTypes.Points) {
-      return false;
-    }
     if (
       model.primitiveType === PrimitiveTypes.Triangles ||
       model.primitiveType === PrimitiveTypes.TriangleStrips

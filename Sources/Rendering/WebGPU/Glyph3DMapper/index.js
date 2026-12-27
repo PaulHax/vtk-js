@@ -1,4 +1,5 @@
 import * as macro from 'vtk.js/Sources/macros';
+import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
 import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper';
 import vtkWebGPUPolyDataMapper from 'vtk.js/Sources/Rendering/WebGPU/PolyDataMapper';
 import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffer';
@@ -7,6 +8,8 @@ import { wideLineOffset } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/
 import { getClipPlaneShaderChecks } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/ClippingPlanes';
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
 import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
+
+const { PrimitiveTypes } = vtkWebGPUBufferManager;
 
 function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
   // Set our className
@@ -17,6 +20,10 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
   publicAPI.setGlyphInstances = (val) => {
     model.glyphInstances = val;
   };
+
+  // A vertex cell of a glyph is one pixel with any line width.
+  publicAPI.haveWideLines = () =>
+    model.primitiveType !== PrimitiveTypes.Points && superClass.haveWideLines();
 
   publicAPI.computePipelineHash = () => {
     superClass.computePipelineHash();

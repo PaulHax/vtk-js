@@ -61,6 +61,8 @@ async function draw(gc, actor) {
 it.skipIf(!__VTK_TEST_WEBGPU__).each([
   [
     'meshes',
+    'a cross of lines',
+    9,
     (gc) => {
       const mapper = vtkMapper.newInstance();
       mapper.setInputData(
@@ -73,6 +75,8 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
   ],
   [
     'glyphs',
+    'one pixel',
+    1,
     (gc) => {
       const mapper = vtkGlyph3DMapper.newInstance();
       mapper.setInputData(
@@ -85,8 +89,8 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
     },
   ],
 ])(
-  'WebGPU %s draw each vertex cell as one pixel with a wide line width',
-  async (_name, createMapper) => {
+  'WebGPU %s draw each vertex cell as %s with a wide line width',
+  async (_name, _shape, pixels, createMapper) => {
     const gc = testUtils.createGarbageCollector();
     const actor = gc.registerResource(vtkActor.newInstance());
     actor.setMapper(gc.registerResource(createMapper(gc)));
@@ -94,7 +98,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
     actor.getProperty().setLineWidth(5);
 
     const count = await draw(gc, actor);
-    expect(count(RED)).toBe(2);
+    expect(count(RED)).toBe(2 * pixels);
   }
 );
 
