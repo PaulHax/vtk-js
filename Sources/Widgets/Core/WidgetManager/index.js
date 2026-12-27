@@ -398,57 +398,73 @@ function vtkWidgetManager(publicAPI, model) {
     return w;
   };
 
-  // Deletes view widgets that have already left model.widgets, which the end of
-  // an animation updates.
-  function removeWidgetsInternal(viewWidgets) {
-    // the steps below render, so what is removed leaves the view first
-    if (model._renderer && !model._renderer.isDeleted()) {
-      viewWidgets.forEach((w) => model._renderer.removeActor(w));
-    }
-
-    // They also run application callbacks. One that throws must not keep the
-    // other widgets alive, so its error waits until they are gone.
+  // A removal runs application callbacks. One that throws must not keep the
+  // other widgets alive, so its error waits until they are gone.
+  function runAll(steps) {
     const errors = [];
-    const attempt = (step) => {
+    steps.forEach((step) => {
       try {
         step();
       } catch (error) {
         errors.push(error);
       }
-    };
-
-    const focused = model.widgetInFocus;
-    if (focused && !model.widgets.includes(focused)) {
-      model.widgetInFocus = null;
-      if (!focused.isDeleted()) {
-        attempt(focused.loseFocus);
-      }
-    }
-    viewWidgets.forEach((w) => {
-      if (!w.isDeleted()) {
-        attempt(w.delete);
-      }
     });
-    if (!tearingDown) {
-      attempt(model._interactor.render);
-      attempt(publicAPI.renderWidgets);
-    }
-
     if (errors.length) {
       throw errors[0];
     }
   }
 
-  publicAPI.removeWidgets = () => {
+  function endFocus(viewWidget) {
+    if (viewWidget && model.widgetInFocus === viewWidget) {
+      model.widgetInFocus = null;
+      if (!viewWidget.isDeleted()) {
+        viewWidget.loseFocus();
+      }
+    }
+  }
+
+  // Expects widgets that have left model.widgets, which the end of an animation
+  // updates.
+  function deleteViewWidgets(viewWidgets) {
+    // deleting one can render, so all of them leave the view first
+    if (model._renderer && !model._renderer.isDeleted()) {
+      viewWidgets.forEach((w) => model._renderer.removeActor(w));
+    }
+    runAll(
+      viewWidgets.map((w) => () => {
+        if (!w.isDeleted()) {
+          w.delete();
+        }
+      })
+    );
+  }
+
+  function deleteAllViewWidgets() {
     const viewWidgets = model.widgets;
     model.widgets = [];
-    removeWidgetsInternal(viewWidgets);
+    model.widgetInFocus = null;
+    deleteViewWidgets(viewWidgets);
+  }
+
+  publicAPI.removeWidgets = () => {
+    runAll([
+      deleteAllViewWidgets,
+      model._interactor.render,
+      publicAPI.renderWidgets,
+    ]);
   };
 
   publicAPI.removeWidget = (widget) => {
-    const index = model.widgets.indexOf(getViewWidget(widget));
+    const viewWidget = getViewWidget(widget);
+    const index = model.widgets.indexOf(viewWidget);
     if (index !== -1) {
-      removeWidgetsInternal(model.widgets.splice(index, 1));
+      model.widgets.splice(index, 1);
+      runAll([
+        () => endFocus(viewWidget),
+        () => deleteViewWidgets([viewWidget]),
+        model._interactor.render,
+        publicAPI.renderWidgets,
+      ]);
     }
   };
 
@@ -545,8 +561,17 @@ function vtkWidgetManager(publicAPI, model) {
     while (subscriptions.length) {
       subscriptions.pop().unsubscribe();
     }
+    const focused = model.widgetInFocus;
     try {
-      publicAPI.removeWidgets();
+      endFocus(focused);
+    } catch {
+      // losing the focus renders, and the view can already be gone
+    }
+    try {
+      runAll([
+        () => focused && model._interactor?.cancelAnimation(focused, true),
+        deleteAllViewWidgets,
+      ]);
     } finally {
       // the selector owns GPU objects, so it is freed even when a widget
       // failed to tear down, which also leaves the manager deletable
