@@ -620,8 +620,14 @@ describe('compressed textures on a real context', () => {
       onTestFinished(() => gc.releaseResources());
       const { view } = createTrackedRenderView(gc);
       const gl = view.getContext();
+      // Browsers may report the levels of immutable storage clamped to those it
+      // has, so the texture is resizable.
       const texture = gc.registerResource(
-        vtkOpenGLTexture.newInstance({ baseLevel: 1, maxLevel: 2 })
+        vtkOpenGLTexture.newInstance({
+          baseLevel: 1,
+          maxLevel: 2,
+          resizable: true,
+        })
       );
       texture.setOpenGLRenderWindow(view);
       const getLevels = () => {
