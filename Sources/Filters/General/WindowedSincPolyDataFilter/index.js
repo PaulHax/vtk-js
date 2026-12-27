@@ -2,6 +2,7 @@ import macro from 'vtk.js/Sources/macros';
 
 import vtkBoundingBox from 'vtk.js/Sources/Common/DataModel/BoundingBox';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkDataSetAttributes from 'vtk.js/Sources/Common/DataModel/DataSetAttributes';
 import vtkMath from 'vtk.js/Sources/Common/Core/Math/index';
 import vtkPoints from 'vtk.js/Sources/Common/Core/Points';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
@@ -626,9 +627,14 @@ function vtkWindowedSincPolyDataFilter(publicAPI, model) {
       macro.initializeOutputData(outData[0], inData) ||
       vtkPolyData.newInstance();
 
-    output.getPointData().passData(input.getPointData());
-    output.getCellData().passData(input.getCellData());
-    output.getFieldData().passData(input.getFieldData());
+    output.setPointData(input.getPointData());
+    if (model.generateErrorScalars || model.generateErrorVectors) {
+      // The arrays of the errors belong to the output only
+      output.setPointData(vtkDataSetAttributes.newInstance());
+      output.getPointData().passData(input.getPointData());
+    }
+    output.setCellData(input.getCellData());
+    output.setFieldData(input.getFieldData());
 
     const outputPoints = publicAPI.vtkWindowedSincPolyDataFilterExecute(
       input.getPoints(),
