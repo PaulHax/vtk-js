@@ -1243,7 +1243,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       return;
     }
     releaseRenderPassResources(viewNode.getRenderPasses(), viewNode);
-    viewNode.getSelector().releaseGraphicsResources();
+    viewNode.getSelector()?.releaseGraphicsResources?.();
     viewNode.getChildrenByReference().forEach(releaseRenderWindowResources);
   }
 
@@ -1269,8 +1269,9 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
       releaseRenderPassResources(model.renderPasses);
       // The context goes on after this window when a host owns it
       if (canReachGLContext()) {
+        // An application can go on using the selector with another view
         if (model._ownsSelector) {
-          model.selector.delete();
+          model.selector.releaseGraphicsResources();
         }
         model.shaderCache.releaseGraphicsResources(publicAPI);
       }
