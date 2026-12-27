@@ -1,6 +1,7 @@
 import macro from 'vtk.js/Sources/macros';
 import vtkMath from 'vtk.js/Sources/Common/Core/Math';
 import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper';
+import { rememberDrawingParts } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import vtkWebGPUPolyDataMapper from 'vtk.js/Sources/Rendering/WebGPU/PolyDataMapper';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
 
@@ -358,6 +359,8 @@ function extendCellArray(publicAPI, model, initialValues = {}) {
   model.cutConeAxis4 = [1.0, 0.0, 0.0, 0.0];
 
   vtkWebGPUCutterCellArrayMapper(publicAPI, model);
+
+  rememberDrawingParts(publicAPI, model);
 }
 
 const newCellArrayInstance = macro.newInstance(

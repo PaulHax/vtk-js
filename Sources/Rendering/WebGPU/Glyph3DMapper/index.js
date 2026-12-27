@@ -1,6 +1,7 @@
 import * as macro from 'vtk.js/Sources/macros';
 import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
 import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper';
+import { rememberDrawingParts } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import vtkWebGPUPolyDataMapper from 'vtk.js/Sources/Rendering/WebGPU/PolyDataMapper';
 import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffer';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
@@ -21,9 +22,13 @@ function vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model) {
     model.glyphInstances = val;
   };
 
-  // A vertex cell of a glyph is one pixel with any line width.
+  // A vertex cell of a glyph is one pixel with any line width. The copies of a
+  // wide line count in the instance index, which shaders of an application use
+  // as the index of the glyph, so these draw thin lines.
   publicAPI.haveWideLines = () =>
-    model.primitiveType !== PrimitiveTypes.Points && superClass.haveWideLines();
+    model.primitiveType !== PrimitiveTypes.Points &&
+    superClass.haveWideLines() &&
+    !publicAPI.isCustomized();
 
   publicAPI.updateBuffers = () => {
     superClass.updateBuffers();
@@ -185,6 +190,8 @@ export function caExtend(publicAPI, model, initialValues = {}) {
 
   // Object methods
   vtkWebGPUGlyph3DCellArrayMapper(publicAPI, model);
+
+  rememberDrawingParts(publicAPI, model);
 }
 
 const caNewInstance = macro.newInstance(

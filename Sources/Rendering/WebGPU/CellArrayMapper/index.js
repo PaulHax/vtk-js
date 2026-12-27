@@ -15,7 +15,11 @@ import vtkWebGPUTypes from 'vtk.js/Sources/Rendering/WebGPU/Types';
 import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Context';
 import { getSkinningData } from 'vtk.js/Sources/Common/Core/AnimationMixer';
 import { UV_TRANSFORM_KEYS } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Constants';
-import { getMaterialFeatureFlags } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
+import {
+  getMaterialFeatureFlags,
+  isCustomized,
+  rememberDrawingParts,
+} from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import {
   vtkWebGPUPolyDataVS,
   vtkWebGPUPolyDataFS,
@@ -762,6 +766,8 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
 
   publicAPI.getTopologyFromUsage = (usage) => getTopologyFromUsageHelper(usage);
 
+  publicAPI.isCustomized = () => isCustomized(publicAPI, model);
+
   publicAPI.buildVertexInput = () => {
     buildVertexInputHelper(publicAPI, model);
   };
@@ -1155,6 +1161,8 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   // Object methods
   vtkWebGPUCellArrayMapper(publicAPI, model);
+
+  rememberDrawingParts(publicAPI, model);
 }
 
 // ----------------------------------------------------------------------------

@@ -88,6 +88,14 @@ export interface vtkWebGPUCellArrayMapper extends vtkWebGPUSimpleMapper {
   haveWideLines(): boolean;
 
   /**
+   * Whether an application changed how this mapper packs or draws its
+   * vertices: updateBuffers(), buildVertexInput(), a shader template, a shader
+   * replacement or generateShaderDescriptions(). Glyphs of such a mapper have
+   * thin lines.
+   */
+  isCustomized(): boolean;
+
+  /**
    * Get the cull mode from the front and back face culling flags of the
    * actor's property.
    */

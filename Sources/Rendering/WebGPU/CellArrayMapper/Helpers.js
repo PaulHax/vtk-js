@@ -91,6 +91,36 @@ export function getTCoordDimension(components) {
   return { 1: '2d', 2: '2d', 3: '3d' }[components];
 }
 
+// What decides how a cell array mapper packs and draws its vertices
+function getDrawingParts(publicAPI, model) {
+  return [
+    publicAPI.updateBuffers,
+    publicAPI.buildVertexInput,
+    publicAPI.generateShaderDescriptions,
+    publicAPI.replaceShaderIOStructs,
+    model.vertexShaderTemplate,
+    model.fragmentShaderTemplate,
+    ...model.shaderReplacements.values(),
+  ];
+}
+
+/**
+ * Remember how a class of the toolkit draws. Every such class calls this at the
+ * end of its extend(), so that isCustomized() finds what an application changes
+ * after that.
+ */
+export function rememberDrawingParts(publicAPI, model) {
+  model._toolkitParts = getDrawingParts(publicAPI, model);
+}
+
+export function isCustomized(publicAPI, model) {
+  const parts = getDrawingParts(publicAPI, model);
+  return (
+    parts.length !== model._toolkitParts.length ||
+    parts.some((part, i) => part !== model._toolkitParts[i])
+  );
+}
+
 export default {
   getMaterialFeatureFlags,
   getUV,
