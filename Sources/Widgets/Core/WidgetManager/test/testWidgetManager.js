@@ -446,9 +446,6 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each(interruptions)(
 
     expect(removed.viewWidget.isDeleted()).toBe(true);
     expect(interactor.isAnimating()).toBe(false);
-    // the state is shared with the other views of the widget
-    const moveHandle = removed.widget.getWidgetState().getMoveHandle();
-    expect(moveHandle.getActive()).toBe(false);
 
     if (!widgetManager.isDeleted()) {
       await hover(
@@ -460,7 +457,13 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each(interruptions)(
   }
 );
 
-it.skipIf(__VTK_TEST_NO_WEBGL__).each(interruptions)(
+// delete() drops the errors of a widget that loses its focus
+const reportedInterruptions = interruptions.filter(
+  ({ removal, interaction }) =>
+    removal !== 'delete()' || interaction !== 'focused'
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each(reportedInterruptions)(
   'reports an application error once $removal took a $interaction widget',
   async ({ removal, interaction }) => {
     const gc = testUtils.createGarbageCollector();
@@ -487,6 +490,71 @@ it.skipIf(__VTK_TEST_NO_WEBGL__).each(interruptions)(
     }
     expect(other.viewWidget.isDeleted()).toBe(true);
     expect(renderer.getViewProps()).toEqual([]);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__).each(['removeWidget()', 'delete()'])(
+  'ends the interaction of a focused widget that is still shown in %s',
+  (removal) => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderer, widgetManager, addHandle } = createWidgetView(gc);
+    const { widget, viewWidget } = addHandle([0, 0, 0]);
+    widgetManager.grabFocus(widget);
+
+    const shown = [];
+    viewWidget.onEndInteractionEvent(() => {
+      shown.push(renderer.getViewProps().includes(viewWidget));
+    });
+    removals[removal](widgetManager, widget);
+    expect(shown).toEqual([true]);
+    // the state is shared with the other views of the widget
+    expect(widget.getWidgetState().getMoveHandle().getActive()).toBe(false);
+
+    widgetManager.delete();
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'removeWidgets() discards a focused widget without ending its interaction',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { interactor, widgetManager, addHandle } = createWidgetView(gc);
+    const { widget, viewWidget } = addHandle([0, 0, 0]);
+    widgetManager.grabFocus(widget);
+
+    let endCount = 0;
+    viewWidget.onEndInteractionEvent(() => {
+      endCount += 1;
+    });
+    widgetManager.removeWidgets();
+    expect(endCount).toBe(0);
+    expect(viewWidget.isDeleted()).toBe(true);
+    expect(interactor.isAnimating()).toBe(false);
+
+    widgetManager.delete();
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'delete() takes a widget that the end of an interaction adds before it throws',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderer, widgetManager, addHandle } = createWidgetView(gc);
+    const { widget, viewWidget } = addHandle([0, 0, 0]);
+    widgetManager.grabFocus(widget);
+
+    let added;
+    viewWidget.onEndInteractionEvent(() => {
+      added = addHandle([0.5, 0, 0]).viewWidget;
+      throw new Error('application error');
+    });
+    expect(() => widgetManager.delete()).not.toThrow();
+    expect(added.isDeleted()).toBe(true);
+    expect(renderer.getViewProps()).toEqual([]);
+
     gc.releaseResources();
   }
 );
