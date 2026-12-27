@@ -72,6 +72,9 @@ const DRAWING_METHODS = [
   'replaceShaderValues',
   'replaceShaderTCoord',
   'replaceShaderPositionVC',
+  'replaceShaderCoincidentOffset',
+  'getReplacedShaderTemplate',
+  'applyShaderReplacements',
   'updateShaders',
   'setMapperShaderParameters',
   'setCameraShaderParameters',
@@ -102,10 +105,17 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
 
   let lastImages = [];
 
-  // Whether an application changes the shaders, with replacements or a subclass
+  // Whether an application changes the shaders, with replacements, a render pass
+  // or a subclass
   const isCustomized = () =>
     !!model.renderable.getViewSpecificProperties().OpenGL ||
+    (!!model.currentRenderPass?.getShaderReplacement() &&
+      !model.currentRenderPass.isA?.(
+        'vtkOpenGLOrderIndependentTranslucentPass'
+      )) ||
     DRAWING_METHODS.some((name) => publicAPI[name] !== model._ownMethods[name]);
+
+  let wasCustomized = false;
 
   // Associate a reference counter to each graphics resource
   const graphicsResourceReferenceCount = new Map();
@@ -1114,12 +1124,12 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     const numValidInputs = model.currentValidInputs?.length ?? 0;
 
     // The toolkit's shader reads the slab from uniforms, but that of an
-    // application can contain its values.
+    // application can contain its values, also when it was the last one.
     const slabThickness = model.renderable.getSlabThickness();
     const slabType = model.renderable.getSlabType();
     const slabTrapezoid = model.renderable.getSlabTrapezoidIntegration();
     if (
-      isCustomized() &&
+      (isCustomized() || wasCustomized) &&
       (model.lastSlabThickness !== slabThickness ||
         model.lastSlabType !== slabType ||
         model.lastSlabTrapezoidIntegration !== slabTrapezoid)
@@ -1150,6 +1160,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       model.lastUseLabelOutline = useLabelOutline;
       model.lastNumValidInputs = numValidInputs;
       model.lastUseSlab = useSlab;
+      wasCustomized = isCustomized();
       return true;
     }
 
