@@ -531,9 +531,13 @@ function vtkScalarsToColors(publicAPI, model) {
       if (numberOfComponents === 3 || numberOfComponents === 1) {
         return model.alpha >= 1.0;
       }
-      // otherwise look at the range of the alpha channel
-      const range = scalars.getRange(numberOfComponents - 1);
-      return range[0] === 255;
+      // otherwise look at the smallest alpha
+      const [alpha] = scalars.getRange(numberOfComponents - 1);
+      return [VtkDataTypes.FLOAT, VtkDataTypes.DOUBLE].includes(
+        scalars.getDataType()
+      )
+        ? floatColorToUChar(alpha) >= 255
+        : alpha === 255;
     }
 
     return true;
