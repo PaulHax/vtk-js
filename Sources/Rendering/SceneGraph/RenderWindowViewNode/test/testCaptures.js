@@ -160,6 +160,25 @@ itOnEitherAPI(
 );
 
 itOnEitherAPI(
+  'a function that resets the camera keeps its other changes',
+  async ({ renderer, renderWindow, view }) => {
+    const camera = renderer.getActiveCamera();
+    const position = camera.getPosition();
+    const captured = view.captureNextImage('image/png', {
+      size: [60, 40],
+      resetCamera: () => {
+        camera.setPosition(0, 0, 9);
+        camera.setViewAngle(12);
+      },
+    });
+    renderWindow.render();
+    await captured;
+    expect(camera.getPosition()).toEqual(position);
+    expect(camera.getViewAngle()).toBe(12);
+  }
+);
+
+itOnEitherAPI(
   'a capture ends without an image when its view is deleted',
   async ({ view }) => {
     const captures = [
