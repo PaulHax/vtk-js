@@ -9,7 +9,9 @@ import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
 
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 
-import isExactInHalfFloat from './isExactInHalfFloat';
+import isExactInHalfFloat, {
+  isInExactHalfFloatRange,
+} from './isExactInHalfFloat';
 import supportsNorm16Linear from './supportsNorm16Linear';
 import { getCompressedTextureInternalFormat } from './compressedFormats';
 
@@ -341,6 +343,14 @@ function vtkOpenGLTexture(publicAPI, model) {
     }
   };
 
+  ['setMinificationFilter', 'setMagnificationFilter'].forEach((name) => {
+    const superSetFilter = publicAPI[name];
+    publicAPI[name] = (filter) => {
+      model._filterChosen = true;
+      return superSetFilter(filter);
+    };
+  });
+
   const isFilteredLinearly = () =>
     LINEAR_FILTERS.includes(model.minificationFilter) ||
     LINEAR_FILTERS.includes(model.magnificationFilter);
@@ -595,6 +605,15 @@ function vtkOpenGLTexture(publicAPI, model) {
         vtktype,
         numComps
       );
+    }
+
+    // Asking for the extension enables it for the whole context, also for
+    // textures of the application
+    const gl = model.context;
+    if (
+      [gl.R32F, gl.RG32F, gl.RGB32F, gl.RGBA32F].includes(model.internalFormat)
+    ) {
+      gl.getExtension('OES_texture_float_linear');
     }
 
     if (!model.internalFormat) {
@@ -904,6 +923,15 @@ function vtkOpenGLTexture(publicAPI, model) {
 
     const onlyUpdateExtents = !!imageExtents.length;
 
+    // Data that is too short leaves the rest of the texture zero
+    const convertPixels = (values, TypedArray) => {
+      const pixels = new TypedArray(pixCount);
+      pixels.set(
+        values.length > pixCount ? values.subarray(0, pixCount) : values
+      );
+      return pixels;
+    };
+
     // if the opengl data type is float
     // then the data array must be float
     if (
@@ -915,11 +943,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           if (onlyUpdateExtents) {
             pixData.push(readExtents(data[idx], imageExtents, Float32Array));
           } else {
-            const dataArrayToCopy =
-              data[idx].length > pixCount
-                ? data[idx].subarray(0, pixCount)
-                : data[idx];
-            pixData.push(new Float32Array(dataArrayToCopy));
+            pixData.push(convertPixels(data[idx], Float32Array));
           }
         } else {
           pixData.push(null);
@@ -938,11 +962,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           if (onlyUpdateExtents) {
             pixData.push(readExtents(data[idx], imageExtents, Uint8Array));
           } else {
-            const dataArrayToCopy =
-              data[idx].length > pixCount
-                ? data[idx].subarray(0, pixCount)
-                : data[idx];
-            pixData.push(new Uint8Array(dataArrayToCopy));
+            pixData.push(convertPixels(data[idx], Uint8Array));
           }
         } else {
           pixData.push(null);
@@ -1694,8 +1714,13 @@ function vtkOpenGLTexture(publicAPI, model) {
       model.context.getExtension('OES_texture_float_linear') === null;
     // Values beyond the half float range would all clamp to the same value,
     // so they stay float32 and are sampled with nearest filtering instead.
+    // The filter can also be set after the upload, so data that half float
+    // stores well is kept filterable until a filter is chosen.
     const needsFilterableFloat =
-      cannotFilterFloat32 && isFilteredLinearly() && !model._overflowsHalfFloat;
+      cannotFilterFloat32 &&
+      !model._overflowsHalfFloat &&
+      (isFilteredLinearly() ||
+        (!model._filterChosen && isInExactHalfFloatRange(dataArray)));
     const forceHalfFloat =
       cannotFilterFloat32 && (isExactHalfFloat || needsFilterableFloat);
     // Half float over float for 16 bit data, norm16 kept when usable (exact)
@@ -1888,8 +1913,12 @@ function vtkOpenGLTexture(publicAPI, model) {
     // streaming, so check for such a change.
     const allocate = !deepEqual(model._prevTexParams, getTexParams());
     const rebuildEntireTexture = !hasUpdatedExtents || allocate;
-    // Immutable storage can be neither specified again nor redefined
-    if (allocate && model.handle) {
+    // Immutable storage can be neither specified again nor redefined. Other 3D
+    // storage keeps its handle.
+    const isRedefinable =
+      model.handle === model._redefinableHandle &&
+      !useTexStorage(textureDataType);
+    if (allocate && model.handle && !isRedefinable) {
       model.context.deleteTexture(model.handle);
       model.handle = 0;
     }
@@ -1950,6 +1979,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           );
         }
       } else {
+        model._redefinableHandle = model.handle;
         model.context.texImage3D(
           model.target,
           0,
@@ -2179,6 +2209,9 @@ const DEFAULT_VALUES = {
 
 export function extend(publicAPI, model, initialValues = {}) {
   Object.assign(model, DEFAULT_VALUES, initialValues);
+  model._filterChosen = ['minificationFilter', 'magnificationFilter'].some(
+    (name) => name in initialValues
+  );
 
   // Inheritance
   vtkViewNode.extend(publicAPI, model, initialValues);
