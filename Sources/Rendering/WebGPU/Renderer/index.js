@@ -206,11 +206,14 @@ function vtkWebGPURenderer(publicAPI, model) {
       for (let i = 0; i < lights.length; i++) {
         const offset = i * 4;
 
-        if (lights[i].lightTypeIsHeadLight()) {
-          // It is where the camera is, even with a matrix that it got as a
-          // light of another type.
+        if (
+          lights[i].lightTypeIsHeadLight() ||
+          !lights[i].getTransformMatrix()
+        ) {
+          // A headlight is where the camera is, even with a matrix that it got
+          // as a light of another type.
           vec3.copy(position, lights[i].getPosition());
-          vec3.subtract(direction, position, lights[i].getFocalPoint());
+          vec3.negate(direction, lights[i].getDirection());
         } else {
           // The transformed getters return the same vector, so copy the first
           vec3.copy(position, lights[i].getTransformedPosition());

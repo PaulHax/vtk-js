@@ -286,3 +286,27 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     }
   }
 );
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  ['getPosition', { positional: true, coneAngle: 90 }, [0, 0, 4]],
+  ['getDirection', { positional: false }, [0, 0, -1]],
+])(
+  'WebGPU light of an application is placed by its own %s()',
+  async (getter, values, vector) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createScene(gc);
+      const newLight = macro.newInstance((publicAPI, model, initialValues) => {
+        vtkLight.extend(publicAPI, model, initialValues);
+        publicAPI[getter] = () => [...vector];
+      });
+      // Without the getter the light would shine along the plane
+      scene.renderer.addLight(
+        newLight({ ...values, position: [4, 0, 0], focalPoint: [0, 0, 0] })
+      );
+      await expectCenter(scene, WHITE);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
