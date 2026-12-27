@@ -74,8 +74,12 @@ function vtkWebGPUActor(publicAPI, model) {
   // The modified time of the actor and the stabilized center for the distance.
   let distanceTime = 0;
 
+  // An application can replace the build pass or the matrices.
+  const isBuiltHere = () => publicAPI.buildPass === buildPass;
+  const hasOwnMatrices = () => publicAPI.getKeyMatrices !== getKeyMatrices;
+
   // Builds myself.
-  publicAPI.buildPass = (prepass) => {
+  function buildPass(prepass) {
     if (prepass) {
       // View nodes keep their parent for life.
       if (model.contextParent !== model._parent) {
@@ -100,12 +104,13 @@ function vtkWebGPUActor(publicAPI, model) {
       isBuilding = true;
     } else {
       isBuilding = false;
-      if (model.renderable.getNestedVisibility()) {
+      if (model.renderable.getNestedVisibility() && !hasOwnMatrices()) {
         // After the mapper node built, so its input is up to date.
         updateBufferShift();
       }
     }
-  };
+  }
+  publicAPI.buildPass = buildPass;
 
   // render both opaque and translucent actors
   publicAPI.traverseZBufferPass = (renderPass) => {
@@ -186,11 +191,22 @@ function vtkWebGPUActor(publicAPI, model) {
     }
   };
 
-  // The shift changes only in the build pass.
-  publicAPI.getBufferShift = () => {
-    if (isBuilding) {
-      isShiftTakenEarly = true;
+  // The shift changes only in the build pass. A call brings it up to date for a
+  // node that asks while it is built, and when the pass or the matrices are
+  // those of an application.
+  function refreshBufferShift() {
+    isShiftTakenEarly ||= isBuilding;
+    if (isBuilding || !isBuiltHere() || hasOwnMatrices()) {
       updateBufferShift();
+    }
+  }
+
+  publicAPI.getBufferShift = (wgpuRen) => {
+    if (hasOwnMatrices()) {
+      // They can set another shift.
+      publicAPI.getKeyMatrices(wgpuRen);
+    } else {
+      refreshBufferShift();
     }
     return model.bufferShift;
   };
@@ -225,7 +241,7 @@ function vtkWebGPUActor(publicAPI, model) {
   // Whether nodes of the toolkit pack and draw all points. They follow any
   // shift.
   function isDrawnByToolkit(mapper, points) {
-    if (!points || isShiftTakenEarly) {
+    if (!points || isShiftTakenEarly || hasOwnMatrices()) {
       return false;
     }
     const children = mapper.getChildrenByReference();
@@ -343,9 +359,8 @@ function vtkWebGPUActor(publicAPI, model) {
     }
   }
 
-  publicAPI.getKeyMatrices = (wgpuRen) => {
-    // up to date also for a node that asks while it is built
-    publicAPI.getBufferShift();
+  function getKeyMatrices(wgpuRen) {
+    refreshBufferShift();
     // has the actor, the geometry or the stabilization center changed?
     if (
       shiftChanged ||
@@ -400,7 +415,8 @@ function vtkWebGPUActor(publicAPI, model) {
     }
 
     return model.keyMatrices;
-  };
+  }
+  publicAPI.getKeyMatrices = getKeyMatrices;
 }
 
 // ----------------------------------------------------------------------------
