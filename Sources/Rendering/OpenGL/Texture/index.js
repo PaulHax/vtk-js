@@ -67,6 +67,19 @@ function vtkOpenGLTexture(publicAPI, model) {
     };
   }
 
+  // The levels that the texture had before it took those of its data
+  let ownLevels = null;
+
+  function useLevelsOfData(levels) {
+    ownLevels ??= { baseLevel: model.baseLevel, maxLevel: model.maxLevel };
+    Object.assign(model, levels);
+  }
+
+  function restoreOwnLevels() {
+    Object.assign(model, ownLevels);
+    ownLevels = null;
+  }
+
   // generateMipmap() works for images and for input data of 8 bits
   function sourceAllowsMipmaps() {
     const scalars = model.renderable
@@ -411,8 +424,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.height = 0;
     model.depth = 0;
     model.compressed = false;
-    model.baseLevel = 0;
-    model.maxLevel = 1000;
+    restoreOwnLevels();
     model.allocatedGPUMemoryInBytes = 0;
     publicAPI.resetFormatAndType();
   };
@@ -493,8 +505,7 @@ function vtkOpenGLTexture(publicAPI, model) {
       model.height = 0;
       model.depth = 0;
       model.compressed = false;
-      model.baseLevel = 0;
-      model.maxLevel = 1000;
+      restoreOwnLevels();
       model.allocatedGPUMemoryInBytes = 0;
     }
     // A failed upload has no handle, but may succeed with another renderable
@@ -1203,8 +1214,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.height = payload.height;
     model.depth = 1;
     model.numberOfDimensions = 2;
-    model.baseLevel = 0;
-    model.maxLevel = payload.levels.length - 1;
+    useLevelsOfData({ baseLevel: 0, maxLevel: payload.levels.length - 1 });
     model.generateMipmap = false;
     model.compressed = true;
     const completeChain =
@@ -1267,9 +1277,9 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.numberOfDimensions = 2;
     model._openGLRenderWindow.activateTexture(publicAPI);
     const generatesLevels = model._mipmapStorage && data.length === 6;
-    model.maxLevel = generatesLevels
-      ? getStorageLevels() - 1
-      : data.length / 6 - 1;
+    useLevelsOfData({
+      maxLevel: generatesLevels ? getStorageLevels() - 1 : data.length / 6 - 1,
+    });
     publicAPI.createTexture();
     publicAPI.bind();
 

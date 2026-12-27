@@ -611,6 +611,56 @@ describe('compressed textures on a real context', () => {
     }
   );
 
+  it
+    .skipIf(__VTK_TEST_NO_WEBGL__)
+    .for(['releaseGraphicsResources', 'destroyTexture'])(
+    'draws the levels that an application chose after %s()',
+    (release, { skip }) => {
+      const gc = testUtils.createGarbageCollector();
+      onTestFinished(() => gc.releaseResources());
+      const { view } = createTrackedRenderView(gc);
+      const gl = view.getContext();
+      const texture = gc.registerResource(
+        vtkOpenGLTexture.newInstance({ baseLevel: 1, maxLevel: 2 })
+      );
+      texture.setOpenGLRenderWindow(view);
+      const getLevels = () => {
+        texture.activate();
+        texture.sendParameters();
+        const levels = [gl.TEXTURE_BASE_LEVEL, gl.TEXTURE_MAX_LEVEL].map(
+          (name) => gl.getTexParameter(gl.TEXTURE_2D, name)
+        );
+        texture.deactivate();
+        return levels;
+      };
+      const upload = () =>
+        texture.create2DFromRaw({
+          width: 8,
+          height: 8,
+          numComps: 4,
+          dataType: 'Uint8Array',
+          data: new Uint8Array(256),
+        });
+
+      upload();
+      expect(getLevels()).toEqual([1, 2]);
+      texture[release]();
+      upload();
+      expect(getLevels()).toEqual([1, 2]);
+
+      const variant = VARIANTS.find((candidate) =>
+        getCompressedTextureInternalFormat(gl, ...candidate)
+      );
+      if (!variant) skip();
+      texture.create2DFromCompressed(createChain(...variant));
+      texture.create2DFromCompressed(createChain(...variant));
+      expect(getLevels()).toEqual([0, 3]);
+      texture[release]();
+      upload();
+      expect(getLevels()).toEqual([1, 2]);
+    }
+  );
+
   it.skipIf(__VTK_TEST_NO_WEBGL__).for([false, true])(
     'leaves nothing of a compressed texture behind when its source changes (resizable: %s)',
     (resizable, { skip }) => {
