@@ -114,6 +114,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     color.setOpenGLRenderWindow(view);
     color.upload(new Uint8Array(12), ObjectType.ARRAY_BUFFER);
     buffer.setColorBO(color);
+    upload();
     expect(gl.isBuffer(oldColor)).toBe(false);
     expect(gl.isBuffer(color.getHandle())).toBe(true);
     expect(buffer.getAllocatedGPUMemoryInBytes()).toBe(

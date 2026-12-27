@@ -186,17 +186,9 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
 
   publicAPI.setType(ObjectType.ARRAY_BUFFER);
 
-  // The buffer that createVBO() made belongs to this object, so it is freed when
-  // it is replaced. Any other one belongs to the caller of setColorBO().
+  // The buffer that createVBO() made. Any other one belongs to the caller of
+  // setColorBO(), who can also put this one back.
   let ownColorBO = null;
-  const superSetColorBO = publicAPI.setColorBO;
-  publicAPI.setColorBO = (colorBO) => {
-    if (ownColorBO && ownColorBO !== colorBO) {
-      ownColorBO.releaseGraphicsResources();
-      ownColorBO = null;
-    }
-    return superSetColorBO(colorBO);
-  };
 
   publicAPI.createVBO = (
     cellArray,
@@ -267,12 +259,17 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
       model.colorOffset = 0;
       colorData = options.colors.getData();
       if (!model.colorBO) {
-        ownColorBO = vtkBufferObject.newInstance();
+        ownColorBO ??= vtkBufferObject.newInstance();
         model.colorBO = ownColorBO;
+      } else if (model.colorBO !== ownColorBO) {
+        ownColorBO?.releaseGraphicsResources();
+        ownColorBO = null;
       }
       model.colorBO.setOpenGLRenderWindow(model._openGLRenderWindow);
     } else {
-      publicAPI.setColorBO(null);
+      ownColorBO?.releaseGraphicsResources();
+      ownColorBO = null;
+      model.colorBO = null;
     }
     model.stride = 4 * model.blockSize;
 
@@ -568,6 +565,7 @@ function vtkOpenGLCellArrayBufferObject(publicAPI, model) {
     if (model.colorBO) {
       model.colorBO.releaseGraphicsResources();
     }
+    ownColorBO?.releaseGraphicsResources();
     model.indexed = false;
   };
 
