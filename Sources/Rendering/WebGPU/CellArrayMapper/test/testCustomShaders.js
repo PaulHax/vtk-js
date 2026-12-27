@@ -104,6 +104,7 @@ function createScene(gc, mapper, x = 0) {
 
   return {
     actor,
+    view,
     async draw() {
       const capture = view.captureNextImage();
       renderWindow.render();
@@ -170,5 +171,68 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     mapper.setInputData(square);
     const { draw } = createScene(gc, mapper);
     expect(centerPixel(await draw())).toEqual(RED);
+  }
+);
+
+// Red where x is above 3 in the coordinates of the vertex buffer
+const COLOR_BY_BUFFER = {
+  output: ['f32', 'bufferX'],
+  vertex: 'output.bufferX = vertexBC.x;',
+  fragment: `
+    let isRight = input.bufferX > 3.0;
+    diffuseColor = vec4<f32>(f32(isRight), 0.0, f32(!isRight), 1.0);`,
+};
+
+const expectBlueAndRed = (image) =>
+  expect([
+    pixelAt(image, SIZE / 4, SIZE / 2),
+    pixelAt(image, (3 * SIZE) / 4, SIZE / 2),
+  ]).toEqual([BLUE, RED]);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  ['model coordinates', 3, 0],
+  ['world coordinates in a mesh that is only moved', 0, 3],
+])(
+  'WebGPU shaders of an application find %s in the vertex buffer',
+  async (_, meshX, actorX) => {
+    const gc = testUtils.createGarbageCollector();
+    const mapper = createMapper(
+      gc,
+      vtkMapper,
+      vtkWebGPUPolyDataMapper,
+      COLOR_BY_BUFFER
+    );
+    mapper.setInputData(createSquare(gc, meshX));
+    const { actor, draw } = createScene(gc, mapper, 3);
+    actor.setPosition(actorX, 0, 0);
+    expectBlueAndRed(await draw());
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU shaders that an application sets after the first frame find world coordinates in a moved mesh',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const square = createSquare(gc, 0);
+    square.getPointData().setScalars(
+      vtkDataArray.newInstance({
+        name: 'values',
+        values: Float32Array.from([0, 0, 0, 0]),
+      })
+    );
+    const mapper = gc.registerResource(vtkMapper.newInstance());
+    mapper.setInputData(square);
+    mapper.setScalarVisibility(false);
+    const { actor, view, draw } = createScene(gc, mapper, 3);
+    actor.setPosition(3, 0, 0);
+    await draw();
+
+    view
+      .getViewNodeFor(mapper)
+      .getChildren()
+      .forEach((cellMapper) => setColorShader(cellMapper, COLOR_BY_BUFFER));
+    // a mesh with scalars needs another pipeline
+    mapper.setScalarVisibility(true);
+    expectBlueAndRed(await draw());
   }
 );

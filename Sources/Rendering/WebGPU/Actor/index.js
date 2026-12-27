@@ -13,6 +13,7 @@ import { getWebGPUContext } from 'vtk.js/Sources/Rendering/WebGPU/Helpers/Contex
 const { CoordinateSystem } = vtkProp;
 
 const tmpVec3 = new Float64Array(3);
+const ORIGIN = [0, 0, 0];
 
 // How far from the view, in world units, the center of the buffers may be. A
 // center near the view is not better than one within the depth of the clipping
@@ -57,8 +58,15 @@ function vtkWebGPUActor(publicAPI, model) {
   model.classHierarchy.push('vtkWebGPUActor');
 
   let shiftChanged = false;
-  // The longest distance between two points of the mesh, in model coordinates.
-  let diagonal = 0;
+  // Whether the nodes below the actor are being built.
+  let isBuilding = false;
+  // Whether a node of an application takes the shift while it is built. The
+  // points of the frame are not known at that time.
+  let isShiftTakenEarly = false;
+  // The translation of the actor relative to the stabilized center
+  let translation = ORIGIN;
+  // Whether the buffers are relative to a center that this node chooses
+  let hasCenter = false;
   // The point of the bounds that is nearest to the stabilized center, once it
   // is needed, and how far it is from the center of the buffers in world units.
   let nearest = null;
@@ -97,9 +105,13 @@ function vtkWebGPUActor(publicAPI, model) {
         publicAPI.addMissingNode(mapper);
         publicAPI.removeUnusedNodes();
       }
-    } else if (model.renderable.getNestedVisibility()) {
-      // After the mapper node built, so its input is up to date.
-      updateBufferShift();
+      isBuilding = true;
+    } else {
+      isBuilding = false;
+      if (model.renderable.getNestedVisibility()) {
+        // After the mapper node built, so its input is up to date.
+        updateBufferShift();
+      }
     }
   };
 
@@ -201,84 +213,166 @@ function vtkWebGPUActor(publicAPI, model) {
     }
   };
 
-  // The shift changes only in the build pass, never in getKeyMatrices.
-  publicAPI.getBufferShift = () => model.bufferShift;
+  // The shift changes only in the build pass.
+  publicAPI.getBufferShift = () => {
+    if (isBuilding) {
+      isShiftTakenEarly = true;
+      updateBufferShift();
+    }
+    return model.bufferShift;
+  };
 
-  function setCenter(center) {
+  function setShift(shift) {
     for (let axis = 0; axis < 3; axis++) {
-      // One point at infinity must not take the others along.
-      const shift = Number.isFinite(center[axis]) ? -center[axis] : 0;
-      if (model.bufferShift[axis] !== shift) {
-        model.bufferShift[axis] = shift;
+      if (model.bufferShift[axis] !== shift[axis]) {
+        model.bufferShift[axis] = shift[axis];
         shiftChanged = true;
       }
     }
   }
 
-  function findNearest(bounds) {
-    const mcwc = mat4.transpose([], model.renderable.getMatrix());
-    const wcmc =
-      mat4.invert([], mcwc) ?? mat4.invert([], replaceFlatAxis(mcwc.slice()));
-    if (!wcmc) {
-      distance = 0;
-      return;
+  function setCenter(center) {
+    // One point at infinity must not take the others along.
+    setShift(center.map((value) => (Number.isFinite(value) ? -value : 0)));
+  }
+
+  // The view does not move display coordinates.
+  function isInWorld() {
+    return model.renderable.getCoordinateSystem() === CoordinateSystem.WORLD;
+  }
+
+  function getTranslation() {
+    const matrix = model.renderable.getMatrix();
+    const center = isInWorld()
+      ? model.WebGPURenderer.getStabilizedCenterByReference()
+      : ORIGIN;
+    return [0, 1, 2].map((axis) => matrix[4 * axis + 3] - center[axis]);
+  }
+
+  // Whether nodes of the toolkit pack and draw all points. They follow any
+  // shift.
+  function isDrawnByToolkit(mapper, points) {
+    if (!points || isShiftTakenEarly) {
+      return false;
     }
-    const center = model.WebGPURenderer.getStabilizedCenterByReference();
-    nearest = vtkMath.clampVector(
-      vec3.transformMat4([], center, wcmc),
-      vtkBoundingBox.getMinPoint(bounds),
-      vtkBoundingBox.getMaxPoint(bounds)
+    const children = mapper.getChildrenByReference();
+    return (children.length ? children : [mapper]).every(
+      (node) => node.isCustomized?.() === false
     );
+  }
+
+  // An upper bound of the distances of the points from the center of the
+  // buffers, in world units: no distance grows by more than the norm of the
+  // matrix.
+  function getMaxDistance(bounds) {
+    if (!vtkBoundingBox.isValid(bounds)) {
+      return 0;
+    }
+    const corner = model.bufferShift
+      .slice(0, 3)
+      .map((shift, axis) =>
+        Math.max(
+          Math.abs(bounds[2 * axis] + shift),
+          Math.abs(bounds[2 * axis + 1] + shift)
+        )
+      );
+    const scales = mat4.getScaling(tmpVec3, model.renderable.getMatrix());
+    return vec3.length(corner) * vec3.length(scales);
+  }
+
+  // The distance of a point from the center of the buffers, in world units
+  function getDistance(point) {
+    const mcwc = mat4.transpose([], model.renderable.getMatrix());
     const [x, y, z] = model.bufferShift;
-    distance = vec3.distance(
-      vec3.transformMat4([], nearest, mcwc),
+    return vec3.distance(
+      vec3.transformMat4([], point, mcwc),
       vec3.transformMat4([], [-x, -y, -z], mcwc)
     );
   }
 
-  // Buffers store model coordinates relative to a center, at first that of the
-  // points that the mapper node packs, for glyphs those of the source. The
-  // matrices carry the moves of the camera, the actor and the glyphs, so these
-  // do not repack vertices. Only a close view of a mesh that is much larger
-  // than the view needs a center near the view.
+  function findNearest(bounds) {
+    const mcwc = mat4.transpose([], model.renderable.getMatrix());
+    const wcmc =
+      mat4.invert([], mcwc) ?? mat4.invert([], replaceFlatAxis(mcwc));
+    return (
+      wcmc &&
+      vtkMath.clampVector(
+        vec3.transformMat4(
+          [],
+          model.WebGPURenderer.getStabilizedCenterByReference(),
+          wcmc
+        ),
+        vtkBoundingBox.getMinPoint(bounds),
+        vtkBoundingBox.getMaxPoint(bounds)
+      )
+    );
+  }
+
+  // Buffers store the points that the mapper node packs, for glyphs those of
+  // the source, in model coordinates relative to a center. The matrices carry
+  // the moves of the camera, the actor and the glyphs, so these do not repack
+  // vertices.
+  //
+  // The center is the origin as long as float32 is exact enough near the view,
+  // then the center of the points, and for a close view of a mesh that is much
+  // larger than the view the point nearest to it.
+  //
+  // Vertex buffers and shaders of an application can count on the translation
+  // of the actor relative to the stabilized center as the shift.
   function updateBufferShift() {
     const actor = model.renderable;
     const renderer = model.WebGPURenderer;
+    const mapper = model.children[0];
     // Joint matrices act on model coordinates, so a skinned mesh has no shift.
-    const points = getSkinningData(actor)
+    const isSkinned = !!getSkinningData(actor);
+    const points = isSkinned
       ? null
-      : model.children[0]?.getCurrentInput?.()?.getPoints();
+      : mapper?.getCurrentInput?.()?.getPoints?.();
     // Modified times are unique, so this one also tells the points apart.
-    const pointsTime = points?.getMTime() ?? 0;
+    const pointsTime = points?.getMTime?.() ?? 0;
+    const hasNewPoints = model.shiftTime !== pointsTime;
+    model.shiftTime = pointsTime;
     const time = Math.max(actor.getMTime(), renderer.getStabilizedTime());
-    if (model.shiftTime !== pointsTime || distanceTime !== time) {
-      if (model.shiftTime !== pointsTime) {
-        const bounds = points?.getBounds();
-        setCenter(bounds ? vtkBoundingBox.getCenter(bounds) : [0, 0, 0]);
-        diagonal = bounds ? vtkBoundingBox.getDiagonalLength(bounds) : 0;
-      }
-      model.shiftTime = pointsTime;
-      distanceTime = time;
+    const isMoved = distanceTime !== time;
+    distanceTime = time;
+    if (hasNewPoints || isMoved) {
+      translation = isSkinned ? ORIGIN : getTranslation();
+    }
+
+    const hadCenter = hasCenter;
+    hasCenter =
+      translation.some((value) => value !== 0) &&
+      isInWorld() &&
+      isDrawnByToolkit(mapper, points);
+    if (!hasCenter) {
+      setShift(translation);
+      return;
+    }
+    if (!hadCenter) {
+      setShift(ORIGIN);
+    }
+    if (hasNewPoints || isMoved || !hadCenter) {
       nearest = null;
-      // An upper bound does until the nearest point is needed: no distance
-      // grows by more than the norm of the matrix. The view does not move
-      // display coordinates.
-      distance =
-        actor.getCoordinateSystem() === CoordinateSystem.WORLD
-          ? diagonal * vec3.length(mat4.getScaling(tmpVec3, actor.getMatrix()))
-          : 0;
+      distance = getMaxDistance(points.getBounds());
     }
     const maxDistance = getReach(renderer.getRenderable().getActiveCamera());
     if (distance > maxDistance && !nearest) {
-      findNearest(points.getBounds());
+      nearest = findNearest(points.getBounds());
+      distance = nearest ? getDistance(nearest) : 0;
     }
     if (distance > maxDistance) {
-      setCenter(nearest);
-      distance = 0;
+      setCenter(vtkBoundingBox.getCenter(points.getBounds()));
+      distance = getDistance(nearest);
+      if (distance > maxDistance) {
+        setCenter(nearest);
+        distance = 0;
+      }
     }
   }
 
   publicAPI.getKeyMatrices = (wgpuRen) => {
+    // up to date also for a node that asks while it is built
+    publicAPI.getBufferShift();
     // has the actor, the geometry or the stabilization center changed?
     if (
       shiftChanged ||

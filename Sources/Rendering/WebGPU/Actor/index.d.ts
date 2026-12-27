@@ -57,11 +57,19 @@ export interface vtkWebGPUActor extends vtkViewNode {
   queryPass(prepass: boolean, renderPass: vtkRenderPass): void;
 
   /**
-   * The model-space translation added to this actor's vertex buffers: minus
-   * the center of the points in them, or zero for a skinned mesh. Camera and
-   * actor moves update the key matrices without repacking vertices. A mesh
-   * that is thousands of times larger than what the camera sees is the
-   * exception: its translation follows the view, for exact positions.
+   * The model-space translation added to the points in this actor's vertex
+   * buffers. In a shader, `vertexBC.xyz - mapperUBO.BufferShift` is thus the
+   * model coordinate.
+   *
+   * It is zero unless the points are so far from the origin that the view
+   * needs them relative to a nearer center. Camera and actor moves update the
+   * key matrices without repacking vertices. A mesh that is thousands of times
+   * larger than what the camera sees is the exception: its translation follows
+   * the view, for exact positions.
+   *
+   * When an application packs or draws the mesh with code of its own, it is
+   * the translation of the actor minus the stabilized center of the renderer.
+   * For a mesh in display coordinates it is the translation of the actor.
    * @param {vtkWebGPURenderer} wgpuRen
    */
   getBufferShift(wgpuRen: vtkWebGPURenderer): Vector4;
