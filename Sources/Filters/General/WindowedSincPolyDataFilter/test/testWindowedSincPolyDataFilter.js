@@ -139,3 +139,14 @@ it('vtkWindowedSincPolyDataFilter gives a surface that can be picked after each 
   });
   gc.releaseResources();
 });
+
+it('vtkWindowedSincPolyDataFilter keeps scalars that were set on its output', () => {
+  const input = vtkSphereSource.newInstance().getOutputData();
+  const filter = vtkWindowedSincPolyDataFilter.newInstance();
+  filter.setInputData(input);
+  const colors = createArray('curvature', input.getNumberOfPoints());
+  filter.getOutputData().getPointData().setScalars(colors);
+
+  filter.setPassBand(0.2);
+  expect(filter.getOutputData().getPointData().getScalars()).toBe(colors);
+});
