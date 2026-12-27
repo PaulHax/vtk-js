@@ -165,9 +165,8 @@ function vtkWebGPURenderer(publicAPI, model) {
       model.UBO.setArray('WCVCNormals', keyMats.normalMatrix);
       model.UBO.setValue(
         'LightCount',
-        model.renderable
-          .getLightsByReference()
-          .filter((light) => light.getSwitch() > 0).length
+        model.renderable.getLights().filter((light) => light.getSwitch() > 0)
+          .length
       );
       model.UBO.setValue(
         'MaxEnvironmentMipLevel',
@@ -205,7 +204,7 @@ function vtkWebGPURenderer(publicAPI, model) {
 
   publicAPI.updateSSBO = () => {
     const lights = model.renderable
-      .getLightsByReference()
+      .getLights()
       .filter((light) => light.getSwitch() > 0);
     const keyMats = model.webgpuCamera.getKeyMatrices(publicAPI);
 
@@ -251,7 +250,7 @@ function vtkWebGPURenderer(publicAPI, model) {
         lightDirArray[offset + 3] = 0;
 
         // Color
-        const color = lights[i].getColorByReference();
+        const color = lights[i].getColor();
         lightColorArray[offset] = color[0];
         lightColorArray[offset + 1] = color[1];
         lightColorArray[offset + 2] = color[2];
@@ -269,7 +268,7 @@ function vtkWebGPURenderer(publicAPI, model) {
         ); // Outer Phi
         lightTypeArray[offset + 3] = 0;
 
-        const attenuation = lights[i].getAttenuationValuesByReference();
+        const attenuation = lights[i].getAttenuationValues();
         lightAttenuationArray[offset] = attenuation[0];
         lightAttenuationArray[offset + 1] = attenuation[1];
         lightAttenuationArray[offset + 2] = attenuation[2];
