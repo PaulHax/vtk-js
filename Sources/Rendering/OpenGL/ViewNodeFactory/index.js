@@ -16,6 +16,9 @@ function vtkOpenGLViewNodeFactory(publicAPI, model) {
   model.classHierarchy.push('vtkOpenGLViewNodeFactory');
 
   publicAPI.registerOverride = (className, fn) => {
+    if (model.overrides === CLASS_MAPPING) {
+      model.overrides = Object.create(CLASS_MAPPING);
+    }
     model.overrides[className] = fn;
   };
 }
@@ -31,9 +34,8 @@ const DEFAULT_VALUES = {};
 export function extend(publicAPI, model, initialValues = {}) {
   Object.assign(model, DEFAULT_VALUES, initialValues);
 
-  // Each factory inherits the shared OpenGL mappings while still allowing
-  // instance-local overrides such as vtkExternalContextRenderer.
-  model.overrides = Object.create(CLASS_MAPPING);
+  // Static class mapping shared across instances
+  model.overrides = CLASS_MAPPING;
 
   // Inheritance
   vtkViewNodeFactory.extend(publicAPI, model, initialValues);
