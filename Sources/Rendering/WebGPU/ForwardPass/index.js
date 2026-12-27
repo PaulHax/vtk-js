@@ -108,10 +108,10 @@ function getEncoderState(encoder) {
   return [
     encoder,
     encoder.getPipelineHash(),
-    encoder.getPipelineSettings(),
     encoder.getReplaceShaderCodeFunction(),
     ...encoder.getColorTextureViews(),
     JSON.stringify([
+      encoder.getPipelineSettings(),
       description,
       colorAttachments.map(({ view, loadOp, ...attachment }) => attachment),
     ]),

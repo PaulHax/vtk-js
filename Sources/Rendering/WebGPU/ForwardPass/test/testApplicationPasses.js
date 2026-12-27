@@ -228,6 +228,17 @@ function createGreenTexture(viewNode) {
     { left: [0, 0, 0, 255], right: GREEN, beside: [0, 0, 0, 255] },
   ],
   [
+    'write mask',
+    (model) => {
+      const settings = model._finalBlitEncoder.getPipelineSettings();
+      // eslint-disable-next-line no-undef, no-bitwise
+      const writeMask = GPUColorWrite.GREEN | GPUColorWrite.ALPHA;
+      settings.fragment.targets[0].writeMask = writeMask;
+      model._finalBlitEncoder.setPipelineSettings(settings);
+    },
+    { left: [0, 0, 0, 255], right: GREEN, beside: [0, 0, 0, 255] },
+  ],
+  [
     'shader function',
     (model) => {
       const tag = '//VTK::RenderEncoder::Impl';
