@@ -140,11 +140,12 @@ for (const { thickness, expected, trapezoidExpected } of [
     expected: [40, 40, 40, 40],
     trapezoidExpected: [40, 40, 40, 40],
   },
-  // A half-unit slab includes the center (40) and endpoints at +/-0.25 (30).
+  // A half-unit slab includes the center (40) and endpoints at +/-0.25 (30). SUM
+  // adds no endpoints closer than half a voxel, so it stays as bright as a slice.
   {
     thickness: 0.5,
-    expected: [30, 40, 100 / 3, 100],
-    trapezoidExpected: [30, 40, 35, 70],
+    expected: [30, 40, 100 / 3, 40],
+    trapezoidExpected: [30, 40, 35, 40],
   },
   // One interval of at least half a voxel fits on either side, so the endpoints
   // at +/-0.6 (16) are the only samples next to the center. The trapezoidal MEAN
