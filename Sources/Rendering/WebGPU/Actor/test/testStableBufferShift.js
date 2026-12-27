@@ -248,7 +248,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'WebGPU sphere and stick mappers draw on their off-origin points',
+  'WebGPU sphere and stick mappers draw on their points far from the origin',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {
@@ -279,18 +279,19 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         actor.getProperty().setDiffuse(0);
         scene.renderer.addActor(actor);
       };
-      addPoint(vtkSphereMapper.newInstance({ radius: 0.5 }), [3, 0], [1, 0, 0]);
+      const x = ORIGIN_X;
+      addPoint(vtkSphereMapper.newInstance({ radius: 0.5 }), [x, 0], [1, 0, 0]);
       const stick = vtkStickMapper.newInstance();
       stick.setOrientationArray('orientation');
       stick.setScaleArray('scales');
-      addPoint(stick, [3, 1.5], [0, 0, 1]);
+      addPoint(stick, [x, 1.5], [0, 0, 1]);
 
-      // A parallel scale of 2 shows 16 px per unit around (3, 0.75).
+      // A parallel scale of 2 shows 16 px per unit around (x, 0.75).
       const camera = scene.renderer.getActiveCamera();
       camera.setParallelProjection(true);
       camera.setParallelScale(2);
-      camera.setFocalPoint(3, 0.75, 0);
-      camera.setPosition(3, 0.75, 10);
+      camera.setFocalPoint(x, 0.75, 0);
+      camera.setPosition(x, 0.75, 10);
       camera.setClippingRange(1, 20);
       const image = await capture(scene);
       expect(rgbaAt(image, CENTER, CENTER - 12)).toSatisfy(isRed);
@@ -347,6 +348,34 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       expect(rgbaAt(result, CENTER, CENTER)).not.toSatisfy(isRed);
       expect(rgbaAt(result, CENTER - 16, CENTER + 24)).toSatisfy(isBlue);
       expect(rgbaAt(result, CENTER, CENTER + 24)).not.toSatisfy(isBlue);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU actors with the same mesh far from the origin share its vertices',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const scene = await createView(gc);
+      lookAt(scene.camera, ORIGIN_X, 0);
+      await capture(scene);
+
+      const polyData = quads([[ORIGIN_X, 0]], 0.5, 0);
+      const [red, blue] = [0, 1].map(() =>
+        addActor(gc, scene.renderer, polyData)
+      );
+      red.getProperty().setColor(1, 0, 0);
+      blue.getProperty().setColor(0, 0, 1);
+      blue.setPosition(0, 1.5, 0);
+      const { result, created } = await vertexUploads(scene.view, () =>
+        capture(scene)
+      );
+      expect(created).toBe(1);
+      expect(rgbaAt(result, CENTER, CENTER)).toSatisfy(isRed);
+      expect(rgbaAt(result, CENTER, CENTER + 24)).toSatisfy(isBlue);
     } finally {
       gc.releaseResources();
     }
@@ -421,7 +450,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         [
           [0, 0],
           [100, 0],
-          [1e7, 0],
+          [1e8, 0],
         ],
         0.5,
         0
@@ -434,7 +463,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       // Both steps move the stabilized center.
       for (const [x, uploads] of [
         [100, 0],
-        [1e7, 1],
+        [1e8, 1],
       ]) {
         lookAt(scene.camera, x, 0);
         const { result, created } = await vertexUploads(scene.view, () =>
@@ -527,7 +556,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         const polyData = vtkPolyData.newInstance();
         polyData
           .getPoints()
-          .setData(Float32Array.from(xs.flatMap((x) => [x, 0, 0])), 3);
+          .setData(Float64Array.from(xs.flatMap((x) => [x, 0, 0])), 3);
         const actor = addActor(gc, scene.renderer, polyData, vtkSphereMapper);
         actor.getMapper().setRadius(radius);
         actor.getProperty().setColor(1, 0, 0);
@@ -535,17 +564,19 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         actor.getProperty().setDiffuse(0);
         return polyData.getPoints();
       };
-      // Shifts of 10.5 and 0.5. The time of the second points is that of the
-      // first with a 1 behind it, so both pairs have the same digits.
-      const first = addSpheres(0.5, [-10.5]);
-      const second = addSpheres(0.6, [-1.5, 0.5]);
+      // Shifts of 11000000.5 and 1000000.5. The time of the second points is
+      // that of the first with a 1 behind it, so both pairs have the same
+      // digits.
+      const [x, y] = [-11000000.5, -1000000.5];
+      const first = addSpheres(0.5, [x]);
+      const second = addSpheres(0.6, [y - 1, y + 1]);
       while (second.getMTime() < 10 * first.getMTime() + 1) {
         second.modified();
       }
 
-      lookAt(scene.camera, -10.5, 0);
+      lookAt(scene.camera, x, 0);
       expect(rgbaAt(await capture(scene), CENTER, CENTER)).toSatisfy(isRed);
-      lookAt(scene.camera, -0.5, 0);
+      lookAt(scene.camera, y, 0);
       const image = await capture(scene);
       expect(rgbaAt(image, CENTER - 16, CENTER)).toSatisfy(isRed);
       expect(rgbaAt(image, CENTER + 16, CENTER)).toSatisfy(isRed);

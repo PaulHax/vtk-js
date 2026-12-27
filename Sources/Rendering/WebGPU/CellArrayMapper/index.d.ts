@@ -91,7 +91,8 @@ export interface vtkWebGPUCellArrayMapper extends vtkWebGPUSimpleMapper {
    * Whether an application changed how this mapper packs or draws its
    * vertices: updateBuffers(), buildVertexInput(), a shader template, a shader
    * replacement or generateShaderDescriptions(). Glyphs of such a mapper have
-   * thin lines, and it gets normals also without lighting.
+   * thin lines, and it gets normals also without lighting. The shift of
+   * vtkWebGPUActor.getBufferShift() then follows the actor and the camera.
    */
   isCustomized(): boolean;
 
