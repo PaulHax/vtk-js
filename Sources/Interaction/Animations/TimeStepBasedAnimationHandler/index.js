@@ -42,7 +42,7 @@ function vtkTimeStepBasedAnimationHandler(publicAPI, model) {
     model.scene = scene;
     model.originalMetadata = originalMetadata;
     model.applySettings = applySettings;
-    publicAPI.addRenderer(renderer);
+    model.renderer = renderer;
   };
 
   publicAPI.setCameraParameters = (params) => {
