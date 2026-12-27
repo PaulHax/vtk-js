@@ -294,11 +294,16 @@ function vtkOpenGLTexture(publicAPI, model) {
   // Blocky rather than blank: falls back to nearest sampling for a format the
   // context cannot filter. Such a format gets no mipmaps either, so mipmap
   // filters fall back to nearest too.
+  let hasNearestFallback = false;
+  const needsNearestFallback = () =>
+    [model.minificationFilter, model.magnificationFilter].some(
+      (filter) => filter !== Filter.NEAREST
+    ) && !canFilterLinearly();
+
   const sendFilters = () => {
     const filters = [model.minificationFilter, model.magnificationFilter];
-    const isSupported =
-      filters.every((filter) => filter === Filter.NEAREST) ||
-      canFilterLinearly();
+    hasNearestFallback = needsNearestFallback();
+    const isSupported = !hasNearestFallback;
     if (!isSupported && isFilteredLinearly() && !hasWarnedNearestFallback) {
       hasWarnedNearestFallback = true;
       vtkWarningMacro(
@@ -311,6 +316,15 @@ function vtkOpenGLTexture(publicAPI, model) {
     const gl = model.context;
     gl.texParameteri(model.target, gl.TEXTURE_MIN_FILTER, minFilter);
     gl.texParameteri(model.target, gl.TEXTURE_MAG_FILTER, magFilter);
+  };
+
+  // The handle for an upload. One that stays has filters for its former format.
+  const bindForUpload = () => {
+    publicAPI.createTexture();
+    publicAPI.bind();
+    if (needsNearestFallback() !== hasNearestFallback) {
+      sendFilters();
+    }
   };
 
   const getNorm16Ext = () => {
@@ -999,8 +1013,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.depth = 1;
     model.numberOfDimensions = 2;
     model._openGLRenderWindow.activateTexture(publicAPI);
-    publicAPI.createTexture();
-    publicAPI.bind();
+    bindForUpload();
 
     // Create an array of texture with one texture
     const dataArray = [data];
@@ -1095,8 +1108,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.maxLevel = generatesLevels
       ? getStorageLevels() - 1
       : data.length / 6 - 1;
-    publicAPI.createTexture();
-    publicAPI.bind();
+    bindForUpload();
 
     const pixData = publicAPI.updateArrayDataTypeForGL(dataType, data);
 
@@ -1227,8 +1239,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.depth = 1;
     model.numberOfDimensions = 2;
     model._openGLRenderWindow.activateTexture(publicAPI);
-    publicAPI.createTexture();
-    publicAPI.bind();
+    bindForUpload();
 
     // Source texture data from the PBO.
     // model.context.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
@@ -1304,8 +1315,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.depth = 1;
     model.numberOfDimensions = 2;
     model._openGLRenderWindow.activateTexture(publicAPI);
-    publicAPI.createTexture();
-    publicAPI.bind();
+    bindForUpload();
 
     const needNearestPowerOfTwo = false;
 
@@ -1422,8 +1432,7 @@ function vtkOpenGLTexture(publicAPI, model) {
     model.depth = 1;
     model.numberOfDimensions = 2;
     model._openGLRenderWindow.activateTexture(publicAPI);
-    publicAPI.createTexture();
-    publicAPI.bind();
+    bindForUpload();
 
     // Prepare texture unpack alignment
     model.context.pixelStorei(model.context.UNPACK_ALIGNMENT, 1);
@@ -1718,12 +1727,7 @@ function vtkOpenGLTexture(publicAPI, model) {
       model.context.deleteTexture(model.handle);
       model.handle = 0;
     }
-    publicAPI.createTexture();
-    publicAPI.bind();
-    if (allocate) {
-      // A handle that stays has the filters of its former format
-      sendFilters();
-    }
+    bindForUpload();
 
     const is3DArray = true;
 
