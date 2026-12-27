@@ -2,7 +2,9 @@ import { vtkObject } from '../../../interfaces';
 import { Nullable } from '../../../types';
 
 /**
- * Limits by name, or all limits of an adapter or a device.
+ * Limits by name. The `limits` object of an adapter or a device is accepted
+ * too, but none of its limits is requested. To get every limit that the adapter
+ * offers, leave `requiredLimits` undefined.
  */
 type WebGPULimits = GPUSupportedLimits | GPUDeviceDescriptor['requiredLimits'];
 
