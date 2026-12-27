@@ -41,6 +41,13 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     }
   };
 
+  // The time of the newest change of a cell array mapper
+  const getCellMappersMTime = () =>
+    model.primitives.reduce(
+      (latest, cellMapper) => Math.max(latest, cellMapper?.getMTime() ?? 0),
+      0
+    );
+
   publicAPI.updateCellArrayMappers = (poly) => {
     if (!poly) {
       vtkErrorMacro('No input!');
@@ -49,8 +56,8 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     model.currentInput = poly;
 
     // The cell array mappers depend on the cell arrays of the input and on
-    // the edge visibility only. A class of an application can have changed the
-    // children.
+    // the edge visibility only. A class of an application can have changed them
+    // or the children.
     const cellInputs = [
       poly,
       poly.getMTime(),
@@ -59,7 +66,8 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     ];
     if (
       sameValues(model.cellInputs, cellInputs) &&
-      sameValues(model.children, model.primitives.filter(Boolean))
+      sameValues(model.children, model.primitives.filter(Boolean)) &&
+      model._cellMappersMTime === getCellMappersMTime()
     ) {
       return;
     }
@@ -143,6 +151,7 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     publicAPI.prepareNodes();
     publicAPI.addMissingChildren(cellMappers);
     publicAPI.removeUnusedNodes();
+    model._cellMappersMTime = getCellMappersMTime();
   };
 }
 

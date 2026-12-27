@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
 import * as macro from 'vtk.js/Sources/macros';
+import vtkCellArray from 'vtk.js/Sources/Common/Core/CellArray';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -364,6 +365,35 @@ webgpuIt(
     isNew = true;
     expect(await drawAt()).toEqual(GREEN);
     expect(await drawAt()).toEqual(GREEN);
+  }
+);
+
+webgpuIt(
+  'WebGPU mapper nodes of an application can give a cell array mapper other cells for a while',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    // It covers the right half of the row that drawAt() reads.
+    const triangle = vtkCellArray.newInstance({
+      values: Uint32Array.from([3, 0, 1, 2]),
+    });
+    let drawsTriangle = false;
+    const { drawAt } = createScene(gc, {
+      mapperNode: (publicAPI, model) => {
+        const superUpdate = publicAPI.updateCellArrayMappers;
+        publicAPI.updateCellArrayMappers = (poly) => {
+          superUpdate(poly);
+          if (drawsTriangle) {
+            model.children[0].setCellArray(triangle);
+          }
+        };
+      },
+    });
+    expect(await drawAt(SIZE / 4)).toEqual(RED);
+    drawsTriangle = true;
+    expect(await drawAt(SIZE / 4)).toEqual(BLUE);
+    expect(await drawAt((3 * SIZE) / 4)).toEqual(RED);
+    drawsTriangle = false;
+    expect(await drawAt(SIZE / 4)).toEqual(RED);
   }
 );
 
