@@ -1090,8 +1090,10 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
 // initializeOutputData(output, inputs)
 // ----------------------------------------------------------------------------
 
-// The fields that data objects share. The class is that of the library, because
-// an application may not have registered its own.
+// Object -> the function of newInstance() that made it
+const constructors = new WeakMap();
+
+// The fields that data objects share, with their classes in the library
 const FIELD_CLASSES = {
   points: 'vtkPoints',
   verts: 'vtkCellArray',
@@ -1124,16 +1126,17 @@ function rememberBorrowedFields(output, inputs) {
 }
 
 function newEmptyField(name, field) {
-  const vtkClass = FIELD_CLASSES[name];
-  return vtk(
+  const initialValues =
     field.getDataType && !field.isDeleted()
       ? {
-          vtkClass,
           dataType: field.getDataType(),
           numberOfComponents: field.getNumberOfComponents(),
         }
-      : { vtkClass }
-  );
+      : {};
+  const newField = constructors.get(field);
+  return newField
+    ? newField(initialValues)
+    : vtk({ vtkClass: FIELD_CLASSES[name], ...initialValues });
 }
 
 export function initializeOutputData(output, inputs = []) {
@@ -1254,6 +1257,7 @@ export function newInstance(extend, className) {
     const model = {};
     const publicAPI = {};
     extend(publicAPI, model, initialValues);
+    constructors.set(publicAPI, constructor);
 
     return Object.freeze(publicAPI);
   };

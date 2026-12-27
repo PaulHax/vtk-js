@@ -972,27 +972,37 @@ it.each(['getPoints', 'getPolys'])(
   }
 );
 
-it('Macro initializeOutputData replaces points of an application class', () => {
-  const newOwnPoints = macro.newInstance((publicAPI, model, initialValues) => {
-    vtkPoints.extend(publicAPI, model, initialValues);
-    model.classHierarchy.push('ApplicationPoints');
-  });
-  const newInput = () => {
-    const input = newTriangle();
-    input.setPoints(newOwnPoints({ values: new Float32Array(9) }));
-    return input;
-  };
-  const [earlier, current] = [newInput(), newInput()];
-  const filter = newPolyDataFilter((input, output) => {
-    if (input === earlier) {
-      output.setPoints(input.getPoints());
-    } else {
-      output.getPoints().setData(new Float32Array(6), 3);
-    }
-  });
-  filter.setInputData(earlier);
-  filter.getOutputData();
-  filter.setInputData(current);
-  expect(filter.getOutputData().getNumberOfPoints()).toBe(2);
-  expect(earlier.getNumberOfPoints()).toBe(3);
-});
+it.each([
+  ['a registered', 'ApplicationPoints'],
+  ['an unregistered', undefined],
+])(
+  'Macro initializeOutputData replaces points of %s application class with its own',
+  (_, className) => {
+    const newOwnPoints = macro.newInstance(
+      (publicAPI, model, initialValues) => {
+        vtkPoints.extend(publicAPI, model, initialValues);
+        model.classHierarchy.push('ApplicationPoints');
+        publicAPI.setPair = () => publicAPI.setData(new Float32Array(6), 3);
+      },
+      className
+    );
+    const newInput = () => {
+      const input = newTriangle();
+      input.setPoints(newOwnPoints({ values: new Float32Array(9) }));
+      return input;
+    };
+    const [earlier, current] = [newInput(), newInput()];
+    const filter = newPolyDataFilter((input, output) => {
+      if (input === earlier) {
+        output.setPoints(input.getPoints());
+      } else {
+        output.getPoints().setPair();
+      }
+    });
+    filter.setInputData(earlier);
+    filter.getOutputData();
+    filter.setInputData(current);
+    expect(filter.getOutputData().getNumberOfPoints()).toBe(2);
+    expect(earlier.getNumberOfPoints()).toBe(3);
+  }
+);
