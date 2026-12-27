@@ -2,8 +2,11 @@ import { expect, it, onTestFinished } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import 'vtk.js/Sources/Rendering/Profiles/Geometry';
+import macro from 'vtk.js/Sources/macros';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
+import vtkOpenGLRenderWindow from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow';
+import vtkWebGPURenderWindow from 'vtk.js/Sources/Rendering/WebGPU/RenderWindow';
 import { createConeActor } from 'vtk.js/Sources/Testing/renderTestUtils';
 import testUtils, {
   centerPixel,
@@ -14,12 +17,14 @@ const SIZE = 100;
 const RED = [255, 0, 0, 255];
 const GREEN = [0, 255, 0, 255];
 
+const vtkView = __VTK_TEST_WEBGPU__
+  ? vtkWebGPURenderWindow
+  : vtkOpenGLRenderWindow;
+
 // A cone in front of a gray background.
-async function createScene(gc) {
+async function createScene(gc, newView = vtkView.newInstance) {
   const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
-  const view = gc.registerResource(
-    renderWindow.newAPISpecificView(__VTK_TEST_WEBGPU__ ? 'WebGPU' : 'WebGL')
-  );
+  const view = gc.registerResource(newView());
   view.setContainer(testUtils.createRenderContainer(gc, SIZE));
   renderWindow.addView(view);
   view.setSize(SIZE, SIZE);
@@ -33,11 +38,11 @@ async function createScene(gc) {
   return { renderer, renderWindow, view };
 }
 
-function itOnEitherAPI(name, run) {
+function itOnEitherAPI(name, run, newView) {
   it.skipIf(!__VTK_TEST_WEBGPU__ && __VTK_TEST_NO_WEBGL__)(name, async () => {
     const gc = testUtils.createGarbageCollector();
     try {
-      await run(await createScene(gc));
+      await run(await createScene(gc, newView));
     } finally {
       gc.releaseResources();
     }
@@ -243,4 +248,104 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       gc.releaseResources();
     }
   }
+);
+
+const getImageSize = async (url) => {
+  const { width, height } = await testUtils.getImageDataFromURI(url);
+  return [width, height];
+};
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'a listener that comes after a capture gets the image of its size first',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { renderWindow, view } = await createScene(
+        gc,
+        vtkOpenGLRenderWindow.newInstance
+      );
+      const listeners = [[], []];
+      view.onImageReady((url) => listeners[0].push(url));
+      const capture = view.captureNextImage('image/png', { size: [60, 40] });
+      view.onImageReady((url) => listeners[1].push(url));
+      renderWindow.render();
+      await capture;
+      const sizes = await Promise.all(
+        listeners.map((urls) => Promise.all(urls.map(getImageSize)))
+      );
+      expect(sizes).toEqual([
+        [
+          [SIZE, SIZE],
+          [60, 40],
+        ],
+        [
+          [60, 40],
+          [SIZE, SIZE],
+        ],
+      ]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+itOnEitherAPI(
+  'a view says that it wants a frame while a capture waits',
+  async ({ renderWindow, view }) => {
+    expect(view.getNotifyStartCaptureImage()).toBe(false);
+    const capture = view.captureNextImage('image/png', { size: [60, 40] });
+    expect(view.getNotifyStartCaptureImage()).toBe(true);
+    renderWindow.render();
+    await capture;
+    expect(view.getNotifyStartCaptureImage()).toBe(false);
+  }
+);
+
+// A view class of an application whose invokeImageReady() marks the images.
+const newMarkingView = macro.newInstance((publicAPI, model, initialValues) => {
+  vtkView.extend(publicAPI, model, initialValues);
+  const superInvokeImageReady = publicAPI.invokeImageReady;
+  publicAPI.invokeImageReady = (url) => superInvokeImageReady(`${url}#marked`);
+});
+
+itOnEitherAPI(
+  'a capture takes the image that an own invokeImageReady() passes on',
+  async ({ renderWindow, view }) => {
+    const capture = view.captureNextImage('image/png', { size: [60, 40] });
+    renderWindow.render();
+    const [url, mark] = (await capture).split('#');
+    expect(mark).toBe('marked');
+    expect(await getImageSize(url)).toEqual([60, 40]);
+  },
+  newMarkingView
+);
+
+// A view class of an application that draws and reads its frames itself.
+const newOwnFrameView = macro.newInstance((publicAPI, model, initialValues) => {
+  vtkView.extend(publicAPI, model, initialValues);
+  publicAPI.traverseAllPasses = () => {
+    model.renderPasses.forEach((pass) => pass.traverse(publicAPI, null));
+    if (__VTK_TEST_WEBGPU__) {
+      model.device.submitCommandEncoder(model.commandEncoder);
+      model.commandEncoder = null;
+    }
+    if (model.notifyStartCaptureImage) {
+      publicAPI.invokeImageReady(model.canvas.toDataURL());
+    }
+  };
+});
+
+itOnEitherAPI(
+  'captures end for a view class with an own traverseAllPasses()',
+  async ({ renderWindow, view }) => {
+    const capture = view.captureNextImage();
+    renderWindow.render();
+    expect(await getImageSize(await capture)).toEqual([SIZE, SIZE]);
+
+    const resized = view.captureNextImage('image/png', { size: [60, 40] });
+    renderWindow.render();
+    expect(await getImageSize(await resized)).toEqual([60, 40]);
+    expect(view.getSize()).toEqual([SIZE, SIZE]);
+  },
+  newOwnFrameView
 );
