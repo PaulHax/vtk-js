@@ -10,6 +10,8 @@ import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkWebGPUForwardPass from 'vtk.js/Sources/Rendering/WebGPU/ForwardPass';
 import vtkWebGPUOpaquePass from 'vtk.js/Sources/Rendering/WebGPU/OpaquePass';
 import vtkWebGPURenderEncoder from 'vtk.js/Sources/Rendering/WebGPU/RenderEncoder';
+import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
+import vtkWebGPUTexture from 'vtk.js/Sources/Rendering/WebGPU/Texture';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 
 const SIZE = 64;
@@ -175,6 +177,33 @@ fn main(
 }
 `;
 
+function createGreenTexture(viewNode) {
+  const device = viewNode.getDevice();
+  const texture = vtkWebGPUTexture.newInstance({ label: 'own' });
+  texture.create(device, {
+    width: SIZE,
+    height: SIZE,
+    format: 'rgba16float',
+    // eslint-disable-next-line no-undef, no-bitwise
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  });
+  const commands = device.getHandle().createCommandEncoder();
+  commands
+    .beginRenderPass({
+      colorAttachments: [
+        {
+          view: texture.getHandle().createView(),
+          clearValue: [0, 1, 0, 1],
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    })
+    .end();
+  device.getHandle().queue.submit([commands.finish()]);
+  return texture;
+}
+
 [
   [
     'shader',
@@ -198,6 +227,32 @@ fn main(
     },
     { left: [0, 0, 0, 255], right: GREEN, beside: [0, 0, 0, 255] },
   ],
+  [
+    'shader function',
+    (model) => {
+      const tag = '//VTK::RenderEncoder::Impl';
+      model._finalBlitEncoder.setPipelineHash('swapped');
+      model._finalBlitEncoder.setReplaceShaderCodeFunction((pipeline) => {
+        const description = pipeline.getShaderDescription('fragment');
+        description.addOutput('vec4<f32>', 'outColor');
+        description.setCode(
+          vtkWebGPUShaderCache.substitute(description.getCode(), tag, [
+            'output.outColor = computedColor.bgra;',
+          ]).result
+        );
+      });
+    },
+    { left: BLUE, right: CYAN, beside: RED },
+  ],
+  [
+    'texture',
+    (model, viewNode) => {
+      model._fullScreenQuad.setTextureViews([
+        createGreenTexture(viewNode).createView('opaquePassColorTexture'),
+      ]);
+    },
+    { left: GREEN, right: GREEN, beside: GREEN },
+  ],
 ].forEach(([part, change, expected]) =>
   test(`an application can give the final blit its own ${part}`, async (gc) => {
     const newForwardPass = extendClass(
@@ -215,6 +270,18 @@ fn main(
     expect(show(scene)).toEqual(expected);
   })
 );
+
+test('an application can make the final blit again between two frames', async (gc) => {
+  const forwardPass = vtkWebGPUForwardPass.newInstance();
+  const scene = await createScene(gc, { forwardPass });
+  show(scene);
+  await new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve));
+  });
+  forwardPass.createFinalBlitEncoder(scene.view);
+  scene.base.setBackground(0, 1, 0);
+  expect(show(scene)).toEqual({ left: RED, right: YELLOW, beside: GREEN });
+});
 
 // An opaque pass with a render encoder of the application
 const createOpaquePass = (gc, createEncoder) =>

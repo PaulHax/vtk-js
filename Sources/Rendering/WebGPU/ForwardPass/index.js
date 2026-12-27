@@ -101,6 +101,23 @@ function finalBlitSettings(format, overwrites) {
   };
 }
 
+// What an application can change on the encoder of the final blit. The views and
+// the load operation change in every frame.
+function getEncoderState(encoder) {
+  const { colorAttachments, ...description } = encoder.getDescription();
+  return [
+    encoder,
+    encoder.getPipelineHash(),
+    encoder.getPipelineSettings(),
+    encoder.getReplaceShaderCodeFunction(),
+    ...encoder.getColorTextureViews(),
+    JSON.stringify([
+      description,
+      colorAttachments.map(({ view, loadOp, ...attachment }) => attachment),
+    ]),
+  ];
+}
+
 // The size of the image a reduction factor renders: the canvas size divided
 // by the factor and rounded up, per axis.
 function reducedImageSizeOf(canvas, factor) {
@@ -397,8 +414,10 @@ function vtkForwardPass(publicAPI, model) {
   // too. Some GPUs take long to clear a canvas, so a blit that covers it all
   // overwrites it instead. An application can blend its image in another way.
   function getOverwritingEncoder(viewNode) {
+    const state = getEncoderState(model._finalBlitEncoder);
     if (
-      model._finalBlitEncoder.getPipelineSettings() !== model._finalBlitSettings
+      state.length !== model._finalBlitState?.length ||
+      state.some((part, i) => part !== model._finalBlitState[i])
     ) {
       return null;
     }
@@ -467,10 +486,14 @@ function vtkForwardPass(publicAPI, model) {
     }
     const quad = isReduced ? model._magnifyingQuad : model._fullScreenQuad;
     // The opaque pass replaces its color texture when the sample count
-    // changes.
+    // changes. An application can blit a texture of its own.
     const colorView = model.opaquePass.getColorTextureView();
-    if (quad.getTextureViews()[0] !== colorView) {
+    const [quadView] = quad.getTextureViews();
+    if (quadView !== colorView && (isReduced || quadView === model._blitView)) {
       quad.setTextureViews([colorView]);
+      if (!isReduced) {
+        model._blitView = colorView;
+      }
     }
     quad.prepareAndDraw(encoder);
     encoder.end();
@@ -519,14 +542,11 @@ function vtkForwardPass(publicAPI, model) {
   // An application can change the encoder and the quad here, or draw with them
   // in its own finalPass().
   publicAPI.createFinalBlitEncoder = (viewNode) => {
-    model._finalBlitSettings = finalBlitSettings(
-      viewNode.getPresentationFormat(),
-      false
-    );
     model._finalBlitEncoder = createBlitEncoder(
       'fpf',
-      model._finalBlitSettings
+      finalBlitSettings(viewNode.getPresentationFormat(), false)
     );
+    model._overwritingBlitEncoder = null;
     model._fsqSampler = vtkWebGPUSampler.newInstance({
       label: 'finalPassSampler',
     });
@@ -539,11 +559,13 @@ function vtkForwardPass(publicAPI, model) {
       'fpfsq',
       finalBlitFragTemplate
     );
+    [model._blitView] = model._fullScreenQuad.getTextureViews();
     model._finalBlitOutputTextureView = vtkWebGPUTextureView.newInstance();
     model._finalBlitEncoder.setColorTextureView(
       0,
       model._finalBlitOutputTextureView
     );
+    model._finalBlitState = getEncoderState(model._finalBlitEncoder);
   };
 
   publicAPI.incrementOpaqueActorCount = () => model.opaqueActorCount++;
@@ -613,6 +635,8 @@ function vtkForwardPass(publicAPI, model) {
     model.defaultTranslucentPass = null;
     model.volumePass = null;
     model._finalBlitEncoder = null;
+    model._finalBlitState = null;
+    model._blitView = null;
     model._overwritingBlitEncoder = null;
     model._finalBlitOutputTextureView = null;
     model._fullScreenQuad = null;
