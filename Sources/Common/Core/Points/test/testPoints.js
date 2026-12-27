@@ -67,6 +67,14 @@ it('changes point dimension independently of point count', () => {
   expect(points.getPoint(0)).toEqual([0, 0, 0]);
 });
 
+it('keeps 2D points when their number stays the same', () => {
+  const values = Float32Array.of(1, 2, 3, 4);
+  const points = vtkPoints.newInstance({ numberOfComponents: 2, values });
+  points.setNumberOfPoints(2);
+  expect(points.getNumberOfComponents()).toBe(2);
+  expect(points.getData()).toEqual(Float32Array.of(1, 2, 3, 4));
+});
+
 it.each(['deepCopy', 'shallowCopy'])(
   'keeps point bounds independent after %s',
   (method) => {
