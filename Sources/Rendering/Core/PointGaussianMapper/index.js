@@ -193,7 +193,7 @@ function vtkPointGaussianMapper(publicAPI, model) {
     const inputTime = input?.getReferenceByName('mtime');
     if (inputTime !== mappedInputTime) {
       mappedInputTime = inputTime;
-      model._colorBuildState = [];
+      model.colorBuildString = null;
     }
     superClass.mapScalars(input, alpha);
   };

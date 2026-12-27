@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest';
 
+import macro from 'vtk.js/Sources/macros';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkLookupTable from 'vtk.js/Sources/Common/Core/LookupTable';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
@@ -210,6 +211,31 @@ it('maps scalars again when they change, but not when the points move', () => {
   const newColors = mapper.getColorMapColors();
   expect(newColors.getTuple(0)).toEqual(colors.getTuple(2));
   expect(newColors.getTuple(0)).not.toEqual(colors.getTuple(0));
+});
+
+it('maps the scalars again for a subclass that resets colorBuildString', () => {
+  const newRemappingMapper = macro.newInstance((publicAPI, model, values) => {
+    vtkMapper.extend(publicAPI, model, values);
+    publicAPI.remap = () => {
+      model.colorBuildString = null;
+    };
+  });
+  const scalars = vtkDataArray.newInstance({
+    name: 'data',
+    values: new Float32Array([0.0, 1.0]),
+  });
+  const polydata = vtkPolyData.newInstance();
+  polydata.getPointData().setScalars(scalars);
+  const mapper = newRemappingMapper();
+  mapper.setInputData(polydata);
+  mapper.setLookupTable(vtkLookupTable.newInstance());
+  mapper.mapScalars(polydata, 1.0);
+  const colors = mapper.getColorMapColors();
+
+  scalars.getData()[0] = 1.0;
+  mapper.remap();
+  mapper.mapScalars(polydata, 1.0);
+  expect(mapper.getColorMapColors().getTuple(0)).toEqual(colors.getTuple(1));
 });
 
 it('shows RGBA scalars edited in place without mapping them', () => {

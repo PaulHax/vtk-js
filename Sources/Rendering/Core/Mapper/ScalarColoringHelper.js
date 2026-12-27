@@ -386,17 +386,16 @@ function scalarColoring(publicAPI, model) {
       model.colorTextureMap = null;
       model.colorMapColors = null;
       // the same scalars can come back
-      model._colorBuildState = [];
+      model.colorBuildString = null;
+      model._coloredScalars = null;
       return;
     }
 
     // we want to only recompute when something has changed
-    const buildState = model._colorBuildState;
+    const toString = `${publicAPI.getMTime()}${scalars.getMTime()}${alpha}`;
     if (
-      buildState[0] === publicAPI.getMTime() &&
-      buildState[1] === scalars &&
-      buildState[2] === scalars.getMTime() &&
-      buildState[3] === alpha
+      model.colorBuildString === toString &&
+      model._coloredScalars === scalars
     ) {
       return;
     }
@@ -425,12 +424,8 @@ function scalarColoring(publicAPI, model) {
         );
       }
     }
-    model._colorBuildState = [
-      publicAPI.getMTime(),
-      scalars,
-      scalars.getMTime(),
-      alpha,
-    ];
+    model.colorBuildString = `${publicAPI.getMTime()}${scalars.getMTime()}${alpha}`;
+    model._coloredScalars = scalars;
   };
 
   // Protected method
@@ -642,9 +637,6 @@ function scalarColoring(publicAPI, model) {
 // are preserved.
 const DEFAULT_VALUES = {
   colorMapColors: null, // Same as this->Colors
-  // mapper mtime, scalars, scalars mtime and alpha of the colors, protected so
-  // that getState() does not repeat the scalars
-  _colorBuildState: [],
   areScalarsMappedFromCells: false,
 
   lookupTable: null,
