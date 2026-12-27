@@ -194,13 +194,15 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
 
   // prevent default context lost handler; an externally owned canvas
   // (manageCanvas=false) keeps its host's context-loss handling
-  let isContextLost = false;
-  const handleContextLost = (event) => {
-    event.preventDefault();
-    isContextLost = true;
-  };
+  const preventDefault = (event) => event.preventDefault();
   if (model.manageCanvas) {
-    model.canvas.addEventListener('webglcontextlost', handleContextLost, false);
+    model.canvas.addEventListener('webglcontextlost', preventDefault, false);
+  }
+
+  // An object of the context, which WebGL no longer knows after a loss
+  let contextMarker = null;
+  function markContext() {
+    contextMarker = model.context.createShader(model.context.VERTEX_SHADER);
   }
 
   // Auto update style
@@ -338,6 +340,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
         publicAPI.resizeFromChildRenderWindows();
         if (model.context) {
           createGLContext();
+          markContext();
         }
         model.textureUnitManager = vtkOpenGLTextureUnitManager.newInstance();
         model.textureUnitManager.setContext(model.context);
@@ -457,13 +460,12 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     if (!gl) return;
     graphicsResourceGeneration += 1;
     publicAPI.releaseGraphicsResources();
-    // Every node may hold objects of the lost context, so the next render
-    // starts with new ones. Without an event of the canvas, an application that
-    // calls this keeps its nodes.
-    if (!model.manageCanvas || isContextLost) {
+    // Every node may hold objects of a lost context, so the next render starts
+    // with new ones. With a living context, an application keeps its nodes.
+    if (!gl.isShader(contextMarker)) {
       removeRendererNodes(publicAPI);
+      markContext();
     }
-    isContextLost = false;
     model.cullFaceEnabled = false;
     model.cullFaceMode = null;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -1219,7 +1221,7 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
   };
 
   function clearEvents() {
-    model.canvas.removeEventListener('webglcontextlost', handleContextLost);
+    model.canvas.removeEventListener('webglcontextlost', preventDefault);
     model.canvas.removeEventListener('webglcontextrestored', restoreContext);
   }
 
@@ -1281,6 +1283,9 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
         model.shaderCache.releaseGraphicsResources(publicAPI);
       }
       if (model.context) {
+        if (model.context.isShader(contextMarker)) {
+          model.context.deleteShader(contextMarker);
+        }
         deleteGLContext();
       }
       publicAPI.setContainer();

@@ -14,12 +14,15 @@ import vtkImageMapper from 'vtk.js/Sources/Rendering/Core/ImageMapper';
 import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
+import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkBufferObject from 'vtk.js/Sources/Rendering/OpenGL/BufferObject';
 import vtkCellArrayBufferObject from 'vtk.js/Sources/Rendering/OpenGL/CellArrayBufferObject';
 import vtkHelper from 'vtk.js/Sources/Rendering/OpenGL/Helper';
 import vtkOpenGLImageMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageMapper';
 import vtkOpenGLImageResliceMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageResliceMapper';
 import vtkOpenGLPolyDataMapper from 'vtk.js/Sources/Rendering/OpenGL/PolyDataMapper';
+import vtkOpenGLRenderWindow from 'vtk.js/Sources/Rendering/OpenGL/RenderWindow';
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 
 // What an application does with the nodes and GPU resources of a WebGL view.
@@ -40,6 +43,26 @@ function createScene() {
   const scene = createTrackedRenderView(gc);
   scene.renderer.setBackground(0, 0, 0);
   return { gc, ...scene };
+}
+
+// A view on a canvas that the application owns
+function createHostScene() {
+  const gc = testUtils.createGarbageCollector();
+  onTestFinished(() => gc.releaseResources());
+  const renderWindow = gc.registerResource(vtkRenderWindow.newInstance());
+  const renderer = gc.registerResource(
+    vtkRenderer.newInstance({ background: [0, 0, 0] })
+  );
+  renderWindow.addRenderer(renderer);
+  const view = gc.registerResource(
+    vtkOpenGLRenderWindow.newInstance({
+      canvas: document.createElement('canvas'),
+      manageCanvas: false,
+    })
+  );
+  renderWindow.addView(view);
+  view.setSize(60, 60);
+  return { gc, renderer, renderWindow, view };
 }
 
 function addSlice({ gc, renderer }, mapper, scalars) {
@@ -181,14 +204,76 @@ describe.skipIf(__VTK_TEST_NO_WEBGL__)('resources of an application', () => {
     expect(readCenterPixel(scene.view)[0]).toBe(200);
   });
 
-  it('restoreContext() on a living context keeps the nodes', () => {
+  it('an application can put the color buffer of a mesh back', () => {
     const scene = createScene();
     const { mapper } = addSphere(scene);
     scene.renderWindow.render();
-    const node = scene.view.getViewNodeFor(mapper);
+    const cellBuffer = vtkCellArrayBufferObject.newInstance();
+    cellBuffer.setOpenGLRenderWindow(scene.view);
+    const input = mapper.getInputData();
+    const colors = new Uint8Array(4 * input.getNumberOfPoints()).fill(255);
+    cellBuffer.createVBO(input.getPolys(), 'polys', 2, {
+      points: input.getPoints(),
+      colors: vtkDataArray.newInstance({
+        numberOfComponents: 4,
+        values: colors,
+      }),
+      cellOffset: 0,
+    });
+    const colorBuffer = cellBuffer.getColorBO();
+    const size = colorBuffer.getAllocatedGPUMemoryInBytes();
+    cellBuffer.setColorBO(null);
+    cellBuffer.setColorBO(colorBuffer);
+    expect(size).toBeGreaterThan(0);
+    expect(colorBuffer.getAllocatedGPUMemoryInBytes()).toBe(size);
+    expect(colorBuffer.getHandle()).toBeTruthy();
+    cellBuffer.releaseGraphicsResources();
+  });
+
+  it.each([
+    ['its own canvas', createScene],
+    ['the canvas of a host', createHostScene],
+  ])(
+    'restoreContext() on the living context of %s keeps the nodes',
+    (_, create) => {
+      const scene = create();
+      const { mapper } = addSphere(scene);
+      scene.renderWindow.render();
+      const node = scene.view.getViewNodeFor(mapper);
+      scene.view.restoreContext();
+      scene.renderWindow.render();
+      expect(scene.view.getViewNodeFor(mapper)).toBe(node);
+      expect(Array.from(readCenterPixel(scene.view))).toEqual([255, 0, 0, 255]);
+    }
+  );
+
+  it('a view that takes over the canvas of a host draws again after a lost context', async () => {
+    const scene = createHostScene();
+    scene.view.setManageCanvas(true);
+    addSphere(scene);
+    scene.renderWindow.render();
+    const canvas = scene.view.getCanvas();
+    canvas.addEventListener('webglcontextlost', (event) =>
+      event.preventDefault()
+    );
+    // An event has to be over before the context can change again
+    const settle = (name) =>
+      new Promise((resolve) => {
+        canvas.addEventListener(name, () => setTimeout(resolve), {
+          once: true,
+        });
+      });
+    const extension = scene.view
+      .getContext()
+      .getExtension('WEBGL_lose_context');
+    const lost = settle('webglcontextlost');
+    extension.loseContext();
+    await lost;
+    const restored = settle('webglcontextrestored');
+    extension.restoreContext();
+    await restored;
     scene.view.restoreContext();
     scene.renderWindow.render();
-    expect(scene.view.getViewNodeFor(mapper)).toBe(node);
     expect(Array.from(readCenterPixel(scene.view))).toEqual([255, 0, 0, 255]);
   });
 

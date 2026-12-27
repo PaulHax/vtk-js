@@ -28,6 +28,9 @@ function vtkOpenGLSphereMapper(publicAPI, model) {
   // Capture 'parentClass' api for internal use
   const superClass = { ...publicAPI };
 
+  // Any other color buffer belongs to the application that set it
+  let ownColorBO = null;
+
   publicAPI.getShaderTemplate = (shaders, ren, actor) => {
     shaders.Vertex = vtkSphereMapperVS;
     shaders.Fragment = vtkPolyDataFS;
@@ -272,11 +275,13 @@ function vtkOpenGLSphereMapper(publicAPI, model) {
       colorData = c.getData();
       packedUCVBO = new Uint8Array(3 * numPoints * 4);
       if (!vbo.getColorBO()) {
-        vbo.setColorBO(vtkBufferObject.newInstance());
+        ownColorBO = vtkBufferObject.newInstance();
+        vbo.setColorBO(ownColorBO);
       }
       vbo.getColorBO().setOpenGLRenderWindow(model._openGLRenderWindow);
     } else if (vbo.getColorBO()) {
-      vbo.getColorBO().releaseGraphicsResources();
+      ownColorBO?.releaseGraphicsResources();
+      ownColorBO = null;
       vbo.setColorBO(null);
     }
     vbo.setColorComponents(colorComponents);
