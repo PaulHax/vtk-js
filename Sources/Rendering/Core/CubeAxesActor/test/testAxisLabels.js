@@ -14,10 +14,19 @@ it('vtkCubeAxesActor draws the axis labels given to newInstance', () => {
   expect(actor.getTextValues()).toEqual(expect.arrayContaining(axisLabels));
 });
 
-it('vtkCubeAxesActor has default axis labels', () => {
-  expect(vtkCubeAxesActor.newInstance().getAxisLabels()).toEqual([
-    'X-Axis',
-    'Y-Axis',
-    'Z-Axis',
-  ]);
+it.for([
+  ['no option', {}],
+  ['undefined', { axisLabels: undefined }],
+  ['null', { axisLabels: null }],
+  ['two labels', { axisLabels: ['Time', 'Depth'] }],
+])('vtkCubeAxesActor has default axis labels with %s', ([, options]) => {
+  const actor = vtkCubeAxesActor.newInstance({
+    ...options,
+    dataBounds: [-1, 1, -1, 1, -1, 1],
+  });
+  actor.setCamera(vtkCamera.newInstance({ position: [3, 4, 5] }));
+
+  const defaults = ['X-Axis', 'Y-Axis', 'Z-Axis'];
+  expect(actor.getAxisLabels()).toEqual(defaults);
+  expect(actor.getTextValues()).toEqual(expect.arrayContaining(defaults));
 });

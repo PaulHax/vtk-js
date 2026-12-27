@@ -813,17 +813,19 @@ function vtkCubeAxesActor(publicAPI, model) {
 // ----------------------------------------------------------------------------
 
 function defaultValues(publicAPI, model, initialValues) {
+  const { axisLabels } = initialValues;
   return {
     boundsScaleFactor: 1.3,
     camera: null,
     dataBounds: [...vtkBoundingBox.INIT_BOUNDS],
     faceVisibilityAngle: 8,
     gridLines: true,
-    axisLabels: ['X-Axis', 'Y-Axis', 'Z-Axis'],
     axisTitlePixelOffset: 35.0,
     tickLabelPixelOffset: 12.0,
     generateTicks: defaultGenerateTicks,
     ...initialValues,
+    axisLabels:
+      axisLabels?.length === 3 ? axisLabels : ['X-Axis', 'Y-Axis', 'Z-Axis'],
     axisTextStyle: {
       fontColor: 'white',
       fontStyle: 'normal',
