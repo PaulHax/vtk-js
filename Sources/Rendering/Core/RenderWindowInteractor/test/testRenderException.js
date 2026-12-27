@@ -1,9 +1,12 @@
 import { it, expect, onTestFinished, vi } from 'vitest';
+import macro from 'vtk.js/Sources/macros';
+import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
   createFailingScene,
   expectSameImageAfterRenderThrows,
+  readCenterPixel,
   renderToImage,
 } from 'vtk.js/Sources/Testing/renderTestUtils';
 
@@ -121,3 +124,83 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     gc.releaseResources();
   }
 );
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'draws the views after one that stays broken',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const [broken, healthy] = [0, 1].map(() => createFailingScene(gc));
+    broken.filter.setFailing(true);
+    healthy.renderer.removeAllViewProps();
+    const renderAll = () =>
+      [broken, healthy].forEach(({ renderWindow }) => renderWindow.render());
+
+    expect(renderAll).toThrow('filter failed');
+    healthy.renderer.setBackground(0, 1, 0);
+    renderAll();
+    expect([...readCenterPixel(healthy.view)]).toEqual([0, 255, 0, 255]);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'throws the error of a scene that stays broken once in an animation',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, filter } = createFailingScene(gc);
+    const errors = collectUncaughtErrors();
+
+    const interactor = renderWindow.getInteractor();
+    filter.setFailing(true);
+    interactor.requestAnimation('test');
+    onTestFinished(() => interactor.cancelAnimation('test', true));
+    await nextFrame();
+    await nextFrame();
+    await nextFrame();
+    expect(errors).toEqual(['filter failed']);
+
+    interactor.cancelAnimation('test', true);
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'throws the error of a listener that fails in every frame once',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow } = createFailingScene(gc);
+    const errors = collectUncaughtErrors();
+
+    const interactor = renderWindow.getInteractor();
+    interactor.onAnimation(() => {
+      throw new Error('filter failed');
+    });
+    interactor.requestAnimation('test');
+    onTestFinished(() => interactor.cancelAnimation('test', true));
+    await nextFrame();
+    await nextFrame();
+    await nextFrame();
+    expect(errors).toEqual(['filter failed']);
+
+    interactor.cancelAnimation('test', true);
+    gc.releaseResources();
+  }
+);
+
+it('calls an own render() only when the animation has ended', async () => {
+  const calls = [];
+  const newInteractor = macro.newInstance((publicAPI, model, values) => {
+    vtkRenderWindowInteractor.extend(publicAPI, model, values);
+    publicAPI.render = () => calls.push('render');
+  });
+  const gc = testUtils.createGarbageCollector();
+  const interactor = gc.registerResource(newInteractor());
+  interactor.onRenderEvent(() => calls.push('frame'));
+
+  interactor.requestAnimation('test');
+  await nextFrame();
+  await nextFrame();
+  interactor.cancelAnimation('test');
+  expect(calls).toEqual(['frame', 'frame', 'render']);
+  gc.releaseResources();
+});
