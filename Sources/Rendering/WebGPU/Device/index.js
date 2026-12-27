@@ -153,15 +153,15 @@ function vtkWebGPUDevice(publicAPI, model) {
   };
 
   publicAPI.getPipeline = (hash) => {
-    if (hash in model._pipelines) {
-      return model._pipelines[hash];
+    if (hash in model.pipelines) {
+      return model.pipelines[hash];
     }
     return null;
   };
 
   publicAPI.createPipeline = (hash, pipeline) => {
     pipeline.initialize(publicAPI, hash);
-    model._pipelines[hash] = pipeline;
+    model.pipelines[hash] = pipeline;
   };
 
   // The pipeline is cached at once, so that a second request for the hash
@@ -170,7 +170,7 @@ function vtkWebGPUDevice(publicAPI, model) {
   // retried. The pipelinesReady event follows the last pending compilation.
   publicAPI.createPipelineAsync = (hash, pipeline) => {
     const compiled = pipeline.initializeAsync(publicAPI, hash);
-    model._pipelines[hash] = pipeline;
+    model.pipelines[hash] = pipeline;
     model._pendingPipelines.add(pipeline);
     compiled
       .catch((error) => {
@@ -286,7 +286,12 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.textureManager = vtkWebGPUTextureManager.newInstance();
   model.textureManager.setDevice(publicAPI);
 
-  model._pipelines = {};
+  // Not enumerable, because the state cannot contain live pipelines.
+  Object.defineProperty(model, 'pipelines', {
+    enumerable: false,
+    value: {},
+    writable: true,
+  });
   model._pendingPipelines = new Set();
   model._pipelineWaiters = [];
 

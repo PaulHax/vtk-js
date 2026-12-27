@@ -82,7 +82,7 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
   };
 
   publicAPI.begin = (encoder) => {
-    model._drawCallbacks = [];
+    model.drawCallbacks = [];
     model._lateDrawCallbacks = [];
     // A pass can write timestamps for one timer only.
     const timestampWrites =
@@ -113,8 +113,9 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
 
   publicAPI.end = () => {
     model.replayBindGroups = new Map();
-    replay(model._drawCallbacks);
+    replay(model.drawCallbacks);
     replay(model._lateDrawCallbacks);
+    model._lateDrawCallbacks = [];
     model.replayBindGroups = null;
     if (model.label) {
       model.handle.popDebugGroup();
@@ -241,7 +242,7 @@ function vtkWebGPURenderEncoder(publicAPI, model) {
       return;
     }
     // Emissive draws test opaque depth without writing depth themselves.
-    const group = afterOpaque ? model._lateDrawCallbacks : model._drawCallbacks;
+    const group = afterOpaque ? model._lateDrawCallbacks : model.drawCallbacks;
     // Source-over blending must preserve callback order across pipelines.
     const start = model.preserveDrawOrder ? Math.max(0, group.length - 1) : 0;
     for (let i = start; i < group.length; i++) {
@@ -276,6 +277,13 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   // Build VTK API
   macro.obj(publicAPI, model);
+
+  // Not enumerable, because the state cannot contain live pipelines.
+  Object.defineProperty(model, 'drawCallbacks', {
+    enumerable: false,
+    writable: true,
+  });
+  model._lateDrawCallbacks = [];
 
   model.description = {
     colorAttachments: [
