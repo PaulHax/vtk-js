@@ -27,6 +27,7 @@ function createWindow(viewId) {
   return {
     applyBehaviors: (behaviors) =>
       applyBehaviors(renderWindow, { behaviors }, context),
+    axesCamera: axes.getActiveCamera(),
     // Move the main camera and return where the axes camera ends up
     moveMainCamera: (...position) => {
       main.getActiveCamera().setPosition(...position);
@@ -47,6 +48,17 @@ it('autoOrientation keeps the axes aligned until it leaves the state', () => {
 
   view.applyBehaviors({});
   expect(view.moveMainCamera(10, 0, 0)).toEqual([0, 6.8, 0]);
+});
+
+it('autoOrientation leaves the axes camera of a state where it is', () => {
+  const view = createWindow('axesCameraOfState');
+  view.axesCamera.setPosition(3, 0, 0);
+
+  view.applyBehaviors({ autoOrientation: 1 });
+  view.applyBehaviors({ autoOrientation: 1 });
+  expect(view.axesCamera.getPosition()).toEqual([3, 0, 0]);
+
+  expect(view.moveMainCamera(0, 10, 0)).toEqual([0, 6.8, 0]);
 });
 
 it('a CameraSync stops when it leaves the state', () => {
