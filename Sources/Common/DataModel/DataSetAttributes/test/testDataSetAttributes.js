@@ -103,3 +103,22 @@ it.each(attrTypes)(
     expect(attributes[`get${attType}`]()).toBe(null);
   }
 );
+
+it.each(attrTypes)(
+  'Test vtkDataSetAttributes keeps the chosen %s when it is filled again',
+  (attType) => {
+    const attributes = vtkDataSetAttributes.newInstance();
+    const fill = () =>
+      ['first', 'chosen'].forEach((name) =>
+        attributes.addArray(
+          vtkDataArray.newInstance({ name, values: new Float32Array(3) })
+        )
+      );
+    fill();
+    attributes[`setActive${attType}`]('chosen');
+
+    attributes.initialize();
+    fill();
+    expect(attributes[`get${attType}`]().getName()).toBe('chosen');
+  }
+);
