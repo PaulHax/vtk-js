@@ -13,31 +13,9 @@ function vtkOpenGLActor(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLActor');
 
-  // The mapper and the textures that the child nodes were made for
-  let builtMapper = null;
-  let builtTextures = null;
-
   // The first texture that the shader of the mapper was made for
   let shaderTarget;
   let shaderComponents;
-
-  const superTraverse = publicAPI.traverse;
-  publicAPI.traverse = (renderPass) => {
-    if (!model.renderable) {
-      return;
-    }
-    if (model.renderable.getNestedVisibility()) {
-      superTraverse(renderPass);
-    } else if (
-      model.children.length &&
-      (model.renderable.getMapper() !== builtMapper ||
-        model.renderable.getTextures() !== builtTextures)
-    ) {
-      // A hidden actor keeps its buffers for the time it is shown again, but
-      // not those of a mapper or a texture that it no longer has.
-      publicAPI.buildPass(true);
-    }
-  };
 
   // Builds myself.
   publicAPI.buildPass = (prepass) => {
@@ -48,11 +26,9 @@ function vtkOpenGLActor(publicAPI, model) {
       model._openGLRenderer =
         publicAPI.getFirstAncestorOfType('vtkOpenGLRenderer');
       model.context = model._openGLRenderWindow.getContext();
-      builtMapper = model.renderable.getMapper();
-      builtTextures = model.renderable.getTextures();
       publicAPI.prepareNodes();
-      publicAPI.addMissingNodes(builtTextures);
-      publicAPI.addMissingNode(builtMapper);
+      publicAPI.addMissingNodes(model.renderable.getTextures());
+      publicAPI.addMissingNode(model.renderable.getMapper());
       publicAPI.removeUnusedNodes();
 
       // we store textures and mapper

@@ -1,75 +1,94 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
   createConeActor,
   createTrackedRenderView,
+  readCenterPixel,
 } from 'vtk.js/Sources/Testing/renderTestUtils';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
-import vtkOpenGLActor from 'vtk.js/Sources/Rendering/OpenGL/Actor';
+import macro from 'vtk.js/Sources/macros';
+import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
+import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
+import vtkPixelSpaceCallbackMapper from 'vtk.js/Sources/Rendering/Core/PixelSpaceCallbackMapper';
 import vtkTexture from 'vtk.js/Sources/Rendering/Core/Texture';
+import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
+import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 
 describe('vtkOpenGLActor visibility traversal', () => {
-  it('retains mapper nodes while hidden and rebuilds them when visible again', () => {
-    let visible = false;
-    const mapper = {};
-    const textures = [];
-    const renderable = {
-      getMapper: vi.fn(() => mapper),
-      getNestedVisibility: vi.fn(() => visible),
-      getTextures: vi.fn(() => textures),
-    };
-    let mapperNodeVisited = false;
-    const mapperNode = {
-      delete: vi.fn(),
-      getRenderable: () => mapper,
-      getViewNodeFor: (dataObject) =>
-        dataObject === mapper ? mapperNode : undefined,
-      getVisited: () => mapperNodeVisited,
-      isA: () => false,
-      setParent: vi.fn(),
-      setRenderable: vi.fn(),
-      setVisited: (visited) => {
-        mapperNodeVisited = visited;
-      },
-      traverse: vi.fn(),
-    };
+  it.skipIf(__VTK_TEST_NO_WEBGL__)(
+    'makes the view nodes of a hidden actor',
+    () => {
+      const gc = testUtils.createGarbageCollector();
+      const { renderer, renderWindow, view } = createTrackedRenderView(gc);
+      const actor = createConeActor(gc);
+      actor.setVisibility(false);
+      renderer.addActor(actor);
+      renderWindow.render();
+      expect(view.getViewNodeFor(actor.getMapper())).toBeTruthy();
+      gc.releaseResources();
+    }
+  );
 
-    const actorNode = vtkOpenGLActor.newInstance({ renderable });
-    const createNode = vi.fn(() => mapperNode);
-    actorNode.setMyFactory({ createNode });
-    const renderWindowNode = { getContext: () => ({}) };
-    const rendererNode = {
-      getLastAncestorOfType: () => renderWindowNode,
-      isA: (className) => className === 'vtkOpenGLRenderer',
-    };
-    actorNode.setParent(rendererNode);
+  // An element of the page that is there while its actor is visible
+  it.skipIf(__VTK_TEST_NO_WEBGL__)(
+    'tells the mapper node of an application that its actor is hidden',
+    () => {
+      const gc = testUtils.createGarbageCollector();
+      const label = gc.registerDOMElement(document.createElement('div'));
+      const newLabelMapper = macro.newInstance((publicAPI, model, values) => {
+        vtkMapper.extend(publicAPI, model, values);
+        model.classHierarchy.push('vtkTestLabelMapper');
+      });
+      const newLabelNode = macro.newInstance((publicAPI, model, values) => {
+        vtkViewNode.extend(publicAPI, model, values);
+        publicAPI.buildPass = (prepass) => {
+          if (prepass) {
+            const actorNode =
+              publicAPI.getFirstAncestorOfType('vtkOpenGLActor');
+            label.hidden = !actorNode.getRenderable().getVisibility();
+          }
+        };
+      });
+      registerOverride('vtkTestLabelMapper', newLabelNode);
 
-    const buildPass = {
-      getOperation: () => 'buildPass',
-      getTraverseOperation: () => undefined,
-    };
+      const { renderer, renderWindow } = createTrackedRenderView(gc);
+      const actor = createConeActor(gc);
+      actor.setMapper(gc.registerResource(newLabelMapper()));
+      renderer.addActor(actor);
+      renderWindow.render();
+      expect(label.hidden).toBe(false);
+      actor.setVisibility(false);
+      renderWindow.render();
+      expect(label.hidden).toBe(true);
+      gc.releaseResources();
+    }
+  );
 
-    actorNode.traverse(buildPass);
-    expect(renderable.getMapper).not.toHaveBeenCalled();
-    expect(mapperNode.traverse).not.toHaveBeenCalled();
-
-    visible = true;
-    actorNode.traverse(buildPass);
-    expect(createNode).toHaveBeenCalledTimes(1);
-    expect(mapperNode.traverse).toHaveBeenCalledTimes(1);
-    expect(actorNode.getViewNodeFor(mapper)).toBe(mapperNode);
-
-    visible = false;
-    actorNode.traverse(buildPass);
-    expect(mapperNode.traverse).toHaveBeenCalledTimes(1);
-    expect(actorNode.getViewNodeFor(mapper)).toBe(mapperNode);
-
-    visible = true;
-    actorNode.traverse(buildPass);
-    expect(createNode).toHaveBeenCalledTimes(1);
-    expect(mapperNode.delete).not.toHaveBeenCalled();
-    expect(mapperNode.traverse).toHaveBeenCalledTimes(2);
-  });
+  it.skipIf(__VTK_TEST_NO_WEBGL__)(
+    'draws an actor in the frame in which a callback shows it',
+    () => {
+      const gc = testUtils.createGarbageCollector();
+      const { renderer, renderWindow, view } = createTrackedRenderView(gc);
+      const actor = createConeActor(gc);
+      actor.getProperty().setLighting(false);
+      actor.setVisibility(false);
+      const callbackMapper = gc.registerResource(
+        vtkPixelSpaceCallbackMapper.newInstance()
+      );
+      callbackMapper.setInputData(
+        createConeActor(gc).getMapper().getInputData()
+      );
+      callbackMapper.setCallback(() => actor.setVisibility(true));
+      const callbackActor = gc.registerResource(vtkActor.newInstance());
+      callbackActor.setMapper(callbackMapper);
+      renderer.addActor(callbackActor);
+      renderer.addActor(actor);
+      renderer.resetCamera(actor.getMapper().getBounds());
+      renderWindow.render();
+      expect(Array.from(readCenterPixel(view))).toEqual([255, 255, 255, 255]);
+      gc.releaseResources();
+    }
+  );
 
   it.skipIf(__VTK_TEST_NO_WEBGL__)(
     'frees what a hidden actor loses and keeps the rest',
