@@ -50,6 +50,7 @@ import { Filter } from 'vtk.js/Sources/Rendering/OpenGL/Texture/Constants';
 import { InterpolationType } from 'vtk.js/Sources/Rendering/Core/ImageProperty/Constants';
 import { Representation } from 'vtk.js/Sources/Rendering/Core/Property/Constants';
 import { VtkDataTypes } from 'vtk.js/Sources/Common/Core/DataArray/Constants';
+import { translucentShaderReplacement } from 'vtk.js/Sources/Rendering/OpenGL/OrderIndependentTranslucentPass';
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 import { Resolve } from 'vtk.js/Sources/Rendering/Core/Mapper/CoincidentTopologyHelper';
 
@@ -107,12 +108,13 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
 
   // Whether an application changes the shaders, with replacements, a render pass
   // or a subclass
+  const hasCustomPass = () => {
+    const replacement = model.currentRenderPass?.getShaderReplacement();
+    return !!replacement && replacement !== translucentShaderReplacement;
+  };
   const isCustomized = () =>
     !!model.renderable.getViewSpecificProperties().OpenGL ||
-    (!!model.currentRenderPass?.getShaderReplacement() &&
-      !model.currentRenderPass.isA?.(
-        'vtkOpenGLOrderIndependentTranslucentPass'
-      )) ||
+    hasCustomPass() ||
     DRAWING_METHODS.some((name) => publicAPI[name] !== model._ownMethods[name]);
 
   let wasCustomized = false;

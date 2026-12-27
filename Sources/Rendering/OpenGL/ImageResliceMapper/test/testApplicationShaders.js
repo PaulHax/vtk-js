@@ -11,8 +11,10 @@ import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
 import { SlabTypes } from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper/Constants';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
+import vtkForwardPass from 'vtk.js/Sources/Rendering/OpenGL/ForwardPass';
 import vtkOpenGLImageResliceMapper from 'vtk.js/Sources/Rendering/OpenGL/ImageResliceMapper';
 import vtkRenderPass from 'vtk.js/Sources/Rendering/SceneGraph/RenderPass';
+import vtkOrderIndependentTranslucentPass from 'vtk.js/Sources/Rendering/OpenGL/OrderIndependentTranslucentPass';
 import { registerOverride } from 'vtk.js/Sources/Rendering/OpenGL/ViewNodeFactory';
 
 const SIZE = 16;
@@ -155,6 +157,44 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
       return readCenterPixel(scene.view)[0];
     });
     expect(levels).toEqual([0, 51, 153]);
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'a translucent pass of a subclass can write the slab thickness into the shader',
+  () => {
+    const scene = createScene();
+    const { actor, mapper } = addSlice(scene, { slabThickness: 1 });
+    actor.getProperty().setOpacity(0.5);
+    scene.renderer.resetCamera();
+    const replace = (shaders) => {
+      shaders.Fragment = shaders.Fragment.replace(
+        IMPLEMENTATION,
+        `gl_FragData[0] = vec4(vec3(${mapper.getSlabThickness()}.0 / 5.0), 1.0);
+         gl_FragData[1].r = 1.0;`
+      );
+    };
+    const translucentPass = macro.newInstance(
+      (publicAPI, model, initialValues) => {
+        vtkOrderIndependentTranslucentPass.extend(
+          publicAPI,
+          model,
+          initialValues
+        );
+        publicAPI.getShaderReplacement = () => replace;
+      }
+    )();
+    scene.view.setRenderPasses([
+      scene.gc.registerResource(
+        vtkForwardPass.newInstance({ translucentPass })
+      ),
+    ]);
+    const levels = [1, 2, 4].map((thickness) => {
+      mapper.setSlabThickness(thickness);
+      scene.renderWindow.render();
+      return readCenterPixel(scene.view)[0];
+    });
+    expect(levels).toEqual([51, 102, 204]);
   }
 );
 

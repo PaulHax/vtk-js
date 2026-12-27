@@ -14,7 +14,7 @@ const { vtkErrorMacro } = macro;
 
 // ----------------------------------------------------------------------------
 
-function translucentShaderReplacement(shaders) {
+export function translucentShaderReplacement(shaders) {
   const substituteRes = vtkShaderProgram.substitute(
     shaders.Fragment,
     '//VTK::RenderPassFragmentShader::Impl',
