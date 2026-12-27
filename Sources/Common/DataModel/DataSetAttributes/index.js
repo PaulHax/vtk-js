@@ -41,6 +41,28 @@ function vtkDataSetAttributes(publicAPI, model) {
   model.classHierarchy.push('vtkDataSetAttributes');
   const superClass = { ...publicAPI };
 
+  // The names of the arrays that were active when the fields were emptied. An
+  // array that fills them again under such a name is active again.
+  let formerNames = {};
+
+  function reactivateAttributes() {
+    Object.entries(formerNames).forEach(([attType, name]) => {
+      const { index } = publicAPI.getArrayWithIndex(name);
+      if (index !== -1) {
+        model[`active${attType}`] = index;
+        delete formerNames[attType];
+      }
+    });
+  }
+
+  ['addArray', 'copyStructure', 'deepCopy'].forEach((name) => {
+    publicAPI[name] = (...args) => {
+      const result = superClass[name](...args);
+      reactivateAttributes();
+      return result;
+    };
+  });
+
   publicAPI.checkNumberOfComponents = (x) => true; // TODO
 
   publicAPI.setAttribute = (arr, uncleanAttType) => {
@@ -68,6 +90,7 @@ function vtkDataSetAttributes(publicAPI, model) {
     } else {
       model[`active${attType}`] = -1;
     }
+    delete formerNames[attType];
     publicAPI.modified();
     return model[`active${attType}`];
   };
@@ -100,12 +123,14 @@ function vtkDataSetAttributes(publicAPI, model) {
         }
       }
       model[`active${attType}`] = arrayIdx;
+      delete formerNames[attType];
       publicAPI.modified();
       return arrayIdx;
     }
 
     if (arrayIdx === -1) {
       model[`active${attType}`] = arrayIdx;
+      delete formerNames[attType];
       publicAPI.modified();
     }
 
@@ -127,12 +152,19 @@ function vtkDataSetAttributes(publicAPI, model) {
 
   // Override to allow proper handling of active attributes
   publicAPI.initializeFields = () => {
+    attrTypes.forEach((attType) => {
+      const array = publicAPI[`get${attType}`]();
+      if (array) {
+        formerNames[attType] = array.getName();
+      }
+    });
     deactivateAttributes();
     superClass.initializeFields();
   };
 
   // Override to allow proper handling of active attributes
   publicAPI.removeAllArrays = () => {
+    formerNames = {};
     deactivateAttributes();
     superClass.removeAllArrays();
   };
@@ -221,6 +253,7 @@ function vtkDataSetAttributes(publicAPI, model) {
   const superShallowCopy = publicAPI.shallowCopy;
   publicAPI.shallowCopy = (other, debug) => {
     superShallowCopy(other, debug);
+    formerNames = {};
     model.arrays = other.getArrays().map((arr) => {
       const arrNew = arr.newClone();
       arrNew.shallowCopy(arr, debug);
