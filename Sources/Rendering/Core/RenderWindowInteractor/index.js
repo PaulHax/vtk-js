@@ -115,6 +115,9 @@ function vtkRenderWindowInteractor(publicAPI, model) {
   // Initialize list of requesters
   const animationRequesters = new Set();
 
+  // The messages of the errors that attempt() met last
+  const lastErrors = new Map();
+
   // map from pointerId to { pointerId: number, position: [x, y] }
   const pointerCache = new Map();
 
@@ -651,12 +654,37 @@ function vtkRenderWindowInteractor(publicAPI, model) {
     }
   };
 
+  // Runs a part of a frame and returns whether it succeeded. Of errors in a row
+  // only the first one is thrown: code that renders several views gets past one
+  // that stays broken, and an animation of it does not throw in every frame.
+  // The part still runs each time, because the scene can work again.
+  function attempt(name, runPart) {
+    try {
+      runPart();
+      lastErrors.delete(name);
+      return true;
+    } catch (error) {
+      const previous = lastErrors.get(name);
+      const message = `${name} failed: ${error?.message ?? error}`;
+      lastErrors.set(name, message);
+      if (previous === undefined) {
+        throw error;
+      }
+      if (previous !== message) {
+        vtkErrorMacro(message);
+      }
+      return false;
+    }
+  }
+
   //----------------------------------------------------------------------
   function forceRender() {
     if (model._view && model.enabled && model.enableRender) {
       model.inRender = true;
       try {
-        model._view.traverseAllPasses();
+        if (!attempt('Render', () => model._view.traverseAllPasses())) {
+          return;
+        }
       } finally {
         model.inRender = false;
       }
@@ -856,6 +884,7 @@ function vtkRenderWindowInteractor(publicAPI, model) {
   publicAPI.handleAnimation = () => {
     const currTime = Date.now();
     model._animationFrameCount++;
+    let hasEnded = false;
     try {
       if (
         currTime - model._animationStartTime > 1000.0 &&
@@ -867,9 +896,9 @@ function vtkRenderWindowInteractor(publicAPI, model) {
         model.lastFrameTime = 1.0 / model.recentAnimationFrameRate;
         model._animationStartTime = currTime;
         model._animationFrameCount = 1;
-        publicAPI.animationFrameRateUpdateEvent();
+        attempt('Frame rate event', publicAPI.animationFrameRateUpdateEvent);
       }
-      publicAPI.animationEvent();
+      attempt('Animation event', publicAPI.animationEvent);
       forceRender();
     } finally {
       // a frame that throws still has to schedule the next one or end the
@@ -884,12 +913,15 @@ function vtkRenderWindowInteractor(publicAPI, model) {
       } else {
         cancelAnimationFrame(model.animationRequest);
         model.animationRequest = null;
+        hasEnded = true;
         publicAPI.endAnimationEvent();
       }
     }
     // the still frame once the animation has ended, kept out of the finally
-    // so a frame that threw is not rendered again; skipped while animating
-    publicAPI.render();
+    // so a frame that threw is not rendered again
+    if (hasEnded) {
+      publicAPI.render();
+    }
   };
 
   publicAPI.handleWheel = (event) => {
