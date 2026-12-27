@@ -460,7 +460,13 @@ function vtkWidgetManager(publicAPI, model) {
     if (index !== -1) {
       model.widgets.splice(index, 1);
       runAll([
-        () => endFocus(viewWidget),
+        // A subclass can follow the focus in releaseFocus()
+        () => model.widgetInFocus === viewWidget && publicAPI.releaseFocus(),
+        () => {
+          if (model.widgetInFocus === viewWidget) {
+            model.widgetInFocus = null;
+          }
+        },
         () => deleteViewWidgets([viewWidget]),
         model._interactor.render,
         publicAPI.renderWidgets,

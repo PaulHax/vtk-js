@@ -82,8 +82,9 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
     const viewSize = model._interactor.getView().getSize();
     if (viewSize.every((length) => length > 0)) {
       selfRenderer.setViewport(...publicAPI.computeViewport());
-      fittedViewport = selfRenderer.getViewport();
     }
+    // A view without a size leaves the fit to the next resize
+    fittedViewport = selfRenderer.getViewport();
   }
 
   const updateViewport = () => {
