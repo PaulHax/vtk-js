@@ -1,3 +1,4 @@
+import { mat4 } from 'gl-matrix';
 import { expect, it } from 'vitest';
 
 import 'vtk.js/Sources/Rendering/WebGPU/Profiles/Geometry';
@@ -10,6 +11,7 @@ import vtkMapper from 'vtk.js/Sources/Rendering/Core/Mapper';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
+import vtkWebGPUActor from 'vtk.js/Sources/Rendering/WebGPU/Actor';
 import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
 import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper';
 import vtkWebGPUPolyDataMapper from 'vtk.js/Sources/Rendering/WebGPU/PolyDataMapper';
@@ -21,19 +23,34 @@ const { BufferUsage, PrimitiveTypes } = vtkWebGPUBufferManager;
 const SIZE = 64;
 const RED = [255, 0, 0, 255];
 
-// A view of a red actor whose mapper has a node of the given class. draw(x)
-// shows two units around (x, 0, 0).
-function createScene(gc, extendNode) {
+// An instance of a class that is drawn by a node of an application
+function createDrawnBy(gc, extendNode, { extend }, name) {
   registerOverride(
-    'vtkApplicationMapper',
-    macro.newInstance(extendNode, 'vtkWebGPUApplicationMapper')
+    `vtk${name}`,
+    macro.newInstance(extendNode, `vtkWebGPU${name}`)
   );
-  const newMapper = macro.newInstance((publicAPI, model, initialValues) => {
-    vtkMapper.extend(publicAPI, model, initialValues);
-    model.classHierarchy.push('vtkApplicationMapper');
-  }, 'vtkApplicationMapper');
-  const mapper = gc.registerResource(newMapper());
-  const actor = gc.registerResource(vtkActor.newInstance());
+  const newProp = macro.newInstance((publicAPI, model, initialValues) => {
+    extend(publicAPI, model, initialValues);
+    model.classHierarchy.push(`vtk${name}`);
+  }, `vtk${name}`);
+  return gc.registerResource(newProp());
+}
+
+// A view of a red actor that is drawn, like its mapper, by a node of the given
+// class. draw(x) shows two units around (x, 0, 0).
+function createScene(gc, extendMapperNode, extendActorNode) {
+  const mapper = createDrawnBy(
+    gc,
+    extendMapperNode ?? vtkWebGPUPolyDataMapper.extend,
+    vtkMapper,
+    'ApplicationMapper'
+  );
+  const actor = createDrawnBy(
+    gc,
+    extendActorNode ?? vtkWebGPUActor.extend,
+    vtkActor,
+    'ApplicationActor'
+  );
   actor.setMapper(mapper);
   actor.getProperty().setLighting(false);
   actor.getProperty().setColor(1, 0, 0);
@@ -74,10 +91,21 @@ function getCorners(x) {
   ];
 }
 
-function createSquare(x) {
+function createSquares(...xs) {
   const polyData = vtkPolyData.newInstance();
-  polyData.getPoints().setData(Float64Array.from(getCorners(x).flat()), 3);
-  polyData.getPolys().setData(Uint32Array.from([4, 0, 1, 2, 3]));
+  polyData
+    .getPoints()
+    .setData(Float64Array.from(xs.flatMap(getCorners).flat()), 3);
+  polyData
+    .getPolys()
+    .setData(
+      Uint32Array.from(
+        xs.flatMap((_, i) => [
+          4,
+          ...[0, 1, 2, 3].map((corner) => 4 * i + corner),
+        ])
+      )
+    );
   return polyData;
 }
 
@@ -132,15 +160,25 @@ const createPackingNode = (x, getShift) => (publicAPI, model, values) => {
 };
 
 it.skipIf(!__VTK_TEST_WEBGPU__).each([
-  ['the points of a mesh', 5, NO_SHIFT, createSquare],
+  ['the points of a mesh', 5, NO_SHIFT, (x) => createSquares(x)],
   ['points for an image', 5, NO_SHIFT, () => vtkImageData.newInstance()],
-  ['points with the shift of the actor', 5, ACTOR_SHIFT, createSquare],
-  ['far points with the shift of the actor', 1e7, ACTOR_SHIFT, createSquare],
+  [
+    'points with the shift of the actor',
+    5,
+    ACTOR_SHIFT,
+    (x) => createSquares(x),
+  ],
+  [
+    'far points with the shift of the actor',
+    1e7,
+    ACTOR_SHIFT,
+    (x) => createSquares(x),
+  ],
   [
     'far points of its own with a shift of its own',
     1e7,
     RENDERER_SHIFT,
-    (x) => createSquare(x + 1),
+    (x) => createSquares(x + 1),
   ],
 ])(
   'WebGPU mapper nodes of an application can pack %s in the build pass',
@@ -213,7 +251,71 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         }
       };
     });
-    mapper.setInputData(gc.registerResource(createSquare(x)));
+    mapper.setInputData(gc.registerResource(createSquares(x)));
     expectSquareInTheMiddle(await draw(x));
+  }
+);
+
+const ACTOR_NODES = {
+  matrices: (publicAPI, model, values) => {
+    vtkWebGPUActor.extend(publicAPI, model, values);
+    publicAPI.getKeyMatrices = (renderer) => {
+      if (renderer.getStabilizedTime() > model.keyMatricesTime.getMTime()) {
+        const center = renderer.getStabilizedCenterByReference();
+        center.forEach((value, axis) => {
+          model.bufferShift[axis] = -value;
+        });
+        mat4.fromTranslation(model.keyMatrices.bcwc, center);
+        mat4.identity(model.keyMatrices.bcsc);
+        mat4.identity(model.keyMatrices.normalMatrix);
+        model.keyMatricesTime.modified();
+      }
+      return model.keyMatrices;
+    };
+  },
+  'copies of the matrices': (publicAPI, model, values) => {
+    vtkWebGPUActor.extend(publicAPI, model, values);
+    const superGetKeyMatrices = publicAPI.getKeyMatrices;
+    publicAPI.getKeyMatrices = (renderer) => ({
+      ...superGetKeyMatrices(renderer),
+    });
+  },
+  'a buffer shift that comes with the matrices': (publicAPI, model, values) => {
+    vtkWebGPUActor.extend(publicAPI, model, values);
+    publicAPI.getBufferShift = (renderer) => {
+      publicAPI.getKeyMatrices(renderer);
+      return model.bufferShift;
+    };
+  },
+  'a build pass': (publicAPI, model, values) => {
+    vtkWebGPUActor.extend(publicAPI, model, values);
+    publicAPI.buildPass = (prepass) => {
+      if (prepass) {
+        model.WebGPURenderer =
+          publicAPI.getFirstAncestorOfType('vtkWebGPURenderer');
+        model.WebGPURenderWindow = publicAPI.getFirstAncestorOfType(
+          'vtkWebGPURenderWindow'
+        );
+        model.propID ??= model.WebGPURenderWindow.getUniquePropID();
+        publicAPI.prepareNodes();
+        publicAPI.addMissingNode(model.renderable.getMapper());
+        publicAPI.removeUnusedNodes();
+      }
+    };
+  },
+};
+
+it.skipIf(!__VTK_TEST_WEBGPU__).each(Object.entries(ACTOR_NODES))(
+  'WebGPU actor nodes of an application with %s draw exact far points',
+  async (_, extendNode) => {
+    const gc = testUtils.createGarbageCollector();
+    const { mapper, draw } = createScene(gc, null, extendNode);
+    for (const x of [1e7, 3e7]) {
+      mapper.setInputData(gc.registerResource(createSquares(x, x + 100)));
+      // eslint-disable-next-line no-await-in-loop
+      expectSquareInTheMiddle(await draw(x));
+      // eslint-disable-next-line no-await-in-loop
+      expectSquareInTheMiddle(await draw(x + 100));
+    }
   }
 );
