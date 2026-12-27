@@ -328,8 +328,10 @@ function buildSlabSampleLines(model) {
     // inputs that round differently from losing the last pair.
     '      let halfThickness: f32 = 0.5 * mapperUBO.SlabThickness;',
     '      let intervals: f32 = halfThickness / mapperUBO.SlabSampleStep;',
-    '      let numSteps: f32 = max(1.0, floor(intervals + intervals * 4.76837158203125e-7));',
-    '      let slabStep: vec3<f32> = halfThickness / numSteps * normalize(input.normalWC);',
+    // SUM adds no sample before one fits, so a thin slab is as bright as none.
+    '      var numSteps: f32 = floor(intervals + intervals * 4.76837158203125e-7);',
+    '      if (slabType != 3) { numSteps = max(1.0, numSteps); }',
+    '      let slabStep: vec3<f32> = halfThickness / max(1.0, numSteps) * normalize(input.normalWC);',
     ...getSampledInputs(model).flatMap((i) => [
       `      let slabTC${i}: vec3<f32> = ${worldToTextureExpr(i, 'input.worldPosVS, 1.0')};`,
       `      let slabStep${i}: vec3<f32> = ${worldToTextureExpr(i, 'slabStep, 0.0')};`,

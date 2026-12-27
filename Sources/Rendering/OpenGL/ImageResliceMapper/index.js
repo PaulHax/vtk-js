@@ -65,6 +65,19 @@ const splitStringOnEnter = (str) =>
 // helper methods
 // ----------------------------------------------------------------------------
 
+// The methods that a subclass replaces to draw with a shader of its own
+const DRAWING_METHODS = [
+  'buildShaders',
+  'getShaderTemplate',
+  'replaceShaderValues',
+  'replaceShaderTCoord',
+  'replaceShaderPositionVC',
+  'updateShaders',
+  'setMapperShaderParameters',
+  'setCameraShaderParameters',
+  'setPropertyShaderParameters',
+];
+
 // The mapper that drew last with each WebGL program. Mappers share programs,
 // and a program keeps the uniforms of the last draw.
 const lastMappers = new WeakMap();
@@ -86,6 +99,13 @@ function safeMatrixMultiply(matrixArray, matrixType, tmpMat) {
 function vtkOpenGLImageResliceMapper(publicAPI, model) {
   // Set our className
   model.classHierarchy.push('vtkOpenGLImageResliceMapper');
+
+  let lastImages = [];
+
+  // Whether an application changes the shaders, with replacements or a subclass
+  const isCustomized = () =>
+    !!model.renderable.getViewSpecificProperties().OpenGL ||
+    DRAWING_METHODS.some((name) => publicAPI[name] !== model._ownMethods[name]);
 
   // Associate a reference counter to each graphics resource
   const graphicsResourceReferenceCount = new Map();
@@ -128,9 +148,9 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     increaseGraphicsResourceCount(openGLRenderWindow, newResourceCoreObject);
   }
 
-  publicAPI.releaseGraphicsResources = (
-    renderWindow = model._openGLRenderWindow
-  ) => {
+  // delete() and a change of the window call this one, so that a subclass with a
+  // releaseGraphicsResources() of its own does not keep these resources.
+  function releaseOwnResources(renderWindow = model._openGLRenderWindow) {
     if (!renderWindow) {
       return;
     }
@@ -159,7 +179,8 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     // Upload the geometry again on the next render, even when shared textures
     // outlive the release
     model.VBOBuildTime.set({ mtime: 0 });
-  };
+  }
+  publicAPI.releaseGraphicsResources = releaseOwnResources;
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -183,7 +204,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
         !oldOglRenderWindow.isDeleted() &&
         oldOglRenderWindow !== model._openGLRenderWindow
       ) {
-        publicAPI.releaseGraphicsResources(oldOglRenderWindow);
+        releaseOwnResources(oldOglRenderWindow);
       }
       model.context = model._openGLRenderWindow.getContext();
       model.tris.setOpenGLRenderWindow(model._openGLRenderWindow);
@@ -238,16 +259,14 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
   publicAPI.renderPiece = (ren, actor) => {
     publicAPI.invokeEvent({ type: 'StartEvent' });
     model.renderable.update();
-    const previousInputs = model.currentValidInputs;
     model.currentValidInputs = getDrawableInputs(model.renderable);
-    // A filter can return an output that is older than the buffers
-    if (
-      model.currentValidInputs.some(
-        ({ imageData }, i) => imageData !== previousInputs?.[i]?.imageData
-      )
-    ) {
+    // A filter can return an output that is older than the buffers. A subclass
+    // can replace the current inputs, so they are not compared.
+    const images = model.currentValidInputs.map(({ imageData }) => imageData);
+    if (images.some((image, i) => image !== lastImages[i])) {
       publicAPI.modified();
     }
+    lastImages = images;
 
     const numberOfValidInputs = model.currentValidInputs.length;
     if (numberOfValidInputs <= 0) {
@@ -739,6 +758,11 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     }
 
     cellBO.getVAO().bind();
+    // Code of an application can set its uniforms only after a new shader
+    const programHandle = cellBO.getProgram().getHandle();
+    if (isCustomized() && lastMappers.get(programHandle) !== publicAPI) {
+      cellBO.getShaderSourceTime().modified();
+    }
     publicAPI.setMapperShaderParameters(cellBO, ren, actor);
     publicAPI.setCameraShaderParameters(cellBO, ren, actor);
     publicAPI.setPropertyShaderParameters(cellBO, ren, actor);
@@ -1089,13 +1113,30 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
 
     const numValidInputs = model.currentValidInputs?.length ?? 0;
 
+    // The toolkit's shader reads the slab from uniforms, but that of an
+    // application can contain its values.
+    const slabThickness = model.renderable.getSlabThickness();
+    const slabType = model.renderable.getSlabType();
+    const slabTrapezoid = model.renderable.getSlabTrapezoidIntegration();
+    if (
+      isCustomized() &&
+      (model.lastSlabThickness !== slabThickness ||
+        model.lastSlabType !== slabType ||
+        model.lastSlabTrapezoidIntegration !== slabTrapezoid)
+    ) {
+      needRebuild = true;
+    }
+    model.lastSlabThickness = slabThickness;
+    model.lastSlabType = slabType;
+    model.lastSlabTrapezoidIntegration = slabTrapezoid;
+
     if (
       needRebuild ||
       model.lastHaveSeenDepthRequest !== model.haveSeenDepthRequest ||
       model.lastNumberOfComponents !== model.numberOfComponents ||
       model.lastMultiTexturePerVolumeEnabled !==
         model.multiTexturePerVolumeEnabled ||
-      cellBO.getProgram()?.getHandle() === 0 ||
+      !cellBO.getProgram()?.getHandle() ||
       model.lastIndependentComponents !== iComp ||
       model.lastUseLabelOutline !== useLabelOutline ||
       model.lastNumValidInputs !== numValidInputs ||
@@ -1326,6 +1367,10 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       ? model.scalarTextures.map((_, i) => i)
       : [0];
     const sampleAt = (steps) => {
+      // Shader replacements of an application can change rawSampleTexture()
+      if (isCustomized()) {
+        return `rawSampleTexture(fragWorldPos + ${steps} * slabStep)`;
+      }
       const samples = inputs.map(
         (i) =>
           `textureLod(volumeTexture[${i}], slabTC${i} + ${steps} * slabStep${i}, 0.0)`
@@ -1338,9 +1383,11 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
       '// Space the samples uniformly between the slice plane and the slab',
       '// faces, with as many as fit at the target spacing. Four float32',
       '// epsilons keep inputs that round differently from losing the last pair.',
+      '// SUM adds no sample before one fits, so a thin slab is as bright as none.',
       'float intervals = halfThickness / targetSpacing;',
-      'float numSteps = max(1.0, floor(intervals + intervals * 4.76837158203125e-7));',
-      'vec3 slabStep = halfThickness / numSteps * slabNormal * vboScaling;',
+      'float numSteps = floor(intervals + intervals * 4.76837158203125e-7);',
+      'if (slabType != 3) { numSteps = max(1.0, numSteps); }',
+      'vec3 slabStep = halfThickness / max(1.0, numSteps) * slabNormal * vboScaling;',
       ...inputs.flatMap((i) => [
         `vec3 slabTC${i} = (WCTCMatrix${i} * vec4(fragWorldPos, 1.0)).xyz;`,
         `vec3 slabStep${i} = (WCTCMatrix${i} * vec4(slabStep, 0.0)).xyz;`,
@@ -2085,10 +2132,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     model._externalOpenGLTexture = true;
   };
 
-  publicAPI.delete = macro.chain(
-    () => publicAPI.releaseGraphicsResources(),
-    publicAPI.delete
-  );
+  publicAPI.delete = macro.chain(() => releaseOwnResources(), publicAPI.delete);
 }
 
 // ----------------------------------------------------------------------------
@@ -2106,6 +2150,9 @@ const DEFAULT_VALUES = {
   lastNumberOfComponents: 0,
   lastMultiTexturePerVolumeEnabled: false,
   lastUseSlab: false,
+  lastSlabThickness: 0,
+  lastSlabTrapezoidIntegration: 0,
+  lastSlabType: -1,
   scalarTextures: [],
   _scalarTexturesCore: [],
   colorTexture: null,
@@ -2166,6 +2213,7 @@ export function extend(publicAPI, model, initialValues = {}) {
 
   // Object methods
   vtkOpenGLImageResliceMapper(publicAPI, model);
+  model._ownMethods = { ...publicAPI };
 }
 
 // ----------------------------------------------------------------------------
