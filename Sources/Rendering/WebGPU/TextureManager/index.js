@@ -534,6 +534,41 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     _releaseUse(texture);
   };
 
+  // Whether somebody else than the owner uses the texture
+  function _hasOtherUsers(texture, owner) {
+    const ownUses = model.textureOwners.get(owner) === texture ? 1 : 0;
+    const uses = model.textureUseCounts.get(texture) ?? 0;
+    return uses > ownUses || model.unownedTextures.has(texture);
+  }
+
+  // Whether nobody uses the texture for another image
+  function _isUsedOnlyFor(texture, image, owner) {
+    return (
+      !_hasOtherUsers(texture, owner) ||
+      model.textureImages.get(texture)?.deref() === image
+    );
+  }
+
+  // Count the use of a texture, and remember its image as long as all users
+  // show the same one. The use of a caller without an owner never ends.
+  function _addUse(texture, image, owner) {
+    if (!texture || typeof texture !== 'object') {
+      return;
+    }
+    if (image && _isUsedOnlyFor(texture, image, owner)) {
+      /* eslint-disable no-undef */
+      model.textureImages.set(texture, new WeakRef(image));
+      /* eslint-enable no-undef */
+    } else {
+      model.textureImages.delete(texture);
+    }
+    if (owner) {
+      _acquireTexture(owner, texture);
+    } else {
+      model.unownedTextures.add(texture);
+    }
+  }
+
   function _liveTextureKey(req) {
     return `${req.format}:${req.mipLevel ?? 0}:${req.usage}`;
   }
@@ -541,28 +576,30 @@ function vtkWebGPUTextureManager(publicAPI, model) {
   // The texture that an owner holds, unless somebody else uses it too
   function _getSoleTexture(owner) {
     const texture = model.textureOwners.get(owner);
-    const isShared =
-      model.textureUseCounts.get(texture) !== 1 ||
-      model.unownedTextures.has(texture);
-    return isShared ? null : texture;
+    return texture && !_hasOtherUsers(texture, owner) ? texture : null;
   }
 
   // Record that the texture holds the values of the data array. A later full
   // upload of that array writes into it.
   //
-  // A texture can come from an earlier data array. When only the owner uses it,
-  // requests for the earlier array must not find it any more, so this removes
-  // its cache keys. When others use it, both arrays have the same values. Either
-  // can get different ones later, so the texture is then live for neither.
+  // A texture can come from an earlier data array. Requests for that array must
+  // not find it any more, so this removes its cache keys. When others use the
+  // texture for another image and both arrays have the same values, it is right
+  // for both. Either can get different ones later, so it is then live for
+  // neither.
   function _setLiveTexture(req, texture, owner) {
     if (!texture || typeof texture !== 'object') {
       return;
     }
     const key = _liveTextureKey(req);
     const { liveTextures } = _getScalarState(req.dataArray);
+    const values = req.dataArray.getData();
     const earlier = model.textureContents.get(texture);
     const isMoved = !!earlier && earlier.liveTextures !== liveTextures;
-    const isLive = !isMoved || _getSoleTexture(owner) === texture;
+    const isLive =
+      !isMoved ||
+      earlier.values.deref() !== values ||
+      _isUsedOnlyFor(texture, req.imageData, owner);
     if (isMoved && earlier.liveTextures?.get(key)?.deref() === texture) {
       earlier.liveTextures.delete(key);
     }
@@ -575,7 +612,7 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     }
     model.textureContents.set(texture, {
       liveTextures: isLive ? liveTextures : null,
-      values: new WeakRef(req.dataArray.getData()),
+      values: new WeakRef(values),
     });
     /* eslint-enable no-undef */
   }
@@ -583,7 +620,7 @@ function vtkWebGPUTextureManager(publicAPI, model) {
   // Write the full image into an existing texture of the requested size and
   // format, so that no second one is allocated. That is the most recent texture
   // of the data array, whose holders then all see the new content. A streamed
-  // update with a new data array goes into the texture that only the owner uses.
+  // update with a new image goes into the texture that only the owner uses.
   // Without updated extents the owner may just show another image, and somebody
   // else can still get the texture of the earlier image in the same frame.
   function _rewriteTexture(req, { owner, updatedExtents }) {
@@ -604,28 +641,25 @@ function vtkWebGPUTextureManager(publicAPI, model) {
 
   // Return the texture that the updated extents of a request can patch, or null
   // if there is none.
-  function _getPatchTarget(scalars, options) {
+  function _getPatchTarget(imgData, options) {
     if (!options.updatedExtents?.length) {
       return null;
     }
-    // The extents are the changes since the last request of the owner. The
-    // texture that the caller has bound can come from a different owner,
-    // because one pass draws the volumes of all renderers.
-    const texture = options.owner
-      ? model.textureOwners.get(options.owner)
-      : options.existingTexture;
-    if (!texture) {
-      return null;
+    // A caller without an owner knows what its texture holds.
+    if (!options.owner) {
+      return options.existingTexture;
     }
-    // A partial write keeps the texels outside of the extents, so the target
-    // must already hold this data array, or another one around the same values.
-    // The texture of different values can have the same size and format.
-    const liveTextures = _getScalarState(scalars).liveTextures;
-    const isLive = [...liveTextures.values()].some(
-      (liveTexture) => liveTexture.deref() === texture
-    );
+    // The extents are the changes since the last request of the owner. A patch
+    // keeps the other texels of the texture from that request, so it must be of
+    // the same image or hold the same values array. Users that show another
+    // image must not get the changes of this one.
+    const texture = model.textureOwners.get(options.owner);
+    const image = model.textureImages.get(texture)?.deref();
     const values = model.textureContents.get(texture)?.values.deref();
-    return isLive || values === scalars.getData() ? texture : null;
+    const isPatchable =
+      image === imgData ||
+      values === imgData.getPointData().getScalars().getData();
+    return isPatchable ? texture : null;
   }
 
   // get a texture or create it if not cached.
@@ -646,7 +680,7 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     treq.imageData = imgData;
     treq.preferSizeOverAccuracy = !!options.preferSizeOverAccuracy;
     const scalars = imgData.getPointData().getScalars();
-    const existingTexture = _getPatchTarget(scalars, options);
+    const existingTexture = _getPatchTarget(imgData, options);
     const { previousContentFitsHalfFloat, version } = _updateContentState(
       scalars,
       imgData.getMTime()
@@ -701,6 +735,16 @@ function vtkWebGPUTextureManager(publicAPI, model) {
 
     if (options.generateMipmaps) {
       _requestMipmaps(treq);
+    }
+
+    // The next image of a stream goes into the texture that only the owner uses,
+    // so it keeps the float32 format when its values fit half float again.
+    if (updatedExtents?.length && treq.fitsHalfFloat) {
+      const format = treq.format.replace('16float', '32float');
+      const texture = _getSoleTexture(options.owner);
+      if (_canPatchTexture(texture, { ...treq, format })) {
+        treq.format = format;
+      }
     }
 
     treq.hash = `${treq.time}:${treq.format}:${treq.mipLevel ?? 0}:${treq.usage}`;
@@ -765,10 +809,11 @@ function vtkWebGPUTextureManager(publicAPI, model) {
 
   /**
    * Return a texture for an image. When `updatedExtents` contains all regions
-   * that changed since the last request of `owner`, patch the texture from that
-   * request if it holds the values array of the image. If it does not, upload
-   * the full image, into the same texture when only `owner` uses it. A caller
-   * without an owner gives the texture to patch as `existingTexture`.
+   * that changed since the last request of `owner`, write only these into the
+   * texture from that request, if it was for the same image or for the same
+   * values array. If not, upload the full image, into the same texture when only
+   * `owner` uses it. A caller without an owner gives the texture to patch as
+   * `existingTexture`.
    *
    * `preferSizeOverAccuracy` permits binary16 storage when the scalar range is
    * not exact in that format.
@@ -781,13 +826,7 @@ function vtkWebGPUTextureManager(publicAPI, model) {
    */
   publicAPI.getTextureForImageData = (imgData, options = {}) => {
     const texture = _getTextureForImageData(imgData, options);
-    if (texture && typeof texture === 'object') {
-      if (options.owner) {
-        _acquireTexture(options.owner, texture);
-      } else {
-        model.unownedTextures.add(texture);
-      }
-    }
+    _addUse(texture, imgData, options.owner);
     return texture;
   };
 
@@ -918,9 +957,7 @@ function vtkWebGPUTextureManager(publicAPI, model) {
       newTex.generateMipmaps();
       return newTex;
     });
-    if (texture && typeof texture === 'object') {
-      model.unownedTextures.add(texture);
-    }
+    _addUse(texture);
     return texture;
   };
 
@@ -982,9 +1019,7 @@ function vtkWebGPUTextureManager(publicAPI, model) {
     }
     treq.hash = `${treq.time}:${treq.format}:${treq.mipLevel ?? 0}:${treq.usage}`;
     const texture = model.device.getTextureManager().getTexture(treq);
-    if (texture && typeof texture === 'object') {
-      model.unownedTextures.add(texture);
-    }
+    _addUse(texture, treq.imageData);
     return texture;
   };
 }
@@ -998,6 +1033,7 @@ const DEFAULT_VALUES = {
   device: null,
   scalarFormats: null,
   textureContents: null,
+  textureImages: null,
   textureOwners: null,
   textureUseCounts: null,
   unownedTextures: null,
@@ -1010,6 +1046,7 @@ export function extend(publicAPI, model, initialValues = {}) {
   Object.assign(model, DEFAULT_VALUES, initialValues);
   model.scalarFormats = new WeakMap();
   model.textureContents = new WeakMap();
+  model.textureImages = new WeakMap();
   model.textureOwners = new WeakMap();
   model.textureUseCounts = new Map();
   model.unownedTextures = new WeakSet();

@@ -249,6 +249,99 @@ describe('vtkWebGPUTextureManager streamed data arrays', () => {
   });
 
   it.each([
+    ['nobody else', []],
+    ['another owner', [{ owner: {} }]],
+    ['a caller without an owner', [{}]],
+  ])(
+    'writes only the extents of a new data array when %s shows the image too',
+    (name, others) => {
+      const { device, textureManager } = createDevice([]);
+      const imageData = createImageData(new Float32Array([0, 1]));
+      const users = [{ owner: {} }, ...others];
+      const request = (options) =>
+        textureManager.getTextureForImageData(imageData, options);
+
+      const [texture] = users.map(request);
+      setScalars(imageData, new Float32Array([0, 2]));
+      users.forEach((user) =>
+        expect(request({ ...user, updatedExtents })).toBe(texture)
+      );
+      expect(texture.writeSubImageData).toHaveBeenCalled();
+      expect(texture.writeImageData).not.toHaveBeenCalled();
+      expect(device.created).toHaveLength(1);
+    }
+  );
+
+  it.each(['before', 'after'])(
+    'keeps the texture of a data array that another image shows too, %s it',
+    (order) => {
+      const { textureManager } = createDevice([]);
+      const imageData = createImageData(new Float32Array([0, 1]));
+      const scalars = imageData.getPointData().getScalars();
+      const otherImage = createImageData(new Float32Array([0, 1]));
+      otherImage.getPointData().setScalars(scalars);
+      const owner = {};
+
+      const requests = [
+        [otherImage, { owner: {} }],
+        [imageData, { owner }],
+      ];
+      const [texture, sameTexture] = (
+        order === 'before' ? requests : requests.reverse()
+      ).map(([image, options]) =>
+        textureManager.getTextureForImageData(image, options)
+      );
+      expect(sameTexture).toBe(texture);
+      texture.writeImageData.mockClear();
+      setScalars(imageData, new Float32Array([0, 2]));
+      expect(
+        textureManager.getTextureForImageData(imageData, {
+          owner,
+          updatedExtents,
+        })
+      ).not.toBe(texture);
+      expect(texture.writeImageData).not.toHaveBeenCalled();
+      expect(texture.writeSubImageData).not.toHaveBeenCalled();
+    }
+  );
+
+  it('patches the texture that a caller without an owner gives', () => {
+    const { device, textureManager } = createDevice([]);
+    const earlierImage = createImageData(new Float32Array([0, 1]));
+
+    const texture = textureManager.getTextureForImageData(earlierImage);
+    expect(
+      textureManager.getTextureForImageData(
+        createImageData(new Float32Array([0, 2])),
+        { existingTexture: texture, updatedExtents }
+      )
+    ).toBe(texture);
+    expect(texture.writeSubImageData).toHaveBeenCalledOnce();
+    expect(device.created).toHaveLength(1);
+
+    // The texture does not hold the earlier image any more.
+    expect(textureManager.getTextureForImageData(earlierImage)).not.toBe(
+      texture
+    );
+  });
+
+  it('keeps one float32 texture when the next images fit half float', () => {
+    const { textureManager } = createDevice(['float32-filterable']);
+    const owner = {};
+    const show = (values) =>
+      textureManager.getTextureForImageData(
+        createImageData(Int16Array.from(values)),
+        { owner, updatedExtents }
+      );
+
+    const texture = show([0, 3000]);
+    expect(texture.getFormat()).toBe('r32float');
+    expect(show([0, 1])).toBe(texture);
+    // An image of another size needs another texture anyway.
+    expect(show([0, 1, 2]).getFormat()).toBe('r16float');
+  });
+
+  it.each([
     ['unchanged', () => {}],
     ['changed', (scalars) => scalars.modified()],
   ])(

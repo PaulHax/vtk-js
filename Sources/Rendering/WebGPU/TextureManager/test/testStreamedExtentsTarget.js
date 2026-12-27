@@ -3,8 +3,10 @@ import { it, expect, vi } from 'vitest';
 import testUtils, { pixelAt } from 'vtk.js/Sources/Testing/testUtils';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
 import vtkImageData from 'vtk.js/Sources/Common/DataModel/ImageData';
+import vtkPlane from 'vtk.js/Sources/Common/DataModel/Plane';
 import vtkColorTransferFunction from 'vtk.js/Sources/Rendering/Core/ColorTransferFunction';
 import vtkImageMapper from 'vtk.js/Sources/Rendering/Core/ImageMapper';
+import vtkImageResliceMapper from 'vtk.js/Sources/Rendering/Core/ImageResliceMapper';
 import vtkImageSlice from 'vtk.js/Sources/Rendering/Core/ImageSlice';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
@@ -55,18 +57,22 @@ function createWindow(gc, width) {
   return { capture, renderWindow, view };
 }
 
-function createScene(gc, imageData) {
+function createActor(gc, mapper, imageData) {
+  mapper.setInputData(imageData);
+  const actor = gc.registerResource(vtkImageSlice.newInstance());
+  actor.getProperty().setColorWindow(255);
+  actor.getProperty().setColorLevel(127);
+  actor.setMapper(gc.registerResource(mapper));
+  return actor;
+}
+
+function createScene(gc, imageData, mapper = vtkImageMapper.newInstance()) {
   const { capture, renderWindow } = createWindow(gc, VIEW_SIZE);
   const renderer = gc.registerResource(vtkRenderer.newInstance());
   renderWindow.addRenderer(renderer);
   renderer.setBackground(0, 0, 0);
 
-  const mapper = gc.registerResource(vtkImageMapper.newInstance());
-  mapper.setInputData(imageData);
-  const actor = gc.registerResource(vtkImageSlice.newInstance());
-  actor.getProperty().setColorWindow(255);
-  actor.getProperty().setColorLevel(127);
-  actor.setMapper(mapper);
+  const actor = createActor(gc, mapper, imageData);
   renderer.addActor(actor);
 
   const center = (DIMS - 1) / 2;
@@ -77,7 +83,7 @@ function createScene(gc, imageData) {
   camera.setViewUp(0, -1, 0);
   camera.setParallelScale(DIMS / 2);
   camera.setClippingRange(0.01, 1000.01);
-  return { actor, capture, mapper };
+  return { actor, capture, mapper, renderer };
 }
 
 // Show each image as a volume in its own renderer, from left to right. The
@@ -139,16 +145,19 @@ function streamSlice(volume, slice, value) {
     .setUpdatedExtents([[0, DIMS - 1, 0, DIMS - 1, slice, slice]]);
 }
 
-function expectVolumeSlices(image, rendererIndex, imageData) {
+function getSliceValues(imageData) {
   const values = imageData.getPointData().getScalars().getData();
-  const shown = [];
-  const expected = [];
-  for (let slice = 0; slice < DIMS; slice++) {
+  return Array.from({ length: DIMS }, (_, slice) => values[slice * DIMS ** 2]);
+}
+
+function expectVolumeSlices(image, rendererIndex, sliceValues) {
+  const shown = sliceValues.map((_, slice) => {
     const x = (rendererIndex + (slice + 0.5) / DIMS) * VIEW_SIZE;
-    shown.push(pixelAt(image, x, VIEW_SIZE / 2)[0]);
-    expected.push(expect.closeTo(values[slice * DIMS * DIMS], -1));
-  }
-  expect(shown, `slices in renderer ${rendererIndex}`).toEqual(expected);
+    return pixelAt(image, x, VIEW_SIZE / 2)[0];
+  });
+  expect(shown, `slices in renderer ${rendererIndex}`).toEqual(
+    sliceValues.map((value) => expect.closeTo(value, -1))
+  );
 }
 
 function countDifferentPixels(image, reference) {
@@ -199,6 +208,52 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'Test WebGPU streamed extents do not reach another image with the earlier scalars of the image',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      // Two reslice mappers show one image.
+      const createMapper = () =>
+        vtkImageResliceMapper.newInstance({
+          slicePlane: vtkPlane.newInstance({ normal: [0, 0, 1] }),
+        });
+      const image = createImage(gc, 30);
+      const { actor, capture, renderer } = createScene(
+        gc,
+        image,
+        createMapper()
+      );
+      const otherMapper = createMapper();
+      renderer.addActor(createActor(gc, otherMapper, image));
+      await capture();
+
+      // One moves to an image with the same scalars, in front of the right half
+      // of the first image, which gets new scalars as a streamed update.
+      const scalars = image.getPointData().getScalars();
+      const otherImage = createImage(gc, 0);
+      otherImage.getPointData().setScalars(scalars);
+      otherImage.setOrigin(DIMS / 2, 0, -0.5);
+      otherMapper.getSlicePlane().setOrigin(0, 0, -0.5);
+      otherMapper.setInputData(otherImage);
+      const values = scalars.getData().slice();
+      image
+        .getPointData()
+        .setScalars(vtkDataArray.newInstance({ name: 'Scalars', values }));
+      writeBlock(image, 130);
+      actor.getProperty().setUpdatedExtents([BLOCK_EXTENT]);
+
+      // Both samples are in the block of their image.
+      const streamed = await capture();
+      expect(
+        [48, 108].map((x) => pixelAt(streamed, x, VIEW_SIZE / 2)[0])
+      ).toEqual([expect.closeTo(130, -1), expect.closeTo(30, -1)]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'Test WebGPU streamed extents upload one slice when the renderers show different volumes',
   async () => {
     const gc = testUtils.createGarbageCollector();
@@ -217,8 +272,8 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
         .map(([, , , size]) => size.depthOrArrayLayers);
       writeTexture.mockRestore();
 
-      expectVolumeSlices(streamed, 0, images[0]);
-      expectVolumeSlices(streamed, 1, images[1]);
+      expectVolumeSlices(streamed, 0, getSliceValues(images[0]));
+      expectVolumeSlices(streamed, 1, getSliceValues(images[1]));
       expect(uploadedSlices).toEqual([1]);
     } finally {
       gc.releaseResources();
@@ -227,14 +282,16 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__).each([
-  ['the same values array', (values) => values, 1],
-  ['a copy of the values', (values) => values.slice(), DIMS],
+  ['the same values array', (values) => values],
+  ['a copy of the values', (values) => values.slice()],
+  ['the changed slice alone', (values) => new Uint8Array(values.length)],
 ])(
-  'Test WebGPU streams new data arrays around %s into one texture',
-  async (name, getValues, slicesPerUpdate) => {
+  'Test WebGPU streams new data arrays with %s into one texture',
+  async (name, getValues) => {
     const gc = testUtils.createGarbageCollector();
     try {
       const imageData = createImage(gc, 20, DIMS);
+      const sliceValues = getSliceValues(imageData);
       const { capture, view, volumes } = createVolumeScene(gc, [imageData]);
       await capture();
 
@@ -248,7 +305,8 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
           vtkDataArray.newInstance({ name: 'Scalars', values })
         );
         streamSlice(volumes[0], slice, value);
-        expectVolumeSlices(await capture(), 0, imageData);
+        sliceValues[slice] = value;
+        expectVolumeSlices(await capture(), 0, sliceValues);
       };
       await stream(3, 200);
       await stream(9, 120);
@@ -259,7 +317,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
       const uploadedSlices = writeTexture.mock.calls
         .filter(([destination]) => destination.texture.dimension === '3d')
         .map(([, , , size]) => size.depthOrArrayLayers);
-      expect(uploadedSlices).toEqual([slicesPerUpdate, slicesPerUpdate]);
+      expect(uploadedSlices).toEqual([1, 1]);
     } finally {
       gc.releaseResources();
     }
@@ -282,7 +340,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
       volumes[0].getMapper().setInputData(images[1]);
       streamSlice(volumes[0], 9, 120);
 
-      expectVolumeSlices(await capture(), 0, images[1]);
+      expectVolumeSlices(await capture(), 0, getSliceValues(images[1]));
     } finally {
       gc.releaseResources();
     }
