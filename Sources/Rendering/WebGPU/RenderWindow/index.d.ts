@@ -136,7 +136,7 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * they are available or that is already under way. The initialized event
    * fires once they are available.
    *
-   * The returned promise resolves to true when the render window is ready to
+   * Returns a promise of a boolean, true when the render window is ready to
    * render. It resolves to false, and never rejects, when:
    * - the browser does not expose WebGPU,
    * - the adapter, device or canvas context could not be acquired,
@@ -145,9 +145,10 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * - a listener of the initialized event threw.
    *
    * A later call starts a new attempt after any of these, except on a deleted
-   * render window.
+   * render window. The type is any, so that a class or a callback that returns
+   * nothing here still fits.
    */
-  initialize(): Promise<boolean>;
+  initialize(): any;
 
   /**
    * Move the canvas into a container element.
@@ -178,7 +179,7 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
    * releaseGraphicsResources() ran while waiting. Rejects when the adapter,
    * device or canvas context could not be acquired.
    */
-  create3DContextAsync(): Promise<boolean>;
+  create3DContextAsync(): Promise<any>;
 
   /**
    * Release the resources of the render passes and of every view node, and
@@ -467,10 +468,10 @@ export interface vtkWebGPURenderWindow extends vtkRenderWindowViewNode {
 
   /**
    * Register a callback to be called once the device and the context are
-   * ready. The event fires once per initialization: again only after
-   * releaseGraphicsResources() or a device loss, and not for a callback
-   * registered when the render window is already initialized. Use
-   * initialize() to wait for readiness at any time.
+   * ready. Each initialization calls it once: again only after
+   * releaseGraphicsResources() or a device loss. A callback registered when
+   * the render window is already initialized is called after its next frame or
+   * the next call of initialize().
    * @param callback
    */
   onInitialized(callback: () => any, priority?: number): vtkSubscription;
