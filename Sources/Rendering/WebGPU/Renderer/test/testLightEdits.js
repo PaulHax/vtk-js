@@ -252,7 +252,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'WebGPU headlight drops the transform matrix it had as a scene light',
+  'WebGPU headlight stays at the camera with the matrix of a scene light',
   async () => {
     const gc = testUtils.createGarbageCollector();
     try {

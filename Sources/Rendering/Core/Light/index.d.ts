@@ -247,8 +247,7 @@ export interface vtkLight extends vtkObject {
   setIntensity(intensity: number): boolean;
 
   /**
-   * Set the type of the light to lightType. A change of type clears the
-   * transformation matrix of the light.
+   * Set the type of the light to lightType
    * @param {LIGHT_TYPES} lightType The light type.
    */
   setLightType(lightType: LIGHT_TYPES): boolean;
@@ -318,8 +317,7 @@ export interface vtkLight extends vtkObject {
   setSwitch(switchValue: boolean): boolean;
 
   /**
-   * Set the light's transformation matrix. Set it after the type of the light,
-   * because a change of type clears it.
+   * Set the light's transformation matrix.
    * @param {mat4} transformMatrix The transform matrix.
    */
   setTransformMatrix(transformMatrix: mat4): boolean;

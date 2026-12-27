@@ -242,13 +242,20 @@ function vtkWebGPURenderer(publicAPI, model) {
       for (let i = 0; i < lights.length; i++) {
         const offset = i * 4;
 
-        // The transformed getters return the same vector, so copy the first
-        vec3.copy(position, lights[i].getTransformedPosition());
-        vec3.subtract(
-          direction,
-          position,
-          lights[i].getTransformedFocalPoint()
-        );
+        if (lights[i].lightTypeIsHeadLight()) {
+          // It is where the camera is, even with a matrix that it got as a
+          // light of another type.
+          vec3.copy(position, lights[i].getPosition());
+          vec3.subtract(direction, position, lights[i].getFocalPoint());
+        } else {
+          // The transformed getters return the same vector, so copy the first
+          vec3.copy(position, lights[i].getTransformedPosition());
+          vec3.subtract(
+            direction,
+            position,
+            lights[i].getTransformedFocalPoint()
+          );
+        }
         vec3.normalize(direction, direction);
 
         // View coordinate position
