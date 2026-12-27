@@ -74,13 +74,6 @@ function vtkWebGPUActor(publicAPI, model) {
   // The modified time of the actor and the stabilized center for the distance.
   let distanceTime = 0;
 
-  // The actor is asked once after each build pass, because with scalar colors
-  // the answer takes the scalars and the lookup table of its mapper.
-  function isOpaque() {
-    model.opaque ??= model.renderable.getIsOpaque();
-    return model.opaque;
-  }
-
   // An application can replace the build pass or the matrices.
   const isBuiltHere = () => publicAPI.buildPass === buildPass;
   const hasOwnMatrices = () => publicAPI.getKeyMatrices !== getKeyMatrices;
@@ -88,7 +81,6 @@ function vtkWebGPUActor(publicAPI, model) {
   // Builds myself.
   function buildPass(prepass) {
     if (prepass) {
-      model.opaque = null;
       // View nodes keep their parent for life.
       if (model.contextParent !== model._parent) {
         const { renderer, renderWindow } = getWebGPUContext(publicAPI);
@@ -120,25 +112,6 @@ function vtkWebGPUActor(publicAPI, model) {
   }
   publicAPI.buildPass = buildPass;
 
-  // A hidden actor draws nothing, so its mapper nodes skip the passes that
-  // prepare drawing. They build again in the first frame the actor is shown.
-  function traverseMapperIfVisible(renderPass) {
-    publicAPI.apply(renderPass, true);
-    if (model.children[0] && model.renderable.getNestedVisibility()) {
-      model.children[0].traverse(renderPass);
-    }
-    publicAPI.apply(renderPass, false);
-  }
-
-  publicAPI.traverseBuildPass = traverseMapperIfVisible;
-  publicAPI.traverseCameraPass = traverseMapperIfVisible;
-
-  // Only the actor itself answers the query pass.
-  publicAPI.traverseQueryPass = (renderPass) => {
-    publicAPI.apply(renderPass, true);
-    publicAPI.apply(renderPass, false);
-  };
-
   // render both opaque and translucent actors
   publicAPI.traverseZBufferPass = (renderPass) => {
     if (
@@ -168,7 +141,7 @@ function vtkWebGPUActor(publicAPI, model) {
     if (
       !model.renderable ||
       !model.renderable.getNestedVisibility() ||
-      !isOpaque() ||
+      !model.renderable.getIsOpaque() ||
       (model.WebGPURenderer.getSelector() &&
         !model.renderable.getNestedPickable())
     ) {
@@ -189,7 +162,7 @@ function vtkWebGPUActor(publicAPI, model) {
     if (
       !model.renderable ||
       !model.renderable.getNestedVisibility() ||
-      isOpaque() ||
+      model.renderable.getIsOpaque() ||
       (model.WebGPURenderer.getSelector() &&
         !model.renderable.getNestedPickable())
     ) {
@@ -210,7 +183,7 @@ function vtkWebGPUActor(publicAPI, model) {
       if (!model.renderable || !model.renderable.getVisibility()) {
         return;
       }
-      if (isOpaque()) {
+      if (model.renderable.getIsOpaque()) {
         renderPass.incrementOpaqueActorCount();
       } else {
         renderPass.incrementTranslucentActorCount();
@@ -478,8 +451,6 @@ export function extend(publicAPI, model, initialValues = {}) {
   model.bufferShift = [0, 0, 0, 0];
   // the modified time of the points that the buffer shift was made for
   model.shiftTime = 0;
-  // whether the actor is opaque, null from the build pass until a pass asks
-  model.opaque = null;
   // the parent node the WebGPU renderer and render window were found from
   model.contextParent = null;
 

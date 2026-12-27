@@ -1,6 +1,7 @@
 import * as macro from 'vtk.js/Sources/macros';
 import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
 import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper';
+import { sameValues } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import vtkViewNode from 'vtk.js/Sources/Rendering/SceneGraph/ViewNode';
 
 import { registerOverride } from 'vtk.js/Sources/Rendering/WebGPU/ViewNodeFactory';
@@ -40,35 +41,6 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     }
   };
 
-  // The cell array mappers are leaves with the default traversal, which
-  // calls their handler of the pass before and after their (no) children,
-  // so the handler is called here directly.
-  publicAPI.traverse = (renderPass) => {
-    const traverseOperation = renderPass.getTraverseOperation();
-    const customTraverse = publicAPI[traverseOperation];
-    if (customTraverse) {
-      customTraverse(renderPass);
-      return;
-    }
-    const operation = renderPass.getOperation();
-    const handler = publicAPI[operation];
-    handler?.(true, renderPass);
-    for (let i = 0; i < model.children.length; i++) {
-      const child = model.children[i];
-      const childTraverse = child[traverseOperation];
-      if (childTraverse) {
-        childTraverse(renderPass);
-      } else {
-        const childHandler = child[operation];
-        if (childHandler) {
-          childHandler(true, renderPass);
-          childHandler(false, renderPass);
-        }
-      }
-    }
-    handler?.(false, renderPass);
-  };
-
   publicAPI.updateCellArrayMappers = (poly) => {
     if (!poly) {
       vtkErrorMacro('No input!');
@@ -77,24 +49,21 @@ function vtkWebGPUPolyDataMapper(publicAPI, model) {
     model.currentInput = poly;
 
     // The cell array mappers depend on the cell arrays of the input and on
-    // the edge visibility only.
-    const edgeVisibility = model.WebGPUActor.getRenderable()
-      .getProperty()
-      .getEdgeVisibility();
-    const cellInputs = model.cellInputs;
-    const polyMTime = poly.getMTime();
+    // the edge visibility only. A class of an application can have changed the
+    // children.
+    const cellInputs = [
+      poly,
+      poly.getMTime(),
+      model.WebGPUActor.getRenderable().getProperty().getEdgeVisibility(),
+      model.renderable,
+    ];
     if (
-      cellInputs[0] === poly &&
-      cellInputs[1] === polyMTime &&
-      cellInputs[2] === edgeVisibility &&
-      cellInputs[3] === model.renderable
+      sameValues(model.cellInputs, cellInputs) &&
+      sameValues(model.children, model.primitives.filter(Boolean))
     ) {
       return;
     }
-    cellInputs[0] = poly;
-    cellInputs[1] = polyMTime;
-    cellInputs[2] = edgeVisibility;
-    cellInputs[3] = model.renderable;
+    model.cellInputs = cellInputs;
 
     const prims = [
       poly.getVerts(),

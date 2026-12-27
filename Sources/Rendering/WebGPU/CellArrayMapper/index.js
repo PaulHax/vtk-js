@@ -17,6 +17,7 @@ import { getSkinningData } from 'vtk.js/Sources/Common/Core/AnimationMixer';
 import { UV_TRANSFORM_KEYS } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Constants';
 import {
   getMaterialFeatureFlags,
+  hasOwnMethods,
   haveInputsChanged,
   isCustomized,
   keepInputs,
@@ -647,7 +648,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       model.currentInput.getFieldData(),
     ].some((data) => data?.getArrays().includes(c));
     if (isInputArray) {
-      inputs.push(model.inputMTime, model.renderable.getMTime());
+      inputs.push(model.currentInput.getMTime(), model.renderable.getMTime());
     }
     if (model._cellColorSSBO && sameValues(model.cellColorInputs, inputs)) {
       return;
@@ -978,6 +979,10 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     model.pipelineHash = pipelineHash;
   };
 
+  // An application that replaces a method counts on its call in every frame.
+  const canReuse = () =>
+    model.comparesInputs && !hasOwnMethods(publicAPI, model);
+
   // A mapper draws with one encoder per pass. What it prepared for each of them
   // is kept until its inputs change. New textures or vertex buffers drop it for
   // all encoders, also for one that is no longer drawn with.
@@ -1029,7 +1034,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
 
   const superUpdatePipeline = publicAPI.updatePipeline;
   publicAPI.updatePipeline = () => {
-    if (!model.comparesInputs) {
+    if (!canReuse()) {
       superUpdatePipeline();
       return;
     }
@@ -1094,7 +1099,11 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
       inputs[2] = property;
       inputs[3] = property.getMTime();
       inputs.length = readTextureInputs(inputs, 4);
-      if (model.texturesPending || haveInputsChanged(model.textureInputs)) {
+      if (
+        !canReuse() ||
+        model.texturesPending ||
+        haveInputsChanged(model.textureInputs)
+      ) {
         publicAPI.updateTextures();
         // The update lists the source textures again.
         inputs.length = readTextureInputs(inputs, 4);
@@ -1121,7 +1130,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     // This time includes the lookup table.
     inputs[n] = mapper.getMTime();
     inputs.length = n + 1;
-    if (haveInputsChanged(model.vertexInputs)) {
+    if (!canReuse() || haveInputsChanged(model.vertexInputs)) {
       // handle per primitive type
       model.usage = publicAPI.getUsage(representation, model.primitiveType);
       publicAPI.buildVertexInput();
@@ -1226,15 +1235,15 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
   // this encoder, the buffers, uniforms, bindings and pipeline are reused.
   const superPrepareToDraw = publicAPI.prepareToDraw;
   publicAPI.prepareToDraw = (renderEncoder) => {
-    if (!model.comparesInputs) {
+    if (!canReuse()) {
       superPrepareToDraw(renderEncoder);
       return;
     }
     // Read here and not in the build pass: a composite actor can rewrite
     // the geometry of its helper actors when a later pass begins.
     model.inputMTime = model.currentInput?.getMTime();
-    const canReuse = canReuseDraw();
-    if (canReuse) {
+    const reusesDraw = canReuseDraw();
+    if (reusesDraw) {
       const state = getEncoderState(renderEncoder);
       readDrawInputs(state.drawInputs.next, renderEncoder);
       if (state.pipeline && !haveInputsChanged(state.drawInputs)) {
@@ -1248,7 +1257,7 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     model.drawRecord = null;
     model.drawRecordAllowed = false;
     superPrepareToDraw(renderEncoder);
-    if (canReuse) {
+    if (reusesDraw) {
       // The preparation changes some of the inputs: the first use gives a
       // mapper its lookup table and an actor its property. It also starts a new
       // state for new buffers.

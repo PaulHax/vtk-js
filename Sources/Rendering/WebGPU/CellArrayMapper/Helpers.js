@@ -135,15 +135,31 @@ function getDrawingParts(publicAPI, model) {
 
 /**
  * Remember how a class of the toolkit draws. Every such class calls this at the
- * end of its extend(), so that isCustomized() finds what an application changes
- * after that.
+ * end of its extend(), so that isCustomized() and hasOwnMethods() find what an
+ * application changes after that.
  */
 export function rememberDrawingParts(publicAPI, model) {
   model._toolkitParts = getDrawingParts(publicAPI, model);
+  model._toolkitMethods = Object.values(publicAPI);
 }
 
 export function isCustomized(publicAPI, model) {
   return !sameValues(getDrawingParts(publicAPI, model), model._toolkitParts);
+}
+
+/**
+ * Whether a class of an application replaces a method of the toolkit. The
+ * methods of an instance never change, so they are compared only once.
+ */
+export function hasOwnMethods(publicAPI, model) {
+  if (model._toolkitMethods) {
+    const methods = Object.values(publicAPI);
+    model._hasOwnMethods = model._toolkitMethods.some(
+      (method, i) => method !== methods[i]
+    );
+    model._toolkitMethods = null;
+  }
+  return model._hasOwnMethods;
 }
 
 export default {
