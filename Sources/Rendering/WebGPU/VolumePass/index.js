@@ -145,6 +145,26 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     return quad;
   };
 
+  // The quad that initialize() made, with the code it had then
+  let ownQuad = null;
+  let ownQuadCode = [];
+  const getQuadCode = (quad) => [
+    quad.getFragmentShaderTemplate(),
+    ...[...quad.getShaderReplacements()].flat(),
+  ];
+
+  // Whether a subclass has replaced the quad or its shaders
+  const isQuadCustomized = () => {
+    if (model.fullScreenQuad !== ownQuad) {
+      return true;
+    }
+    const code = getQuadCode(ownQuad);
+    return (
+      code.length !== ownQuadCode.length ||
+      code.some((part, i) => part !== ownQuadCode[i])
+    );
+  };
+
   // create the required textures, encoders, FSQ etc
   publicAPI.initialize = (viewNode) => {
     if (!model._clearEncoder) {
@@ -165,6 +185,8 @@ function vtkWebGPUVolumePass(publicAPI, model) {
 
     if (!model.fullScreenQuad) {
       model.fullScreenQuad = createRayCastQuad(viewNode.getDevice());
+      ownQuad = model.fullScreenQuad;
+      ownQuadCode = getQuadCode(ownQuad);
     }
   };
 
@@ -204,12 +226,11 @@ function vtkWebGPUVolumePass(publicAPI, model) {
     return model._quads.get(renNode);
   };
 
-  // The first quad of a frame is model.fullScreenQuad, which a subclass can
-  // replace.
+  // A quad of a subclass casts all volumes, with one set of uniforms per frame.
   const getRayCastQuad = (renNode, device, group) => {
     const { rayCastQuads } = getQuads(renNode, device);
     const [firstRenderer] = model._quads.keys();
-    if (group === 0 && renNode === firstRenderer) {
+    if ((group === 0 && renNode === firstRenderer) || isQuadCustomized()) {
       return model.fullScreenQuad;
     }
     rayCastQuads[group] ??= createRayCastQuad(device);

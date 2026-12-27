@@ -199,6 +199,29 @@ function swapRedAndGreen(quad) {
   });
 }
 
+// Casts the volumes with red and green swapped, with a quad of its own if there
+// is one
+function useSwappingPass(gc, view, quad) {
+  const pass = macro.newInstance((publicAPI, model, initialValues) => {
+    vtkWebGPUVolumePass.extend(publicAPI, model, initialValues);
+    const superInitialize = publicAPI.initialize;
+    publicAPI.initialize = (viewNode) => {
+      superInitialize(viewNode);
+      if (model.isPrepared) {
+        return;
+      }
+      model.isPrepared = true;
+      if (quad) {
+        quad.setDevice(viewNode.getDevice());
+        quad.setTextureViews(model.fullScreenQuad.getTextureViews());
+        model.fullScreenQuad = quad;
+      }
+      swapRedAndGreen(model.fullScreenQuad);
+    };
+  })();
+  view.getRenderPasses()[0].setVolumePass(gc.registerResource(pass));
+}
+
 it.skipIf(!__VTK_TEST_WEBGPU__).for([
   ['the quad of the pass', () => null],
   ['a quad of its own', () => vtkWebGPUVolumePassFSQ.newInstance()],
@@ -208,25 +231,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__).for([
     const gc = testUtils.createGarbageCollector();
     try {
       const { view, addRenderer, capture } = await createScene(gc, context);
-      const quad = createQuad();
-      const pass = macro.newInstance((publicAPI, model, initialValues) => {
-        vtkWebGPUVolumePass.extend(publicAPI, model, initialValues);
-        const superInitialize = publicAPI.initialize;
-        publicAPI.initialize = (viewNode) => {
-          superInitialize(viewNode);
-          if (model.isPrepared) {
-            return;
-          }
-          model.isPrepared = true;
-          if (quad) {
-            quad.setDevice(viewNode.getDevice());
-            quad.setTextureViews(model.fullScreenQuad.getTextureViews());
-            model.fullScreenQuad = quad;
-          }
-          swapRedAndGreen(model.fullScreenQuad);
-        };
-      })();
-      view.getRenderPasses()[0].setVolumePass(gc.registerResource(pass));
+      useSwappingPass(gc, view, createQuad());
 
       const renderer = addRenderer({ background: [0, 0, 0] });
       lookAtOrigin(renderer, 16);
@@ -234,6 +239,33 @@ it.skipIf(!__VTK_TEST_WEBGPU__).for([
       for (let frame = 0; frame < 2; frame++) {
         const image = await capture();
         expect(pixelAt(image, HALF, HALF)).toEqual([0, 255, 0, 255]);
+      }
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__).for([
+  ['the quad of the pass', () => null],
+  ['a quad of its own', () => vtkWebGPUVolumePassFSQ.newInstance()],
+])(
+  'an application changes how the volumes of every renderer are cast with %s',
+  async ([, createQuad], context) => {
+    const gc = testUtils.createGarbageCollector();
+    try {
+      const { view, addRenderer, capture } = await createScene(gc, context);
+      useSwappingPass(gc, view, createQuad());
+      const renderers = [0, 1].map(() => {
+        const renderer = addRenderer({ background: [0, 0, 0] });
+        lookAtOrigin(renderer, 16);
+        renderer.addVolume(createSolidVolume(gc, [1, 0, 0]));
+        return renderer;
+      });
+      // One set of uniforms allows one of them in each frame
+      for (let frame = 0; frame < 4; frame++) {
+        renderers.forEach((renderer, i) => renderer.setDraw(i === frame % 2));
+        expect(pixelAt(await capture(), HALF, HALF)).toEqual([0, 255, 0, 255]);
       }
     } finally {
       gc.releaseResources();
