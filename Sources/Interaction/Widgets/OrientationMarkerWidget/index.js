@@ -22,9 +22,8 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
   const subscriptions = [];
   let onCameraModifiedSub = null;
   let parentViewport = null;
+  let fittedViewport = null;
   let selfSubscription = null;
-  let resized = false;
-  let drawnAtNewSize = false;
 
   function releaseSubscriptions() {
     while (subscriptions.length) {
@@ -80,46 +79,60 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
   };
 
   function fitViewport() {
-    selfRenderer.setViewport(...publicAPI.computeViewport());
-  }
-
-  function onViewResized() {
-    fitViewport();
-    resized = true;
-    drawnAtNewSize = false;
-  }
-
-  function onViewRendered() {
-    drawnAtNewSize = resized;
-  }
-
-  // Resizing a canvas clears it. The browser reports the new size right before
-  // it paints, so this draws the view for an application that only resizes it.
-  // One that renders it too has done so by then.
-  const resizeObserver = new ResizeObserver(() => {
-    if (!drawnAtNewSize) {
-      publicAPI.updateViewport();
-    }
-    resized = false;
-    drawnAtNewSize = false;
-  });
-
-  // Leaves rendering to whoever changed the parent. Lights and background also
-  // modify it, even in the middle of a render, so only react to a new viewport.
-  function onParentModified(parent) {
-    const viewport = parent.getViewport();
-    if (viewport.some((value, i) => value !== parentViewport[i])) {
-      parentViewport = viewport;
-      fitViewport();
+    const viewSize = model._interactor.getView().getSize();
+    if (viewSize.every((length) => length > 0)) {
+      selfRenderer.setViewport(...publicAPI.computeViewport());
+      fittedViewport = selfRenderer.getViewport();
     }
   }
 
-  publicAPI.updateViewport = () => {
+  const updateViewport = () => {
     if (model.enabled) {
       fitViewport();
       model._interactor.render();
     }
   };
+  publicAPI.updateViewport = updateViewport;
+
+  // An application can also place the marker by its renderer, or in an
+  // updateViewport() of its own.
+  function isFitted() {
+    const viewport = selfRenderer.getViewport();
+    return (
+      publicAPI.updateViewport === updateViewport &&
+      viewport.every((value, i) => value === fittedViewport?.[i])
+    );
+  }
+
+  // An application can delete the interactor or the parent before the marker.
+  function hasParent() {
+    const interactor = model._interactor;
+    const parent = model.parentRenderer || interactor?.getCurrentRenderer();
+    return [interactor, interactor?.getView(), parent].every(
+      (object) => object && !object.isDeleted()
+    );
+  }
+
+  // Leaves rendering to whoever changed the view or the parent renderer.
+  function refitViewport() {
+    if (isFitted() && hasParent()) {
+      fitViewport();
+    }
+  }
+
+  // Resizing a canvas clears it, so this also draws the view for an application
+  // that only resizes it.
+  const resizeObserver = new ResizeObserver(() => publicAPI.updateViewport());
+
+  // Lights and background also modify the parent, even in the middle of a
+  // render, so only react to a new viewport.
+  function onParentModified(parent) {
+    const viewport = parent.getViewport();
+    if (viewport.some((value, i) => value !== parentViewport[i])) {
+      parentViewport = viewport;
+      refitViewport();
+    }
+  }
 
   publicAPI.updateMarkerOrientation = () => {
     const ren = model.parentRenderer || model._interactor.getCurrentRenderer();
@@ -201,8 +214,7 @@ function vtkOrientationMarkerWidget(publicAPI, model) {
       subscriptions.push(
         { unsubscribe: () => resizeObserver.disconnect() },
         // Ahead of the other listeners, since one of them may render the view.
-        view.onWindowResizeEvent(onViewResized, 1),
-        model._interactor.onRenderEvent(onViewRendered),
+        view.onWindowResizeEvent(refitViewport, 1),
         ren.onEvent((event) => {
           if (event.type === 'ActiveCameraEvent') {
             if (onCameraModifiedSub) {

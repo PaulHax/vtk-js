@@ -1,11 +1,13 @@
 import { expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
+import macro from 'vtk.js/Sources/macros';
 import vtkRenderWindow from 'vtk.js/Sources/Rendering/Core/RenderWindow';
 import vtkRenderer from 'vtk.js/Sources/Rendering/Core/Renderer';
 import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
 import vtkAxesActor from 'vtk.js/Sources/Rendering/Core/AxesActor';
 import vtkOrientationMarkerWidget from 'vtk.js/Sources/Interaction/Widgets/OrientationMarkerWidget';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, { centerPixel } from 'vtk.js/Sources/Testing/testUtils';
 import vtkGenericRenderWindow from 'vtk.js/Sources/Rendering/Misc/GenericRenderWindow';
 
 function createWindow(gc) {
@@ -111,8 +113,10 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     await nextFrames();
     renderSub.unsubscribe();
 
-    expect(renderedViewports.length, 'Resizing renders the view once').toBe(1);
-    expectViewport(renderedViewports[0], [0, 0, 0.1, 0.2]);
+    expect(renderedViewports).not.toEqual([]);
+    renderedViewports.forEach((viewport) =>
+      expectViewport(viewport, [0, 0, 0.1, 0.2])
+    );
 
     gc.releaseResources();
   }
@@ -137,6 +141,38 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const expected = view.captureNextImage();
     interactor.render();
     expect(drawn).toBe(await expected);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkOrientationMarkerWidget draws a view that rendered nothing at its new size',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { grw, interactor, widget } = createViewWithMarker(gc);
+    const view = grw.getApiSpecificRenderWindow();
+    grw.getRenderer().setBackground(1, 0, 0);
+    widget.setEnabled(true);
+    await nextFrames();
+
+    // The interactor sends its render event also while it does not render.
+    interactor.setEnableRender(false);
+    view.setSize(400, 200);
+    interactor.render();
+    interactor.setEnableRender(true);
+    await nextFrames();
+
+    const screenshot = await page.screenshot({
+      element: view.getCanvas(),
+      save: false,
+    });
+    const image = await testUtils.getImageDataFromURI(
+      `data:image/png;base64,${screenshot}`
+    );
+    const [red, green, blue] = centerPixel(image);
+    expect(red).toBeGreaterThan(240);
+    expect(green + blue).toBeLessThan(20);
 
     gc.releaseResources();
   }
@@ -214,6 +250,65 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expectViewport(renderedViewports[0], [0, 0, 0.1, 0.2]);
 
     gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkOrientationMarkerWidget leaves the marker where the application placed it',
+  () => {
+    const gc = testUtils.createGarbageCollector();
+    const { grw, interactor, widget } = createViewWithMarker(gc);
+    const renderer = grw.getRenderer();
+    widget.setEnabled(true);
+    widget.getRenderer().setViewport(0.4, 0.4, 0.6, 0.6);
+    renderer.setViewport(0, 0, 0.5, 1);
+    expectViewport(widget.getRenderer().getViewport(), [0.4, 0.4, 0.6, 0.6]);
+    widget.setEnabled(false);
+
+    const newOwnWidget = macro.newInstance((publicAPI, model, values) => {
+      vtkOrientationMarkerWidget.extend(publicAPI, model, values);
+      publicAPI.updateViewport = () => {
+        publicAPI.getRenderer().setViewport(0.7, 0.7, 0.9, 0.9);
+        interactor.render();
+      };
+    });
+    const ownWidget = gc.registerResource(
+      newOwnWidget({ actor: vtkAxesActor.newInstance(), interactor })
+    );
+    ownWidget.setEnabled(true);
+    ownWidget.updateViewport();
+    grw.getApiSpecificRenderWindow().setSize(400, 200);
+    expectViewport(ownWidget.getRenderer().getViewport(), [0.7, 0.7, 0.9, 0.9]);
+
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'Test vtkOrientationMarkerWidget lets a view change that has no interactor or no size',
+  () => {
+    const gc = [];
+    const { renderer, view } = createWindow(gc);
+    const interactor = vtkRenderWindowInteractor.newInstance();
+    interactor.setView(view);
+    interactor.initialize();
+    const widget = vtkOrientationMarkerWidget.newInstance({
+      actor: vtkAxesActor.newInstance(),
+      interactor,
+    });
+    widget.setEnabled(true);
+    const viewport = widget.getRenderer().getViewport();
+    view.setSize(0, 0);
+    expect(widget.getRenderer().getViewport()).toEqual(viewport);
+
+    interactor.delete();
+    expect(() => {
+      view.setSize(200, 100);
+      renderer.setViewport(0, 0, 0.5, 1);
+    }).not.toThrow();
+
+    widget.delete();
+    gc.reverse().forEach((fn) => fn());
   }
 );
 
