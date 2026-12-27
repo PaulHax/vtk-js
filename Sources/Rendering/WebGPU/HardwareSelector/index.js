@@ -267,6 +267,22 @@ function generateSelectionWithData(buffdata, fx1, fy1, fx2, fy2) {
   return convertSelection(buffdata.fieldAssociation, dataMap, buffdata);
 }
 
+// Resolves to whether the view got its device. A view class of an application
+// can override initialize() without returning the promise. Then only the event
+// tells when the view is ready.
+async function initializeView(view) {
+  let subscription = null;
+  const initialized = new Promise((resolve) => {
+    subscription = view.onInitialized(resolve);
+  });
+  const result = await view.initialize();
+  if (result !== false && !view.getInitialized()) {
+    await initialized;
+  }
+  subscription?.unsubscribe();
+  return result !== false;
+}
+
 // ----------------------------------------------------------------------------
 // vtkWebGPUHardwareSelector methods
 // ----------------------------------------------------------------------------
@@ -315,7 +331,7 @@ function vtkWebGPUHardwareSelector(publicAPI, model) {
     // captured as the caller set it up.
     if (
       !model._WebGPURenderWindow.getInitialized() &&
-      !(await model._WebGPURenderWindow.initialize())
+      !(await initializeView(model._WebGPURenderWindow))
     ) {
       return false;
     }

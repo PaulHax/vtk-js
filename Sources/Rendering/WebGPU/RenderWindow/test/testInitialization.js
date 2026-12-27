@@ -1,6 +1,8 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { page } from 'vitest/browser';
+import macro from 'vtk.js/Sources/macros';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
-import testUtils from 'vtk.js/Sources/Testing/testUtils';
+import testUtils, { centerPixel } from 'vtk.js/Sources/Testing/testUtils';
 
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -80,6 +82,89 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
   }
 );
 
+it.skipIf(!__VTK_TEST_WEBGPU__).each([
+  ['the next frame', ({ renderWindow }) => renderWindow.render()],
+  ['the next initialize()', ({ view }) => view.initialize()],
+])(
+  'WebGPU render window calls a callback registered when it is ready after %s',
+  async (name, act) => {
+    const gc = testUtils.createGarbageCollector();
+    const scene = createConeScene(gc);
+    const { renderWindow, view } = scene;
+    const initializedCount = countInitializedEvents(view);
+
+    try {
+      await renderAndCapture(renderWindow, view);
+
+      const lateCount = countInitializedEvents(view);
+      const unsubscribed = vi.fn();
+      view.onInitialized(unsubscribed).unsubscribe();
+      const called = new Promise((resolve) => {
+        view.onInitialized(resolve);
+      });
+      act(scene);
+      expect(lateCount()).toBe(0);
+      await called;
+      expect(lateCount()).toBe(1);
+
+      await renderAndCapture(renderWindow, view);
+      await renderAndCapture(renderWindow, view);
+      expect(lateCount()).toBe(1);
+      expect(initializedCount()).toBe(1);
+      expect(unsubscribed).not.toHaveBeenCalled();
+
+      view.releaseGraphicsResources();
+      expect(await view.initialize()).toBe(true);
+      expect(lateCount()).toBe(2);
+      expect(initializedCount()).toBe(2);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU render window stays ready when a late callback throws',
+  async () => {
+    const view = vtkWebGPURenderWindow.newInstance();
+    onTestFinished(() => view.delete());
+    expect(await view.initialize()).toBe(true);
+
+    view.onInitialized(() => {
+      throw new Error('late failure');
+    });
+    allowLogs('error', /initialized event failed: late failure/);
+    expect(await view.initialize()).toBe(true);
+    expect(view.getInitialized()).toBe(true);
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'WebGPU render window draws a frame after the callbacks registered before it',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, renderer, view } = createConeScene(gc);
+    const drawn = [];
+    view.setRenderPasses([
+      ...view.getRenderPasses(),
+      { traverse: () => drawn.push(renderer.getBackground()[1]) },
+    ]);
+
+    try {
+      renderer.setBackground(0, 0, 0);
+      renderWindow.render();
+      renderWindow.render();
+      view.onInitialized(() => renderer.setBackground(0, 1, 0));
+      renderWindow.render();
+      renderWindow.render();
+      expect(await view.initialize()).toBe(true);
+      expect(drawn).toEqual([0, 1]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
 it.skipIf(!__VTK_TEST_WEBGPU__)(
   'WebGPU render window ignores an initialization superseded by a release',
   async () => {
@@ -153,7 +238,38 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'discards a pending shared context and queued render on release',
+  'WebGPU hardware selection waits for a view class that returns no promise',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const newView = macro.newInstance((publicAPI, model, initialValues) => {
+      vtkWebGPURenderWindow.extend(publicAPI, model, initialValues);
+      const { initialize } = publicAPI;
+      publicAPI.initialize = () => {
+        initialize();
+      };
+    });
+    const { renderWindow, renderer, actor } = createConeScene(gc);
+    renderWindow.getViews().forEach(renderWindow.removeView);
+    const view = gc.registerResource(newView());
+    view.setRenderable(renderWindow);
+    view.setContainer(testUtils.createRenderContainer(gc, 64));
+    renderWindow.addView(view);
+    view.setSize(64, 64);
+
+    try {
+      const selector = gc.registerResource(view.createSelector());
+      selector.setFieldAssociation(FieldAssociations.FIELD_ASSOCIATION_CELLS);
+      renderWindow.render();
+      const selection = await selector.selectAsync(renderer, 32, 32, 32, 32);
+      expect(selection[0].getProperties().prop).toBe(actor);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'discards a pending shared context on release but keeps the queued render',
   async () => {
     const configuration = vtkWebGPUConfiguration.newInstance();
     const view = vtkWebGPURenderWindow.newInstance({
@@ -177,19 +293,16 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     view.setRenderPasses([{ traverse }]);
     view.traverseAllPasses();
     view.releaseGraphicsResources();
-    const restored = new Promise((resolve) => view.onInitialized(resolve));
-    view.initialize();
-    await restored;
+    expect(await view.initialize()).toBe(true);
     expect(initialized).toHaveBeenCalledOnce();
-    expect(traverse).not.toHaveBeenCalled();
+    expect(traverse).toHaveBeenCalledOnce();
 
     view.releaseGraphicsResources();
-    const ready = new Promise((resolve) => view.onInitialized(resolve));
     view.traverseAllPasses();
     view.traverseAllPasses();
-    await ready;
+    expect(await view.initialize()).toBe(true);
     expect(initialized).toHaveBeenCalledTimes(2);
-    expect(traverse).toHaveBeenCalledOnce();
+    expect(traverse).toHaveBeenCalledTimes(2);
   }
 );
 
@@ -251,6 +364,114 @@ it.skipIf(!__VTK_TEST_WEBGPU__).each([
 });
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'deletes a view when a view node of the application fails to release',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, renderer, view } = createConeScene(gc);
+    await renderAndCapture(renderWindow, view);
+    const device = view.getDevice().getHandle();
+
+    const releasedDevices = [];
+    view
+      .getViewNodeFor(renderer)
+      .getChildrenByReference()
+      .push({
+        releaseGraphicsResources(releasedView) {
+          releasedDevices.push(releasedView.getDevice().getHandle());
+          throw new Error('release failure');
+        },
+        delete() {},
+      });
+
+    allowLogs('error', /WebGPU release failed: release failure/);
+    view.delete();
+    expect(releasedDevices).toEqual([device]);
+    expect(view.isDeleted()).toBe(true);
+    expect((await device.lost).reason).toBe('destroyed');
+    gc.releaseResources();
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'leaves a render pass that two views share usable when one is deleted',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const webGPUConfiguration = gc.registerResource(
+      vtkWebGPUConfiguration.newInstance()
+    );
+    const first = createConeScene(gc, { webGPUConfiguration });
+    const second = createConeScene(gc, { webGPUConfiguration });
+    expect(first.view.getRenderPasses()[0]).not.toBe(
+      second.view.getRenderPasses()[0]
+    );
+    second.view.setRenderPasses(first.view.getRenderPasses());
+
+    try {
+      await renderAndCapture(first.renderWindow, first.view);
+      await renderAndCapture(second.renderWindow, second.view);
+      const expected = await second.view.getPixelsAsync();
+      first.view.delete();
+      const { colorValues } = await second.view.getPixelsAsync();
+      expect(colorValues).toEqual(expected.colorValues);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'keeps the last picture on the canvas of a deleted view',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, renderer, view, actor } = createConeScene(gc);
+    actor.setVisibility(false);
+    renderer.setBackground(0, 1, 0);
+    const element = view.getContainer();
+    const readPage = async () => {
+      const image = await page.screenshot({ element, save: false });
+      return centerPixel(
+        await testUtils.getImageDataFromURI(`data:image/png;base64,${image}`)
+      );
+    };
+
+    try {
+      await renderAndCapture(renderWindow, view);
+      expect(await readPage()).toEqual([0, 255, 0, 255]);
+      view.delete();
+      expect(await readPage()).toEqual([0, 255, 0, 255]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
+  'draws into a canvas that a running view was given',
+  async () => {
+    const gc = testUtils.createGarbageCollector();
+    const { renderWindow, renderer, view, actor } = createConeScene(gc);
+    actor.setVisibility(false);
+
+    try {
+      await renderAndCapture(renderWindow, view);
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 64;
+      view.setCanvas(canvas);
+      renderer.setBackground(0, 1, 0);
+      renderWindow.render();
+      const copy = document.createElement('canvas').getContext('2d');
+      copy.drawImage(canvas, 0, 0);
+      expect([...copy.getImageData(32, 32, 1, 1).data]).toEqual([
+        0, 255, 0, 255,
+      ]);
+    } finally {
+      gc.releaseResources();
+    }
+  }
+);
+
+it.skipIf(!__VTK_TEST_WEBGPU__)(
   'reports failure when the canvas already has a 2D context',
   async () => {
     const gc = testUtils.createGarbageCollector();
@@ -294,7 +515,7 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
 );
 
 it.skipIf(!__VTK_TEST_WEBGPU__)(
-  'does not replay the renders of a failed initialization',
+  'draws the renders of a failed initialization once after the next one',
   async () => {
     const view = vtkWebGPURenderWindow.newInstance();
     onTestFinished(() => {
@@ -310,10 +531,11 @@ it.skipIf(!__VTK_TEST_WEBGPU__)(
     expect(await view.initialize()).toBe(false);
     requestAdapter.mockRestore();
 
-    expect(await view.initialize()).toBe(true);
     expect(traverse).not.toHaveBeenCalled();
-    view.traverseAllPasses();
+    expect(await view.initialize()).toBe(true);
     expect(traverse).toHaveBeenCalledOnce();
+    view.traverseAllPasses();
+    expect(traverse).toHaveBeenCalledTimes(2);
   }
 );
 

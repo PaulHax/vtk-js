@@ -40,6 +40,23 @@ function vtkWebGPURenderWindow(publicAPI, model) {
 
   publicAPI.getViewNodeFactory = () => model.myFactory;
 
+  // The pass that the view made itself. Other passes belong to the application.
+  const [ownRenderPass] = model.renderPasses;
+  let isDeleting = false;
+
+  // Runs a step that frees GPU objects. An application can add view nodes and
+  // render passes, and when one of them throws, the view is still deleted.
+  function release(step) {
+    try {
+      step();
+    } catch (error) {
+      if (!isDeleting) {
+        throw error;
+      }
+      vtkErrorMacro(`WebGPU release failed: ${error?.message ?? error}`);
+    }
+  }
+
   function releaseViewNodeResources(viewNode, visited = new Set()) {
     if (!viewNode || visited.has(viewNode)) {
       return;
@@ -49,33 +66,75 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     const children = viewNode.getChildren?.() || [];
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
-      child?.releaseGraphicsResources?.();
+      release(() => child?.releaseGraphicsResources?.(publicAPI));
       releaseViewNodeResources(child, visited);
     }
   }
 
-  let pendingRender = null;
+  // Each initialization calls a callback once. A callback that comes when the
+  // view is ready already is called when the view is next asked to initialize,
+  // which every frame does.
+  const { onInitialized, invokeInitialized } = publicAPI;
+  let initialization = 0;
+  let hasLateCallback = false;
+  // Whether a frame waits for the event, with no callback registered after it
+  let frameIsQueued = false;
 
-  function cancelPendingRender() {
-    pendingRender?.unsubscribe();
-    pendingRender = null;
+  publicAPI.onInitialized = (callback, priority) => {
+    if (!callback?.apply) {
+      return onInitialized(callback, priority);
+    }
+    let calledFor = null;
+    hasLateCallback ||= model.initialized;
+    frameIsQueued = false;
+    return onInitialized((...args) => {
+      if (calledFor === initialization) {
+        return undefined;
+      }
+      calledFor = initialization;
+      return callback.apply(publicAPI, args);
+    }, priority);
+  };
+
+  publicAPI.invokeInitialized = (...args) => {
+    initialization += 1;
+    hasLateCallback = false;
+    invokeInitialized(...args);
+  };
+
+  async function callLateCallbacks() {
+    hasLateCallback = false;
+    // As in an initialization, the callbacks run after the caller.
+    await null;
+    if (!model.deleted && model.initialized) {
+      try {
+        invokeInitialized();
+      } catch (error) {
+        vtkErrorMacro(
+          `A callback of the initialized event failed: ${error?.message ?? error}`
+        );
+      }
+    }
+    return !model.deleted && model.initialized;
   }
 
+  // Requests share a frame, unless a callback was registered in between, which
+  // can change what the later one has to draw.
   function queueRenderAfterInitialization() {
-    if (!pendingRender) {
-      const subscription = publicAPI.onInitialized(() => {
-        if (pendingRender === subscription) {
-          cancelPendingRender();
-          // A frame that fails must not pass for a failed initialization.
-          try {
-            publicAPI.traverseAllPasses();
-          } catch (error) {
-            vtkErrorMacro(`WebGPU render failed: ${error?.message ?? error}`);
-          }
-        }
-      });
-      pendingRender = subscription;
+    if (frameIsQueued) {
+      return;
     }
+    frameIsQueued = true;
+    const subscription = onInitialized(() => {
+      subscription.unsubscribe();
+      frameIsQueued = false;
+      // A frame that fails must not pass for a failed initialization.
+      try {
+        publicAPI.traverseAllPasses();
+      } catch (error) {
+        vtkErrorMacro(`WebGPU render failed: ${error?.message ?? error}`);
+      }
+    });
   }
 
   function handleDeviceLost(info, deviceGeneration) {
@@ -159,8 +218,20 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   }
   publicAPI.onModified(updateWindow);
 
+  // An application can give a running view another canvas with setCanvas().
+  function followCanvas() {
+    if (model.context.canvas && model.context.canvas !== model.canvas) {
+      const context = model.canvas.getContext('webgpu');
+      if (context) {
+        model.context = context;
+        model._configured = false;
+      }
+    }
+  }
+
   publicAPI.recreateSwapChain = () => {
     if (model.context) {
+      followCanvas();
       model.context.unconfigure();
       model.presentationFormat = navigator.gpu.getPreferredCanvasFormat(
         model.adapter
@@ -195,6 +266,7 @@ function vtkWebGPURenderWindow(publicAPI, model) {
 
       publicAPI.initialize();
     } else if (model.initialized) {
+      followCanvas();
       if (!model._configured) {
         publicAPI.recreateSwapChain();
       }
@@ -221,14 +293,13 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   publicAPI.initialize = () => {
     if (model.deleted) return Promise.resolve(false);
     if (model.initialized) {
-      return Promise.resolve(true);
+      return hasLateCallback ? callLateCallbacks() : Promise.resolve(true);
     }
     if (model.initializationPromise) {
       return model.initializationPromise;
     }
     model.deviceLostInfo = null;
     if (!navigator.gpu) {
-      cancelPendingRender();
       vtkErrorMacro('WebGPU is not enabled.');
       return Promise.resolve(false);
     }
@@ -252,7 +323,6 @@ function vtkWebGPURenderWindow(publicAPI, model) {
         if (isSuperseded()) {
           return false;
         }
-        cancelPendingRender();
         model.initialized = false;
         vtkErrorMacro(
           `WebGPU initialization failed: ${error?.message ?? error}`
@@ -375,19 +445,22 @@ function vtkWebGPURenderWindow(publicAPI, model) {
 
   publicAPI.releaseGraphicsResources = () => {
     model.deviceGeneration += 1;
-    cancelPendingRender();
     model.deviceLostSubscription?.unsubscribe();
     model.deviceLostSubscription = null;
-    // A deleted pass has no model left, so releasing it would throw.
-    model.renderPasses
+    // An application can go on with its passes when the view is deleted. A
+    // deleted pass has no model left, so releasing it would throw.
+    (isDeleting ? [ownRenderPass] : model.renderPasses)
       ?.filter((pass) => pass && !pass.isDeleted?.())
-      .forEach((pass) => pass.releaseGraphicsResources?.());
+      .forEach((pass) =>
+        release(() => pass.releaseGraphicsResources?.(publicAPI))
+      );
     releaseViewNodeResources(publicAPI);
     model.renderTimer.setDevice(null);
     const rp = vtkRenderPass.newInstance();
     rp.setCurrentOperation('Release');
-    rp.traverse(publicAPI, null);
-    if (model.context) {
+    release(() => rp.traverse(publicAPI, null));
+    // The canvas of a deleted view keeps its last picture.
+    if (model.context && !isDeleting) {
       model.context.unconfigure();
     }
     model.adapter = null;
@@ -576,6 +649,10 @@ function vtkWebGPURenderWindow(publicAPI, model) {
   };
 
   publicAPI.getPixelsAsync = async () => {
+    // Another view that shares the pass may have released its textures.
+    if (model.initialized && !model.renderPasses[0].getOpaquePass()) {
+      publicAPI.traverseAllPasses();
+    }
     const device = model.device;
     const opaquePass = model.renderPasses[0].getOpaquePass();
     // When MSAA is active, use the resolved (1-sample) texture for readback
@@ -681,17 +758,15 @@ function vtkWebGPURenderWindow(publicAPI, model) {
     return superSetMultiSample(count);
   };
 
-  const deleteView = publicAPI.delete;
+  const { releaseGraphicsResources, delete: deleteView } = publicAPI;
   publicAPI.delete = () => {
     if (model.deleted) return;
     captures.cancel();
+    isDeleting = true;
     if (model.device || model.initializing || model.initialized) {
-      publicAPI.releaseGraphicsResources();
-    } else {
-      cancelPendingRender();
-      if (model.ownsWebGPUConfiguration) {
-        model.webGPUConfiguration.finalize();
-      }
+      releaseGraphicsResources();
+    } else if (model.ownsWebGPUConfiguration) {
+      model.webGPUConfiguration.finalize();
     }
     publicAPI.setViewStream();
     if (model.ownsWebGPUConfiguration) {
@@ -723,7 +798,6 @@ const DEFAULT_VALUES = {
   cursorVisibility: true,
   cursor: 'pointer',
   containerSize: null,
-  renderPasses: [],
   notifyStartCaptureImage: false,
   imageFormat: 'image/png',
   useOffScreen: false,
@@ -737,7 +811,7 @@ const DEFAULT_VALUES = {
 // ----------------------------------------------------------------------------
 
 export function extend(publicAPI, model, initialValues = {}) {
-  Object.assign(model, DEFAULT_VALUES, initialValues);
+  Object.assign(model, DEFAULT_VALUES, { renderPasses: [] }, initialValues);
   // A render window always holds a configuration, owning one of its own until
   // an application supplies it. Initialization therefore never has to decide
   // where its device comes from. The device belongs to the configuration.
