@@ -2,6 +2,7 @@ import { it, expect } from 'vitest';
 import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import macro from 'vtk.js/Sources/macros';
 import vtkDataArray from 'vtk.js/Sources/Common/Core/DataArray';
+import vtkPoints from 'vtk.js/Sources/Common/Core/Points';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 
 const MY_ENUM = {
@@ -855,39 +856,96 @@ it('Macro delete stops a modified round in progress', () => {
   expect(() => a.unsubscribe()).not.toThrow();
 });
 
-it('Macro initializeOutputData empties an output and no input', () => {
-  const [earlier, current] = [0, 1].map(() => {
-    const input = vtkPolyData.newInstance();
-    input.getPoints().setData(Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]));
-    input.getPolys().setData(Uint32Array.from([3, 0, 1, 2]));
-    input
-      .getPointData()
-      .addArray(
-        vtkDataArray.newInstance({ name: 'a', values: new Float32Array(3) })
-      );
-    return input;
-  });
+it('Macro initializeOutputData releases data shared with the inputs', () => {
+  const input = vtkPolyData.newInstance();
+  input.getPoints().setData(Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]));
+  input.getPolys().setData(Uint32Array.from([3, 0, 1, 2]));
+  const output = vtkPolyData.newInstance();
+  output.setPoints(input.getPoints());
+  output.setPolys(input.getPolys());
+  const ownLines = output.getLines();
+  ownLines.setData(Uint32Array.from([2, 0, 1]));
+
+  expect(macro.initializeOutputData(output, [null, input])).toBe(output);
+  expect(input.getNumberOfPoints()).toBe(3);
+  expect(input.getNumberOfPolys()).toBe(1);
+  expect(output.getPoints()).toBe(null);
+  expect(output.getPolys()).toBe(null);
+  // not shared, so initialized in place for reuse
+  expect(output.getLines()).toBe(ownLines);
+  expect(ownLines.getNumberOfCells()).toBe(0);
+  expect(macro.initializeOutputData(undefined, [input])).toBe(undefined);
+});
+
+function newPolyDataFilter(fillOutput) {
+  const filter = {};
+  macro.obj(filter, {});
+  macro.algo(filter, {}, 1, 1);
+  filter.requestData = (inData, outData) => {
+    outData[0] =
+      macro.initializeOutputData(outData[0], inData) ??
+      vtkPolyData.newInstance();
+    fillOutput(inData[0], outData[0]);
+  };
+  return filter;
+}
+
+function newTriangle() {
+  const triangle = vtkPolyData.newInstance();
+  triangle.getPoints().setData(Float32Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]));
+  triangle.getPolys().setData(Uint32Array.from([3, 0, 1, 2]));
+  triangle
+    .getPointData()
+    .addArray(
+      vtkDataArray.newInstance({ name: 'a', values: new Float32Array(3) })
+    );
+  return triangle;
+}
+
+it('Macro initializeOutputData leaves an earlier input of the filter alone', () => {
   const contents = (polyData) => [
     polyData.getNumberOfPoints(),
-    polyData.getNumberOfLines(),
     polyData.getNumberOfPolys(),
     polyData.getPointData().getNumberOfArrays(),
   ];
-
-  [earlier, current].forEach((input) => {
-    const output = vtkPolyData.newInstance();
-    output.setPoints(input.getPoints());
-    output.setPolys(input.getPolys());
-    output.getLines().setData(Uint32Array.from([2, 0, 1]));
-    output.buildLinks();
-    if (input === current) {
+  const [earlier, current] = [newTriangle(), newTriangle()];
+  const filter = newPolyDataFilter((input, output) => {
+    if (input === earlier) {
+      output.setPoints(input.getPoints());
+      output.setPolys(input.getPolys());
       output.setPointData(input.getPointData());
     }
-
-    expect(macro.initializeOutputData(output, [null, current])).toBe(output);
-    expect(contents(output)).toEqual([0, 0, 0, 0]);
-    expect(output.getCells()).toBeUndefined();
-    expect(contents(input)).toEqual([3, 0, 1, 1]);
   });
-  expect(macro.initializeOutputData(undefined, [current])).toBe(undefined);
+  filter.setInputData(earlier);
+  expect(contents(filter.getOutputData())).toEqual([3, 1, 1]);
+
+  filter.setInputData(current);
+  const output = filter.getOutputData();
+  expect(contents(output)).toEqual([0, 0, 0]);
+  output.getPoints().setData(Float32Array.from([5, 5, 5]));
+  [earlier, current].forEach((input) => {
+    expect(contents(input)).toEqual([3, 1, 1]);
+    expect(input.getBounds()).toEqual([0, 1, 0, 1, 0, 0]);
+  });
+});
+
+it('Macro initializeOutputData keeps points that a filter owns', () => {
+  const points = vtkPoints.newInstance({ dataType: 'Float64Array' });
+  const filter = {};
+  macro.obj(filter, {});
+  macro.algo(filter, {}, 1, 1);
+  filter.requestData = (inData, outData) => {
+    let output = macro.initializeOutputData(outData[0], inData);
+    if (!output) {
+      output = vtkPolyData.newInstance();
+      output.setPoints(points);
+    }
+    points.setData(Float64Array.from(inData[0].getPoints().getData()), 3);
+    outData[0] = output;
+  };
+  [1, 2].forEach(() => {
+    filter.setInputData(newTriangle());
+    expect(filter.getOutputData().getPoints()).toBe(points);
+    expect(filter.getOutputData().getNumberOfPoints()).toBe(3);
+  });
 });

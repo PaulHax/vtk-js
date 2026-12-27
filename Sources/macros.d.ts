@@ -352,10 +352,11 @@ export function algo(
 ): void;
 
 /**
- * Initialize a previous output so a requestData() can reuse it. Its points and
- * cells are replaced by empty ones, because it can share them with an input,
- * also with one that the filter had before. So are attributes that it shares
- * with one of the inputs. The data of the inputs is left untouched.
+ * Initialize a previous output so a requestData() can reuse it, first
+ * releasing (setting to null) any points, cells or attributes it shares with
+ * one of the inputs, so that initialize() leaves the inputs' data untouched.
+ * The filter must set any field it shares again. What the output still shares
+ * with an earlier input of the filter is replaced by a new, empty object.
  *
  * @param output the previous output (outData[i]), if any
  * @param inputs the filter's inputs (inData)

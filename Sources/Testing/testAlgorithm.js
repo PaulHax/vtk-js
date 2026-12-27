@@ -4,6 +4,7 @@ import vtkAppendPolyData from 'vtk.js/Sources/Filters/General/AppendPolyData';
 import vtkConeSource from 'vtk.js/Sources/Filters/Sources/ConeSource';
 import vtkPolyData from 'vtk.js/Sources/Common/DataModel/PolyData';
 import vtkTransform from 'vtk.js/Sources/Common/Transform/Transform';
+import vtkTriangleFilter from 'vtk.js/Sources/Filters/General/TriangleFilter';
 import vtkTransformPolyDataFilter from 'vtk.js/Sources/Filters/General/TransformPolyDataFilter';
 
 const model = {};
@@ -185,6 +186,7 @@ it('runs each consumer once after a producer rewrites its output in place', () =
       macro.obj(output[0], {});
     }
     output[0].version = ++version;
+    output[0].modified();
   };
   const [consumer, sibling] = [0, 1].map(() => {
     const filter = newFilter();
@@ -246,8 +248,9 @@ it('invalidates a filter when switching between already computed inputs', () => 
   consumer.setInputConnection(second.getOutputPort());
   expect(consumer.getOutputData()).toBe(output);
 
+  // Without a connection the last result stays
   consumer.setInputConnection(null);
-  expect(consumer.getOutputData().input).toBeNull();
+  expect(consumer.getOutputData()).toBe(output);
 });
 
 it('accepts a custom input connection without a filter', () => {
@@ -348,12 +351,13 @@ it('runs a filter again whose producer ran during its request', () => {
   source.requestData = (inputs, output) => {
     output[0] ??= macro.obj({}, {});
     output[0].version = ++version;
+    output[0].modified();
   };
   const consumer = newFilter();
   consumer.setInputConnection(source.getOutputPort());
   let isChanging = true;
   consumer.requestData = ([input], output) => {
-    output[0] = `version ${input.version}`;
+    output[0] = macro.obj({ version: input.version }, {});
     if (isChanging) {
       isChanging = false;
       source.modified();
@@ -362,7 +366,7 @@ it('runs a filter again whose producer ran during its request', () => {
   };
   consumer.update();
   expect(version).toBe(2);
-  expect(consumer.getOutputData()).toBe('version 2');
+  expect(consumer.getOutputData().version).toBe(2);
 });
 
 it('can be deleted during its request', () => {
@@ -374,22 +378,97 @@ it('can be deleted during its request', () => {
   expect(consumer.isDeleted()).toBe(true);
 });
 
-it('repeats a request that threw', () => {
-  const older = newFilter().getOutputData();
-  let current = newFilter().getOutputData();
+it('repeats a request that threw while its output is out of date', () => {
+  const [first, second] = [0, 1].map(() => newFilter().getOutputData());
   const consumer = newFilter();
-  consumer.setInputConnection(() => current);
+  consumer.setInputData(first);
   consumer.update();
 
-  current = older;
   const { requestData } = consumer;
   consumer.requestData = () => {
     throw new Error('request failed');
   };
+  consumer.setInputData(second);
+  expect(() => consumer.update()).toThrow('request failed');
   expect(() => consumer.update()).toThrow('request failed');
 
   consumer.requestData = requestData;
-  expect(consumer.getOutputData().input).toBe(older);
+  expect(consumer.getOutputData().input).toBe(second);
+});
+
+it('hands out the output of a request that threw after it was made', () => {
+  const filter = newFilter();
+  filter.setInputData(newFilter().getOutputData());
+  filter.requestData = (inputs, output) => {
+    output[0] = vtkPolyData.newInstance();
+    throw new Error('request failed');
+  };
+  expect(() => filter.update()).toThrow('request failed');
+  expect(filter.getOutputData().getNumberOfPoints()).toBe(0);
+
+  filter.modified();
+  expect(() => filter.update()).toThrow('request failed');
+});
+
+it('runs a filter once that reads several steps of its source', () => {
+  const source = newFilter();
+  let step = 0;
+  source.requestData = (inputs, output) => {
+    output[0] = macro.obj({ step }, {});
+  };
+  const setStep = (value) => {
+    step = value;
+    source.modified();
+  };
+  const consumer = newFilter();
+  consumer.setInputConnection(source.getOutputPort());
+  let runs = 0;
+  consumer.requestData = (inputs, output) => {
+    runs++;
+    const steps = [1, 3].map((value) => {
+      setStep(value);
+      return source.getOutputData().step;
+    });
+    output[0] = macro.obj({ steps }, {});
+  };
+  [1, 2].forEach((expectedRuns) => {
+    expect(consumer.getOutputData().steps).toEqual([1, 3]);
+    consumer.update();
+    expect(runs).toBe(expectedRuns);
+    setStep(2);
+  });
+});
+
+it('keeps its last output when its input connection is taken away', () => {
+  const triangles = vtkTriangleFilter.newInstance();
+  triangles.setInputConnection(vtkConeSource.newInstance().getOutputPort());
+  const output = triangles.getOutputData();
+  const numberOfPolys = output.getNumberOfPolys();
+  expect(numberOfPolys).toBeGreaterThan(0);
+
+  triangles.setInputConnection(null);
+  expect(triangles.getOutputData()).toBe(output);
+  expect(output.getNumberOfPolys()).toBe(numberOfPolys);
+});
+
+it('asks a filter for its output until that is up to date', () => {
+  // Like a filter whose worker answers after the request
+  let answer;
+  const filter = newFilter();
+  filter.requestData = (inputs, output) => {
+    output[0] = answer ?? output[0];
+  };
+  filter.setInputData(newFilter().getOutputData());
+  filter.update();
+  const first = macro.obj({}, {});
+  answer = first;
+  expect(filter.getOutputData()).toBe(first);
+
+  answer = undefined;
+  filter.modified();
+  expect(filter.getOutputData()).toBe(first);
+  answer = macro.obj({}, {});
+  expect(filter.getOutputData()).toBe(answer);
 });
 
 it('fills its output again when it returns to an input after a request that threw', () => {

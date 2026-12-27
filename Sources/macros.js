@@ -768,7 +768,18 @@ export function moveToProtected(publicAPI, model, fieldNames) {
 // vtkAlgorithm: setInputData(), setInputConnection(), getOutputData(), getOutputPort()
 // ----------------------------------------------------------------------------
 
+// Reads what the filter behind an output port last computed
 const outputPortReaders = new WeakMap();
+
+// A filter must not keep the data alive that it only compares.
+const toWeakRef = (data) =>
+  data && typeof data === 'object' ? new WeakRef(data) : data;
+
+const includesData = (references, data) =>
+  references.some(
+    (reference) =>
+      (reference instanceof WeakRef ? reference.deref() : reference) === data
+  );
 
 export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
   if (model.inputData) {
@@ -891,10 +902,12 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
   }
 
   let isRequesting = false;
+  let requestCount = 0;
+  // Start and end of the last request that did not throw
   let requestTime = 0;
   let dataComputeTime = 0;
+  // What the last request found at each input port
   let lastInputs;
-  let lastProducerRequests;
 
   publicAPI.shouldUpdate = () => {
     // requestData() can update a filter downstream, which then asks for the
@@ -902,28 +915,28 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
     if (isRequesting) {
       return false;
     }
-    // A request that threw can leave an output without its data
-    if (requestTime > dataComputeTime) {
-      return true;
-    }
     const localMTime = publicAPI.getMTime();
     let minOutputMTime = Infinity;
 
     let count = numberOfOutputs;
     while (count--) {
       const output = model.output[count];
+      // Outputs that are not vtk objects (a writer's file content, a reader's
+      // plain object) have no mtime: use the time requestData produced them.
       // isA() cannot be used here: delete() clears the class hierarchy.
       const isTracked = typeof output?.isDeleted === 'function';
       if (!output || (isTracked && output.isDeleted())) {
         return true;
       }
-      // Pass-through data can predate this request, and a writer's output
-      // may have no modification time at all. What a listener changes during
-      // the request is newer than its start, and than the output if that was
-      // complete before.
-      const mt = isTracked
-        ? Math.max(output.getMTime(), requestTime)
-        : dataComputeTime;
+      let mt = isTracked ? output.getMTime() : dataComputeTime;
+      // An input that is passed through can be older than the filter. Any other
+      // output that stays older is one that requestData() has still to provide.
+      if (
+        mt < requestTime &&
+        lastInputs.some(({ data }) => includesData(data, output))
+      ) {
+        mt = requestTime;
+      }
       if (mt < localMTime) {
         return true;
       }
@@ -938,50 +951,46 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       if (connection?.filter?.shouldUpdate()) {
         return true;
       }
-      // Read the producer's current output without checking its pipeline twice.
-      // A separate update may have replaced the data since our last request.
       const producer = outputPortReaders.get(connection);
-      const input =
-        producer && publicAPI.getInputData === getInputData
-          ? producer.getOutput()
-          : publicAPI.getInputData(count);
-      // A producer can switch to older data. getInputData() may already have
-      // refreshed model.inputData since the last successful request.
-      if (lastInputs) {
-        const previous = lastInputs[count];
+      const isReadable = producer && publicAPI.getInputData === getInputData;
+      if (isReadable) {
+        // Does not check the pipeline of the producer a second time
+        model.inputData[count] = producer.getOutput();
+      }
+      const input = isReadable
+        ? model.inputData[count]
+        : publicAPI.getInputData(count);
+      // A filter that lost its input keeps its output
+      if (input) {
+        if (input.getMTime?.() > minOutputMTime) {
+          return true;
+        }
+        // Another input can be older than the output. A producer that fills its
+        // output again can make our output newer too, if they share arrays.
+        const last = lastInputs?.[count];
         if (
-          previous instanceof WeakRef
-            ? !input || previous.deref() !== input
-            : previous !== input
+          lastInputs &&
+          (!last ||
+            !includesData(last.data, input) ||
+            last.producerRequests !== producer?.getRequestCount())
         ) {
           return true;
         }
-        // A producer may rewrite its output in place, without modifying it or
-        // by modifying arrays that our output shares.
-        if (producer?.getRequestTime() !== lastProducerRequests[count]) {
-          return true;
-        }
-      }
-      if (input?.getMTime?.() > minOutputMTime) {
-        return true;
       }
     }
 
     return false;
   };
 
-  const outputPorts = [];
   function getOutputPort(port = 0) {
-    if (!outputPorts[port]) {
-      const outputPortAccess = () => getOutputData(port);
-      outputPortAccess.filter = publicAPI;
-      outputPortReaders.set(outputPortAccess, {
-        getOutput: () => model.output[port],
-        getRequestTime: () => requestTime,
-      });
-      outputPorts[port] = outputPortAccess;
-    }
-    return outputPorts[port];
+    const outputPortAccess = () => getOutputData(port);
+    // Add reference to filter
+    outputPortAccess.filter = publicAPI;
+    outputPortReaders.set(outputPortAccess, {
+      getOutput: () => model.output?.[port],
+      getRequestCount: () => requestCount,
+    });
+    return outputPortAccess;
   }
 
   // Handle input if needed
@@ -1021,26 +1030,27 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
       !publicAPI.isDeleted() &&
       publicAPI.shouldUpdate()
     ) {
-      // Before the request, because a listener can run a producer again
-      const producerRequests = ins.map((_, port) =>
-        outputPortReaders.get(model.inputConnection[port])?.getRequestTime()
-      );
-      // Set first, so that a filter that requestData() updates downstream
-      // records this request as the one that it used.
-      requestTime = ++globalMTime;
+      const startTime = globalMTime;
+      requestCount++;
       isRequesting = true;
       try {
         publicAPI.requestData(ins, model.output);
+        requestTime = startTime;
+        dataComputeTime = globalMTime;
       } finally {
         isRequesting = false;
-      }
-      dataComputeTime = ++globalMTime;
-      // A listener can delete the filter during its request
-      if (ins.length && !publicAPI.isDeleted()) {
-        lastInputs = ins.map((input) =>
-          input && typeof input === 'object' ? new WeakRef(input) : input
-        );
-        lastProducerRequests = producerRequests;
+        // A listener can delete the filter during its request
+        if (!publicAPI.isDeleted()) {
+          // Read the producers after the request, because it can run them again
+          lastInputs = ins.map((input, port) => {
+            const producer = outputPortReaders.get(model.inputConnection[port]);
+            return {
+              data: [input, producer?.getOutput()].map(toWeakRef),
+              producerRequests: producer?.getRequestCount(),
+            };
+          });
+          model.output.forEach((output) => rememberBorrowedFields(output, ins));
+        }
       }
     }
   };
@@ -1080,26 +1090,64 @@ export function algo(publicAPI, model, numberOfInputs, numberOfOutputs) {
 // initializeOutputData(output, inputs)
 // ----------------------------------------------------------------------------
 
-const GEOMETRY_FIELDS = ['points', 'verts', 'lines', 'polys', 'strips'];
-const ATTRIBUTE_FIELDS = ['pointData', 'cellData', 'fieldData'];
+const SHAREABLE_DATA_FIELDS = [
+  'points',
+  'verts',
+  'lines',
+  'polys',
+  'strips',
+  'pointData',
+  'cellData',
+  'fieldData',
+];
+
+// The points, cells and attributes that an output has from the filter's inputs
+const borrowedFields = new WeakMap();
+
+const isHeldByInput = (inputs, name, field) =>
+  inputs.some((input) => input?.getReferenceByName?.(name) === field);
+
+function rememberBorrowedFields(output, inputs) {
+  if (!output?.getReferenceByName || inputs.includes(output)) {
+    return;
+  }
+  SHAREABLE_DATA_FIELDS.forEach((name) => {
+    const field = output.getReferenceByName(name);
+    if (field && isHeldByInput(inputs, name, field)) {
+      const fields = borrowedFields.get(output) ?? new WeakSet();
+      borrowedFields.set(output, fields.add(field));
+    }
+  });
+}
+
+function newEmptyField(field) {
+  const vtkClass = field.getClassName();
+  return vtk(
+    field.getDataType
+      ? {
+          vtkClass,
+          dataType: field.getDataType(),
+          numberOfComponents: field.getNumberOfComponents(),
+        }
+      : { vtkClass }
+  );
+}
 
 export function initializeOutputData(output, inputs = []) {
   if (!output) {
     return output;
   }
-  const isShared = (name) =>
-    inputs.some(
-      (input) =>
-        input?.getReferenceByName?.(name) === output.getReferenceByName(name)
-    );
-  // An output often passes on the points and cells of its input, so it can still
-  // hold those of an input that the filter had before.
-  [...GEOMETRY_FIELDS, ...ATTRIBUTE_FIELDS.filter(isShared)].forEach((name) => {
+  SHAREABLE_DATA_FIELDS.forEach((name) => {
     const field = output.getReferenceByName(name);
-    if (field) {
-      // Replace rather than initialize() what an input holds too
-      const empty = vtk({ vtkClass: field.getClassName() });
-      output[`set${_capitalize(name)}`](empty);
+    if (!field) {
+      return;
+    }
+    if (isHeldByInput(inputs, name, field)) {
+      // Release rather than initialize() what the input holds too
+      output[`set${_capitalize(name)}`](null);
+    } else if (borrowedFields.get(output)?.has(field)) {
+      // An input that the filter had before still holds it
+      output[`set${_capitalize(name)}`](newEmptyField(field));
     }
   });
   return output.initialize();
