@@ -1,7 +1,10 @@
 import * as macro from 'vtk.js/Sources/macros';
 import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
 import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper';
-import { rememberDrawingParts } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
+import {
+  makeNewInstance,
+  rememberDrawingParts,
+} from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import vtkWebGPUPolyDataMapper from 'vtk.js/Sources/Rendering/WebGPU/PolyDataMapper';
 import vtkWebGPUStorageBuffer from 'vtk.js/Sources/Rendering/WebGPU/StorageBuffer';
 import vtkWebGPUShaderCache from 'vtk.js/Sources/Rendering/WebGPU/ShaderCache';
@@ -186,7 +189,7 @@ export function caExtend(publicAPI, model, initialValues = {}) {
   rememberDrawingParts(publicAPI, model);
 }
 
-const caNewInstance = macro.newInstance(
+const caNewInstance = makeNewInstance(
   caExtend,
   'vtkWebGPUGlyph3DCellArrayMapper'
 );

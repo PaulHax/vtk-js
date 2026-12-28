@@ -21,6 +21,7 @@ import {
   haveInputsChanged,
   isCustomized,
   keepInputs,
+  makeNewInstance,
   rememberDrawingParts,
   sameValues,
 } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
@@ -1581,10 +1582,7 @@ export function extend(publicAPI, model, initialValues = {}) {
 
 // ----------------------------------------------------------------------------
 
-export const newInstance = macro.newInstance(
-  extend,
-  'vtkWebGPUCellArrayMapper'
-);
+export const newInstance = makeNewInstance(extend, 'vtkWebGPUCellArrayMapper');
 
 // ----------------------------------------------------------------------------
 

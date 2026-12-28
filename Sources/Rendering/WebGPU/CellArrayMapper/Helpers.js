@@ -1,3 +1,4 @@
+import * as macro from 'vtk.js/Sources/macros';
 import vtkWebGPUTypes from 'vtk.js/Sources/Rendering/WebGPU/Types';
 
 /**
@@ -140,7 +141,10 @@ function getDrawingParts(publicAPI, model) {
  */
 export function rememberDrawingParts(publicAPI, model) {
   model._toolkitParts = getDrawingParts(publicAPI, model);
-  model._toolkitMethods = Object.values(publicAPI);
+  model._hasOwnMethods = false;
+  if (!model._isToolkitInstance) {
+    model._toolkitMethods = Object.values(publicAPI);
+  }
 }
 
 export function isCustomized(publicAPI, model) {
@@ -160,6 +164,18 @@ export function hasOwnMethods(publicAPI, model) {
     model._toolkitMethods = null;
   }
   return model._hasOwnMethods;
+}
+
+/**
+ * The newInstance() of a class of the toolkit. It freezes an instance right
+ * after extend(), so no application can replace its methods, and
+ * hasOwnMethods() has nothing to compare.
+ */
+export function makeNewInstance(extend, className) {
+  return macro.newInstance((publicAPI, model, initialValues) => {
+    model._isToolkitInstance = true;
+    extend(publicAPI, model, initialValues);
+  }, className);
 }
 
 export default {

@@ -3,6 +3,7 @@ import vtkWebGPUCellArrayMapper from 'vtk.js/Sources/Rendering/WebGPU/CellArrayM
 import {
   haveInputsChanged,
   keepInputs,
+  makeNewInstance,
   rememberDrawingParts,
 } from 'vtk.js/Sources/Rendering/WebGPU/CellArrayMapper/Helpers';
 import vtkWebGPUBufferManager from 'vtk.js/Sources/Rendering/WebGPU/BufferManager';
@@ -493,7 +494,7 @@ export function extend(publicAPI, model, initialValues = {}) {
 
 // ----------------------------------------------------------------------------
 
-export const newInstance = macro.newInstance(extend, 'vtkWebGPUStickMapper');
+export const newInstance = makeNewInstance(extend, 'vtkWebGPUStickMapper');
 
 // ----------------------------------------------------------------------------
 
