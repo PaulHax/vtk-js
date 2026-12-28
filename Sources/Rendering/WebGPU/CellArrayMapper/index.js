@@ -1246,13 +1246,15 @@ function vtkWebGPUCellArrayMapper(publicAPI, model) {
     const reusesDraw = canReuseDraw();
     if (reusesDraw) {
       const state = getEncoderState(renderEncoder);
-      readDrawInputs(state.drawInputs.next, renderEncoder);
-      if (state.pipeline && !haveInputsChanged(state.drawInputs)) {
-        model.renderEncoder = renderEncoder;
-        model.pipelineHash = state.pipelineHash;
-        model.pipeline = state.pipeline;
-        model.drawRecordAllowed = true;
-        return;
+      if (state.pipeline) {
+        readDrawInputs(state.drawInputs.next, renderEncoder);
+        if (!haveInputsChanged(state.drawInputs)) {
+          model.renderEncoder = renderEncoder;
+          model.pipelineHash = state.pipelineHash;
+          model.pipeline = state.pipeline;
+          model.drawRecordAllowed = true;
+          return;
+        }
       }
     }
     model.drawRecord = null;
