@@ -209,13 +209,17 @@ function vtkOpenGLTexture(publicAPI, model) {
   const supportsFloatLinear = () =>
     !!model.context.getExtension('OES_texture_float_linear');
 
+  const isFloat32Format = () => {
+    const gl = model.context;
+    return [gl.R32F, gl.RG32F, gl.RGB32F, gl.RGBA32F].includes(
+      model.internalFormat
+    );
+  };
+
   // A format the context cannot filter makes a linearly filtered texture
   // incomplete, and an incomplete texture samples as zero.
   const canFilterLinearly = () => {
-    const gl = model.context;
-    if (
-      [gl.R32F, gl.RG32F, gl.RGB32F, gl.RGBA32F].includes(model.internalFormat)
-    ) {
+    if (isFloat32Format()) {
       return supportsFloatLinear();
     }
     const norm16 = model.oglNorm16Ext;
@@ -247,17 +251,37 @@ function vtkOpenGLTexture(publicAPI, model) {
   // Blocky rather than blank: falls back to nearest sampling for a format the
   // context cannot filter. Such a format gets no mipmaps either, so mipmap
   // filters fall back to nearest too.
-  const getSampledFilterMode = (filter) => {
-    if (filter === Filter.NEAREST || canFilterLinearly()) {
-      return publicAPI.getOpenGLFilterMode(filter);
-    }
-    if (LINEAR_FILTERS.includes(filter) && !hasWarnedNearestFallback) {
+  const needsNearestFallback = () =>
+    [model.minificationFilter, model.magnificationFilter].some(
+      (filter) => filter !== Filter.NEAREST
+    ) && !canFilterLinearly();
+
+  // Whether the filters last sent to the handle fell back to nearest
+  let hasNearestFallback = false;
+
+  const sendFilters = () => {
+    const gl = model.context;
+    hasNearestFallback = needsNearestFallback();
+    if (
+      hasNearestFallback &&
+      isFilteredLinearly() &&
+      !hasWarnedNearestFallback
+    ) {
       hasWarnedNearestFallback = true;
       vtkWarningMacro(
         'This device cannot filter the texture format in use, so the texture is sampled with nearest filtering instead.'
       );
     }
-    return publicAPI.getOpenGLFilterMode(Filter.NEAREST);
+    const [minFilter, magFilter] = [
+      model.minificationFilter,
+      model.magnificationFilter,
+    ].map((filter) =>
+      publicAPI.getOpenGLFilterMode(
+        hasNearestFallback ? Filter.NEAREST : filter
+      )
+    );
+    gl.texParameteri(model.target, gl.TEXTURE_MIN_FILTER, minFilter);
+    gl.texParameteri(model.target, gl.TEXTURE_MAG_FILTER, magFilter);
   };
 
   const getNorm16Ext = () => {
@@ -302,16 +326,7 @@ function vtkOpenGLTexture(publicAPI, model) {
         // See: http://www.openmodel.context..org/wiki/Common_Mistakes#Creating_a_complete_texture
         // turn off mip map filter or set the base and max level correctly. here
         // both are done.
-        model.context.texParameteri(
-          model.target,
-          model.context.TEXTURE_MIN_FILTER,
-          getSampledFilterMode(model.minificationFilter)
-        );
-        model.context.texParameteri(
-          model.target,
-          model.context.TEXTURE_MAG_FILTER,
-          getSampledFilterMode(model.magnificationFilter)
-        );
+        sendFilters();
 
         model.context.texParameteri(
           model.target,
@@ -331,6 +346,10 @@ function vtkOpenGLTexture(publicAPI, model) {
 
         model.context.bindTexture(model.target, null);
       }
+    } else if (needsNearestFallback() !== hasNearestFallback) {
+      // The new format needs other filters than the ones the handle has
+      model.context.bindTexture(model.target, model.handle);
+      sendFilters();
     }
   };
 
@@ -435,17 +454,7 @@ function vtkOpenGLTexture(publicAPI, model) {
       publicAPI.getOpenGLWrapMode(model.wrapR)
     );
 
-    model.context.texParameteri(
-      model.target,
-      model.context.TEXTURE_MIN_FILTER,
-      getSampledFilterMode(model.minificationFilter)
-    );
-
-    model.context.texParameteri(
-      model.target,
-      model.context.TEXTURE_MAG_FILTER,
-      getSampledFilterMode(model.magnificationFilter)
-    );
+    sendFilters();
 
     model.context.texParameteri(
       model.target,
@@ -477,6 +486,12 @@ function vtkOpenGLTexture(publicAPI, model) {
       vtkDebugMacro(
         `Unable to find suitable internal format for T=${vtktype} NC= ${numComps}`
       );
+    }
+
+    // Asking for the extension enables it, also for an application that sets
+    // linear filters with WebGL
+    if (isFloat32Format()) {
+      supportsFloatLinear();
     }
 
     return model.internalFormat;
@@ -755,6 +770,23 @@ function vtkOpenGLTexture(publicAPI, model) {
   //----------------------------------------------------------------------------
 
   /**
+   * Converts the values a texture holds. Data that is too short leaves the rest
+   * of the texture zero.
+   *
+   * @param {TypedArray} data
+   * @param {number} numValues
+   * @param {TypedArrayConstructor} typedArrayConstructor
+   * @returns
+   */
+  function convertPixels(data, numValues, typedArrayConstructor) {
+    const pixels = new typedArrayConstructor(numValues);
+    pixels.set(data.length > numValues ? data.subarray(0, numValues) : data);
+    return pixels;
+  }
+
+  //----------------------------------------------------------------------------
+
+  /**
    * Updates the data array to match the required data type for OpenGL.
    *
    * This function takes the input data and converts it to the appropriate
@@ -791,11 +823,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           if (onlyUpdateExtents) {
             pixData.push(readExtents(data[idx], imageExtents, Float32Array));
           } else {
-            const dataArrayToCopy =
-              data[idx].length > pixCount
-                ? data[idx].subarray(0, pixCount)
-                : data[idx];
-            pixData.push(new Float32Array(dataArrayToCopy));
+            pixData.push(convertPixels(data[idx], pixCount, Float32Array));
           }
         } else {
           pixData.push(null);
@@ -814,11 +842,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           if (onlyUpdateExtents) {
             pixData.push(readExtents(data[idx], imageExtents, Uint8Array));
           } else {
-            const dataArrayToCopy =
-              data[idx].length > pixCount
-                ? data[idx].subarray(0, pixCount)
-                : data[idx];
-            pixData.push(new Uint8Array(dataArrayToCopy));
+            pixData.push(convertPixels(data[idx], pixCount, Uint8Array));
           }
         } else {
           pixData.push(null);
@@ -1637,6 +1661,9 @@ function vtkOpenGLTexture(publicAPI, model) {
     return isScalingApplied;
   };
 
+  // The handle whose 3D storage is not immutable
+  let redefinableHandle = null;
+
   //----------------------------------------------------------------------------
   publicAPI.create3DFromRaw = ({
     width = requiredParam('width'),
@@ -1679,8 +1706,10 @@ function vtkOpenGLTexture(publicAPI, model) {
     const allocate = !deepEqual(model._prevTexParams, getTexParams());
     const rebuildEntireTexture = !hasUpdatedExtents || allocate;
     const texStorage = useTexStorage(textureDataType);
-    // Immutable storage can be neither specified again nor redefined
-    if (allocate && model.handle) {
+    // Immutable storage can be neither specified again nor redefined. Other
+    // storage can, so an application can hold on to the handle.
+    const keepHandle = !texStorage && model.handle === redefinableHandle;
+    if (allocate && model.handle && !keepHandle) {
       model.context.deleteTexture(model.handle);
       model.handle = 0;
     }
@@ -1699,7 +1728,11 @@ function vtkOpenGLTexture(publicAPI, model) {
           new Uint8Array(
             extents.length
               ? readExtents(data, extents, Float32Array)
-              : new Float32Array(data)
+              : convertPixels(
+                  data,
+                  width * height * depth * numComps,
+                  Float32Array
+                )
           ),
         ]
       : publicAPI.updateArrayDataTypeForGL(
@@ -1741,6 +1774,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           );
         }
       } else {
+        redefinableHandle = model.handle;
         model.context.texImage3D(
           model.target,
           0,
