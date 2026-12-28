@@ -772,7 +772,7 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     cellBO.getVAO().bind();
     // Code of an application can set its uniforms only after a new shader
     const programHandle = cellBO.getProgram().getHandle();
-    if (isCustomized() && lastMappers.get(programHandle) !== publicAPI) {
+    if (lastMappers.get(programHandle) !== publicAPI && isCustomized()) {
       cellBO.getShaderSourceTime().modified();
     }
     publicAPI.setMapperShaderParameters(cellBO, ren, actor);
@@ -1131,10 +1131,10 @@ function vtkOpenGLImageResliceMapper(publicAPI, model) {
     const slabType = model.renderable.getSlabType();
     const slabTrapezoid = model.renderable.getSlabTrapezoidIntegration();
     if (
-      (isCustomized() || wasCustomized) &&
       (model.lastSlabThickness !== slabThickness ||
         model.lastSlabType !== slabType ||
-        model.lastSlabTrapezoidIntegration !== slabTrapezoid)
+        model.lastSlabTrapezoidIntegration !== slabTrapezoid) &&
+      (isCustomized() || wasCustomized)
     ) {
       needRebuild = true;
     }
