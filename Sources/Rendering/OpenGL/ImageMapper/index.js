@@ -66,9 +66,9 @@ function vtkOpenGLImageMapper(publicAPI, model) {
     model[key] = coreObject;
   }
 
-  publicAPI.releaseGraphicsResources = (
-    renderWindow = model._openGLRenderWindow
-  ) => {
+  // delete() and a change of the window call this one, because a subclass can
+  // have a releaseGraphicsResources() of its own.
+  function releaseOwnResources(renderWindow = model._openGLRenderWindow) {
     if (!renderWindow) {
       return;
     }
@@ -91,7 +91,8 @@ function vtkOpenGLImageMapper(publicAPI, model) {
     ].forEach((key) => holdSharedResource(renderWindow, key, null));
     // Upload the scalar texture and quad again on the next render
     model.VBOBuildString = null;
-  };
+  }
+  publicAPI.releaseGraphicsResources = releaseOwnResources;
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -110,7 +111,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
         !oldOglRenderWindow.isDeleted() &&
         oldOglRenderWindow !== model._openGLRenderWindow
       ) {
-        publicAPI.releaseGraphicsResources(oldOglRenderWindow);
+        releaseOwnResources(oldOglRenderWindow);
       }
       model.context = model._openGLRenderWindow.getContext();
       model.tris.setOpenGLRenderWindow(model._openGLRenderWindow);
@@ -1637,10 +1638,7 @@ function vtkOpenGLImageMapper(publicAPI, model) {
     return [lowerLeftU, lowerLeftV];
   };
 
-  publicAPI.delete = macro.chain(
-    () => publicAPI.releaseGraphicsResources(),
-    publicAPI.delete
-  );
+  publicAPI.delete = macro.chain(() => releaseOwnResources(), publicAPI.delete);
 }
 
 // ----------------------------------------------------------------------------

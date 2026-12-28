@@ -527,7 +527,8 @@ export interface vtkOpenGLRenderWindow extends vtkViewNode {
    *
    * @param {Object} vtkObj VTK data object / array with resources on the GPU
    * the cached resource.
-   * @return {Object} Dictionary with the graphics resource and string hash
+   * @return {Object} Dictionary with the graphics resource and string hash, or undefined
+   * when there is none or it was released
    */
   getGraphicsResourceForObject<
     T extends vtkCellArray | vtkDataArray | vtkPoints,

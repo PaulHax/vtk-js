@@ -243,11 +243,19 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     renderer.addVolume(sharingVolume);
     renderWindow.render();
     const objectsInUse = tracker.count();
+    const scalars = image.getPointData().getScalars();
+    const { oglObject } = view.getGraphicsResourceForObject(scalars);
+    expect(oglObject.getHandle()).toBeTruthy();
 
     view.releaseGraphicsResources();
     expect(view.getGraphicsMemoryInfo()).toBe(0);
+    // An application that looks for the texture finds none until the next render
+    expect(view.getGraphicsResourceForObject(scalars)).toBeUndefined();
     renderWindow.render();
     expect(tracker.count()).toBe(objectsInUse);
+    expect(
+      view.getGraphicsResourceForObject(scalars).oglObject.getHandle()
+    ).toBeTruthy();
 
     const createTexture = vi.spyOn(view.getContext(), 'createTexture');
     onTestFinished(() => createTexture.mockRestore());

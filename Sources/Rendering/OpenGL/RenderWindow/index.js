@@ -1295,8 +1295,10 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     }
   };
 
-  publicAPI.getGraphicsResourceForObject = (coreObject) =>
-    model._graphicsResources.get(coreObject);
+  publicAPI.getGraphicsResourceForObject = (coreObject) => {
+    const sharedResource = model._graphicsResources.get(coreObject);
+    return sharedResource?.isReleased ? undefined : sharedResource;
+  };
 
   publicAPI.setGraphicsResourceForObject = (coreObject, oglObject, hash) => {
     if (!coreObject) {
@@ -1328,11 +1330,14 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     if (model.shaderCache !== null) {
       model.shaderCache.releaseGraphicsResources(publicAPI);
     }
-    // Free cached graphics resources at the context level
+    // Free cached graphics resources at the context level. An entry that still
+    // has users only keeps those until one of them builds the resource again.
     model._graphicsResources.forEach(({ users }, coreObject) => {
       publicAPI.setGraphicsResourceForObject(coreObject, null, null);
       if (users.size === 0) {
         model._graphicsResources.delete(coreObject);
+      } else {
+        model._graphicsResources.get(coreObject).isReleased = true;
       }
     });
     if (model.textureUnitManager !== null) {

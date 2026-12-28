@@ -47,9 +47,9 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     model[key] = coreObject;
   }
 
-  publicAPI.releaseGraphicsResources = (
-    renderWindow = model._openGLRenderWindow
-  ) => {
+  // delete() and a change of the window call this one, because a subclass can
+  // have a releaseGraphicsResources() of its own.
+  function releaseOwnResources(renderWindow = model._openGLRenderWindow) {
     if (!renderWindow) {
       return;
     }
@@ -67,7 +67,8 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     // Upload the quad again on the next render, even when a shared volume
     // texture outlives the release
     model.VBOBuildTime.set({ mtime: 0 });
-  };
+  }
+  publicAPI.releaseGraphicsResources = releaseOwnResources;
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -86,7 +87,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
         !oldOglRenderWindow.isDeleted() &&
         oldOglRenderWindow !== model._openGLRenderWindow
       ) {
-        publicAPI.releaseGraphicsResources(oldOglRenderWindow);
+        releaseOwnResources(oldOglRenderWindow);
       }
       model.context = model._openGLRenderWindow.getContext();
       model.openGLCamera = model._openGLRenderer.getViewNodeFor(
@@ -1442,10 +1443,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     publicAPI.setPropertyShaderParameters(cellBO, ren, actor);
   };
 
-  publicAPI.delete = macro.chain(
-    () => publicAPI.releaseGraphicsResources(),
-    publicAPI.delete
-  );
+  publicAPI.delete = macro.chain(() => releaseOwnResources(), publicAPI.delete);
 }
 
 // ----------------------------------------------------------------------------
