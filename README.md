@@ -1,6 +1,6 @@
 # State of the vtk.js branches for upstream
 
-> **Snapshot of 27 December 2026, 22:00 Pacific.** The review, the fixes, the nine decisions and the checks on real GPUs are done.
+> **Snapshot of 27 December 2026, 22:35 Pacific.** The review, the fixes, the nine decisions and the checks on real GPUs are done.
 
 ## Are these notes still current?
 
@@ -47,6 +47,7 @@ At the commits in the table above. Pictures and times compare a build of `render
 - **A test that depends on the load:** `testHardwareSelectorSpeed.js`, which the branches do not change, compares two times. On the Intel GPU it is at its limit, also with master. On a busy machine it can fail everywhere, also in `npm test` and `npm run test:firefox`. Run it alone then: `npx vitest run testHardwareSelectorSpeed`.
 - **Every commit** of both branches after 24 December passes the type check and the linter.
 - **`tiled-vtkjs`** with a build of `renderer-features-next`: type check, linter, format check and all 879 unit tests pass, and 445 of 446 browser tests. The other one, "returns to exact depth sorting when orbit ends" in `test/browser/viewOptions.spec.ts`, fails with the old pin as well.
+- **Replay of `tiled-vtkjs`** on the NVIDIA GPU, with the old pin and with this build: 3D tiles, a point cloud, and both together, at least four flights each. Both builds draw at the rate of the display while the camera moves, with a median of 17.6 to 17.7 ms and a 95 % quantile of 19 to 26 ms per frame, and end with the same points and triangles.
 - **VolView** (December 2026): the type check and all 611 browser tests pass with a build of `renderer-features-next`, as with its own vtk.js 38.2.18.
 
 ## Pictures that differ from master on purpose
@@ -237,6 +238,8 @@ TILED_VTKJS_REPLAY_NETWORK=record npm run bench:replay        # once with each b
 TILED_VTKJS_REPLAY_OUT=artifacts/old npm run bench:replay     # with the old pin
 TILED_VTKJS_REPLAY_OUT=artifacts/new npm run bench:replay     # with the new build
 ```
+
+The report shows no times for the moving camera. `scripts/traceMetrics.ts` looks for them in `governor.regime`, but the viewer now writes `state.coordinator.motion.moving`. Take the frames with that flag from the JSON files. A replay fails when it needs a range of a point cloud that no recording run has asked for. With `TILED_VTKJS_REPLAY_NETWORK=record` it takes the rest from the cache and loads only that range.
 
 What changes for it, all intended:
 
