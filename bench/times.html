@@ -1,0 +1,191 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width" />
+<title>running</title>
+<style>
+  body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; color: #1b1b1b; background: #fff; }
+  table { border-collapse: collapse; margin: 12px 0; }
+  th, td { padding: 2px 10px; text-align: right; border-bottom: 1px solid #ddd; }
+  th:first-child, td:first-child { text-align: left; }
+  .slower { background: #ffd9d6; } .faster { background: #dcf3df; } .warn { color: #b00020; font-weight: 600; }
+  iframe { border: 1px solid #ccc; width: 300px; height: 170px; }
+  textarea { width: 100%; height: 120px; }
+</style>
+<h1>vtk.js: base against new, taking turns</h1>
+<p id="info"></p>
+<p id="status"></p>
+<div id="stage"></div>
+<table id="table"><tr><th>scene / step</th><th>time</th><th>base, ms</th><th>new, ms</th><th>ratio</th><th>95 % interval</th><th>base again</th></tr></table>
+<textarea id="report" readonly placeholder="The report as text"></textarea>
+<script type="module">
+  // Loads the builds of dist/ into one page. In every round each build draws one batch of frames, in random order.
+  // The base takes part twice: the second one shows how much two equal builds differ.
+  const $ = (id) => document.getElementById(id);
+  const query = new URLSearchParams(location.search);
+  const api = query.get('api') === 'webgpu' ? 'WebGPU' : 'WebGL';
+  const number = (name, value) => Number(query.get(name) ?? value);
+  const firsts = number('firsts', 20); // first frames of each build
+  const rounds = number('rounds', 150); // batches of 20 frames for the CPU time, on a canvas of 64 pixels
+  const slowRounds = number('slowRounds', 16); // batches for the frame time, on a canvas of `size` pixels
+  const seconds = number('seconds', 1.8); // a step ends after this time, even with fewer rounds
+  const size = number('size', 1200);
+  const points = number('points', 300000);
+  const only = query.get('steps')?.split(',');
+  const arms = (query.get('arms') ?? 'base,new,base').split(',');
+  // A graphics driver can reuse the shaders of an equal build. In first frames, every build therefore takes part
+  // equally often. Times of the builds added here are not reported.
+  const timesOf = (arm) => arms.filter((other) => other === arm).length;
+  const most = Math.max(...arms.map(timesOf));
+  const loaded = [...arms, ...[...new Set(arms)].flatMap((arm) => Array(most - timesOf(arm)).fill(arm))];
+  const BATCH_MS = 24;
+  const lines = [];
+
+  const shuffled = (n) => {
+    const order = Array.from({ length: n }, (_, i) => i);
+    for (let i = n - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    return order;
+  };
+
+  const load = (arm, k) =>
+    new Promise((resolve) => {
+      const frame = document.createElement('iframe');
+      const onMessage = ({ data }) => {
+        if (data.ready !== String(k)) return;
+        window.removeEventListener('message', onMessage);
+        resolve(frame.contentWindow.bench);
+      };
+      window.addEventListener('message', onMessage);
+      frame.src = `dist/${arm}/page.html?turns=${k}`;
+      $('stage').append(frame);
+    });
+
+  // New frames for every scene, so that no scene depends on the ones before it
+  async function loadAll() {
+    $('stage').replaceChildren();
+    const benches = [];
+    for (let k = 0; k < loaded.length; k++) benches.push(await load(loaded[k], k));
+    return benches;
+  }
+
+  async function gpuInfo() {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    const debug = gl?.getExtension('WEBGL_debug_renderer_info');
+    const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    const i = adapter?.info;
+    return {
+      WebGL: debug ? gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) : 'none',
+      WebGPU: i ? [i.vendor, i.architecture, i.device, i.description].filter(Boolean).join(' ') : 'none',
+    };
+  }
+
+  // steps[step][cpu or frame][arm] is a list of milliseconds per frame, one for each round
+  async function measure(benches, name) {
+    const steps = {};
+    const keep = (step, kind, k, ms) => {
+      const kinds = (steps[step] ??= {});
+      kinds[kind] ??= arms.map(() => []);
+      kinds[kind][k].push(ms);
+    };
+    const wanted = (step) => !only || only.includes(step);
+    const kinds = [
+      { kind: 'cpu', index: 0, pixels: 64, wantedRounds: rounds, warmUpMs: 500 },
+      { kind: 'frame', index: 1, pixels: size, wantedRounds: slowRounds, warmUpMs: 60 },
+    ];
+    for (const { kind, index, pixels } of wanted('first') ? kinds : []) {
+      for (let r = -1; r < firsts; r++) {
+        for (const k of shuffled(loaded.length)) {
+          const times = await benches[k].firstFrame({ api, name, size: pixels, points });
+          if (!times) return null; // this build has no such scene
+          if (r >= 0 && k < arms.length) keep('first', kind, k, times[index]);
+        }
+      }
+    }
+    for (const { kind, index, pixels, wantedRounds, warmUpMs } of kinds) {
+      const views = [];
+      try {
+        for (const bench of benches.slice(0, arms.length)) views.push(await bench.openScene({ api, name, size: pixels, points }));
+        if (views.includes(null)) return null;
+        for (const step of views[0].phases.filter(wanted)) {
+          $('status').textContent = `${api} ${name}/${step} ${kind}`;
+          const warmUp = performance.now();
+          for (let w = 0; w < 3 || (w < 40 && performance.now() - warmUp < warmUpMs); w++) {
+            for (const view of views) await view.batch(step, 30);
+          }
+          const frameMs = kind === 'frame' ? (await views[0].batch(step, 20))[1] : 0;
+          const frames = kind === 'frame' ? Math.max(10, Math.min(400, Math.round(BATCH_MS / frameMs))) : 20;
+          const begin = performance.now();
+          for (let r = 0; r < wantedRounds && (r < 8 || performance.now() - begin < 1000 * seconds); r++) {
+            for (const k of shuffled(arms.length)) keep(step, kind, k, (await views[k].batch(step, frames))[index]);
+          }
+        }
+      } finally {
+        views.forEach((view) => view?.close());
+      }
+    }
+    return steps;
+  }
+
+  const quantile = (values, p) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))];
+  // The CPU time takes the 30th percentile, because pauses of the garbage collector only make it longer.
+  const typical = (kind) => (values) => quantile(values, kind === 'cpu' ? 0.3 : 0.5);
+  // The ratio of two builds, with its 95 % interval from 1000 draws of the rounds
+  function compare(base, other, kind) {
+    const value = typical(kind);
+    const ratios = Array.from({ length: 1000 }, () => {
+      const picks = base.map(() => Math.floor(Math.random() * base.length));
+      return value(picks.map((i) => other[i])) / value(picks.map((i) => base[i]));
+    });
+    return { ratio: value(other) / value(base), low: quantile(ratios, 0.025), high: quantile(ratios, 0.975) };
+  }
+  const ms = (x) => (x >= 10 ? x.toFixed(1) : x.toFixed(3));
+
+  // A step is slower or faster when its interval is more than 3 % away from 1 and outside the one of the second base.
+  function report(name, steps) {
+    const slower = [];
+    for (const [step, kinds] of Object.entries(steps)) {
+      for (const [kind, [base, fresh, again]] of Object.entries(kinds)) {
+        const now = compare(base, fresh, kind);
+        const same = again ? compare(base, again, kind) : { ratio: 1, low: 1, high: 1 };
+        const verdict = now.low > 1.03 && now.low > same.high ? 'slower' : now.high < 0.97 && now.high < same.low ? 'faster' : '';
+        if (verdict === 'slower') slower.push(`${name}/${step} (${kind})`);
+        const cells = [`${name}/${step}`, kind, ms(typical(kind)(base)), ms(typical(kind)(fresh)), now.ratio.toFixed(2), `${now.low.toFixed(2)} to ${now.high.toFixed(2)}`, same.ratio.toFixed(2)];
+        $('table').insertAdjacentHTML('beforeend', `<tr class="${verdict}">${cells.map((cell) => `<td>${cell}</td>`).join('')}</tr>`);
+        lines.push(`${cells[0].padEnd(26)}${kind.padEnd(6)}${cells[2].padStart(9)} ->${cells[3].padStart(9)} ms  ${cells[4]} [${cells[5]}]  base again ${cells[6]}  ${verdict.toUpperCase()}`.trimEnd());
+      }
+    }
+    return slower;
+  }
+
+  const result = { api, arms, scenes: {} };
+  try {
+    result.info = await gpuInfo();
+    const commits = await Promise.all(arms.map((arm) => fetch(`dist/${arm}/commit.txt`).then((r) => r.text())));
+    const software = /swiftshader|llvmpipe|software|basic render/i.test(result.info[api]);
+    $('info').innerHTML = `${api}: ${result.info[api]}<br>${arms.map((arm, k) => `${arm}: ${commits[k]}`).join('<br>')}${software ? '<br><span class="warn">This is a software renderer, not a GPU.</span>' : ''}`;
+    lines.push(`${api}${software ? ' (SOFTWARE RENDERER)' : ''}: ${result.info[api]}`, ...arms.map((arm, k) => `${arm} ${commits[k].trim()}`), '');
+    const slower = [];
+    const names = query.get('scenes')?.split(',').filter(Boolean) ?? (await loadAll())[0].sceneNames;
+    for (const name of names) {
+      try {
+        const steps = await measure(await loadAll(), name);
+        if (steps) slower.push(...report(name, steps));
+        else lines.push(`${name}: skipped, one of the builds does not have it with ${api}`);
+        result.scenes[name] = steps ?? {};
+      } catch (error) {
+        result.scenes[name] = { error: String(error?.stack ?? error).slice(0, 600) };
+        lines.push(`${name}: ERROR ${result.scenes[name].error}`);
+      }
+    }
+    lines.push('', slower.length ? `slower than base: ${slower.join(', ')}` : 'nothing is slower than base');
+  } catch (error) {
+    result.error = String(error?.stack ?? error);
+    lines.push(`FAILED ${result.error}`);
+  }
+  window.timesResult = result;
+  $('status').textContent = lines.at(-1);
+  $('report').value = lines.join('\n');
+  document.title = 'done';
+</script>

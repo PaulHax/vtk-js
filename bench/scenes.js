@@ -1,4 +1,4 @@
-// The scenes, their timing, their GPU call counts and their pictures. page.html runs them for one vtk.js tree.
+// The scenes, their timing, their GPU call counts and their pictures. page.html loads them for one vtk.js tree.
 import 'vtk.js/Sources/Rendering/Misc/RenderingAPIs';
 import 'vtk.js/Sources/Rendering/Profiles/All';
 import vtkActor from 'vtk.js/Sources/Rendering/Core/Actor';
@@ -130,7 +130,11 @@ function createView(size) {
   view.setSize(size, size);
   const interactor = vtkRenderWindowInteractor.newInstance();
   interactor.setView(view);
+  // initialize() renders. With WebGPU that frame would wait for the device and then draw the whole scene,
+  // before the first frame is timed.
+  interactor.setEnableRender(false);
   interactor.initialize();
+  interactor.setEnableRender(true);
   return { container, renderWindow, renderer, view, interactor };
 }
 async function finish(view) {
@@ -250,9 +254,15 @@ const optional = import.meta.glob(
     'vtk.js/Sources/Rendering/Core/PointSpriteMapper/index.js',
     'vtk.js/Sources/Rendering/WebGPU/EDLPass/index.js',
     'vtk.js/Sources/Rendering/WebGPU/ForwardPass/index.js',
+    'vtk.js/Sources/Rendering/WebGPU/SourceOverTranslucentPass/index.js',
   ],
   { eager: true, import: 'default' }
 );
+const pageStorage = Object.values(
+  import.meta.glob('vtk.js/Sources/Rendering/WebGPU/GaussianPageStorage/index.js', { eager: true })
+)[0];
+// A scene can hold work that needs the device under this key, which is no phase.
+const PREPARE = Symbol('prepare');
 const find = (name) => Object.entries(optional).find(([path]) => path.includes(`/${name}/index.js`))?.[1];
 function pointCloud(n) {
   const poly = randomPoints(n);
@@ -260,6 +270,49 @@ function pointCloud(n) {
     vtkDataArray.newInstance({ name: 'v', values: Float32Array.from({ length: n }, (_, i) => (i % 1000) / 1000) })
   );
   return poly;
+}
+
+// Splats with three scales, a rotation and an opacity each, in a random order.
+function gaussianMapper(settings) {
+  const vtkPointGaussianMapper = find('PointGaussianMapper');
+  if (!vtkPointGaussianMapper) return null;
+  const poly = pointCloud(POINTS);
+  const random = (() => {
+    let seed = 7;
+    return () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  })();
+  const add = (name, numberOfComponents, value) =>
+    poly.getPointData().addArray(
+      vtkDataArray.newInstance({ name, numberOfComponents, values: Float32Array.from({ length: POINTS * numberOfComponents }, value) })
+    );
+  add('scale', 3, () => 0.002 + 0.01 * random());
+  add('rotation', 4, () => random() - 0.5);
+  add('opacity', 1, () => 0.2 + 0.7 * random());
+  const order = Uint32Array.from({ length: POINTS }, (_, i) => i);
+  for (let i = POINTS - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  const mapper = vtkPointGaussianMapper.newInstance({
+    scaleFactor: 1,
+    emissive: false,
+    anisotropic: true,
+    scaleArray: 'scale',
+    rotationArray: 'rotation',
+    opacityArray: 'opacity',
+    pointOrder: vtkDataArray.newInstance({ numberOfComponents: 1, values: order }),
+    ...settings,
+  });
+  mapper.setInputData(poly);
+  return mapper;
+}
+function gaussians({ renderer }, settings) {
+  const mapper = gaussianMapper(settings);
+  if (!mapper) return null;
+  const actor = vtkActor.newInstance();
+  actor.setMapper(mapper);
+  renderer.addActor(actor);
+  return { still, camera: camera({ renderer }) };
 }
 
 const camera = ({ renderer }) => () => {
@@ -595,6 +648,63 @@ const scenes = {
     renderer.addActor(actor);
     return { still, camera: camera({ renderer }) };
   },
+  gaussians: (v) => gaussians(v, {}),
+  gaussiansPower: (v) => (API === 'WebGPU' ? gaussians(v, { usePowerOpacity: true }) : null),
+  gaussiansDilated: (v) => (API === 'WebGPU' ? gaussians(v, { screenDilation: 0.3, alphaCutoff: 1 / 255 }) : null),
+  fixedPoints: (v) => (API === 'WebGPU' ? gaussians(v, { scaleFactor: 0, opacityArray: null, scaleArray: null, rotationArray: null, anisotropic: false, pointOrder: null }) : null),
+  gaussianPages({ renderer, view }) {
+    // Streamed pages with harmonics that the GPU sorts
+    const mapper = API === 'WebGPU' && pageStorage ? gaussianMapper({ pointOrder: null }) : null;
+    if (!mapper) return null;
+    const { default: vtkPages, packGaussianTuples, packGaussianHarmonics } = pageStorage;
+    const pageTupleCount = 4096;
+    const pageCount = Math.ceil(POINTS / pageTupleCount);
+    const poly = mapper.getInputData();
+    const data = (name) => poly.getPointData().getArrayByName(name).getData();
+    const positions = poly.getPoints().getData();
+    const storage = vtkPages.newInstance({ pageTupleCount, pageCount, harmonicDegree: 1 });
+    const tuplesOf = (page) => {
+      const from = page * pageTupleCount;
+      const to = Math.min(POINTS, from + pageTupleCount);
+      const part = (array, components) => Float32Array.from(array.subarray(from * components, to * components));
+      return packGaussianTuples({
+        count: to - from,
+        positions: part(positions, 3),
+        scales: part(data('scale'), 3),
+        rotations: part(data('rotation'), 4),
+        opacities: part(data('opacity'), 1),
+        colors: Float32Array.from({ length: 4 * (to - from) }, (_, i) => (i % 7) / 7),
+      });
+    };
+    const harmonicsOf = (page) => {
+      const count = Math.min(POINTS, (page + 1) * pageTupleCount) - page * pageTupleCount;
+      return packGaussianHarmonics({ count, degree: 1, coefficients: Float32Array.from({ length: 9 * count }, (_, i) => ((i % 11) - 5) / 20) });
+    };
+    const tuples = tuplesOf(0);
+    const actor = vtkActor.newInstance();
+    actor.setMapper(mapper);
+    renderer.addActor(actor);
+    const forwardPass = find('ForwardPass').newInstance();
+    forwardPass.setTranslucentPass(find('SourceOverTranslucentPass').newInstance());
+    view.setRenderPasses([forwardPass]);
+    return {
+      [PREPARE]() {
+        storage.attachDevice(view.getDevice());
+        const ranges = [];
+        for (let page = 0; page < pageCount; page++) {
+          storage.allocatePage();
+          const part = tuplesOf(page);
+          storage.writeTuples(page, 0, part);
+          storage.writeHarmonics(page, 0, harmonicsOf(page));
+          ranges.push(page, 0, part.length / 16);
+        }
+        mapper.setPreparedPointPages({ storage, ranges: Uint32Array.from(ranges), gpuSort: { keyBits: 16 } });
+      },
+      still,
+      camera: camera({ renderer }),
+      stream: () => storage.writeTuples(0, 0, tuples),
+    };
+  },
   eyeDome({ renderer, view }) {
     const vtkPointSpriteMapper = find('PointSpriteMapper');
     const vtkWebGPUEDLPass = find('EDLPass');
@@ -639,11 +749,15 @@ const scenes = {
 
 const round = (x) => Math.round(x * 1000) / 1000;
 
-async function start(v) {
+async function start(v, edits) {
   if (API !== 'WebGPU') return;
   v.view.initialize();
-  while (!v.view.getDevice()) await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; !v.view.getDevice(); i++) {
+    if (i > 12000) throw new Error('WebGPU gives no device');
+    await new Promise((r) => setTimeout(r, 5));
+  }
   await new Promise((r) => setTimeout(r, 20));
+  edits[PREPARE]?.();
 }
 function close(v) {
   v.interactor.delete();
@@ -658,7 +772,7 @@ async function runScene(name, size, frames, counting) {
   try {
     const edits = scenes[name](v);
     if (!edits) return null;
-    await start(v);
+    await start(v, edits);
     v.renderer.resetCamera();
     if (counting) takeCounts(1);
     const t0 = performance.now();
@@ -708,7 +822,6 @@ async function runScene(name, size, frames, counting) {
   return result;
 }
 
-
 // The first frame, and the frame after a few edits of every kind, as PNG data URLs.
 async function takePictures(name, size) {
   window.restartRandom();
@@ -716,7 +829,7 @@ async function takePictures(name, size) {
   try {
     const edits = scenes[name](v);
     if (!edits) return null;
-    await start(v);
+    await start(v, edits);
     const shot = async () => {
       const image = v.view.captureNextImage('image/png');
       v.renderWindow.render();
@@ -781,4 +894,71 @@ export async function runAll({ api, names, rounds, size, frames, points, steps, 
     }
   }
   return out;
+}
+
+// ------------------------------------------------------------- for times.html
+// Views that the page draws batch by batch, so that several builds take turns.
+const drop = (v) => {
+  const gl = API === 'WebGL' ? v.view.getContext() : null;
+  close(v);
+  gl?.getExtension('WEBGL_lose_context')?.loseContext();
+};
+
+async function openView({ api, name, size, points }) {
+  API = api;
+  POINTS = points;
+  const v = createView(size);
+  const edits = scenes[name](v);
+  if (!edits) {
+    drop(v);
+    return null;
+  }
+  try {
+    await start(v, edits);
+  } catch (error) {
+    drop(v);
+    throw error;
+  }
+  v.renderer.resetCamera();
+  return { v, edits };
+}
+
+export async function firstFrame(options) {
+  const opened = await openView(options);
+  if (!opened) return null;
+  const { v } = opened;
+  try {
+    const t0 = performance.now();
+    v.renderWindow.render();
+    const t1 = performance.now();
+    await finish(v.view);
+    return [t1 - t0, performance.now() - t0];
+  } finally {
+    drop(v);
+  }
+}
+
+export async function openScene(options) {
+  const opened = await openView(options);
+  if (!opened) return null;
+  const { v, edits } = opened;
+  for (let i = 0; i < 6; i++) v.renderWindow.render();
+  await finish(v.view);
+  return {
+    phases: Object.keys(edits),
+    async batch(phase, frames) {
+      const edit = edits[phase];
+      const begin = performance.now();
+      if (edit.run) for (let i = 0; i < frames; i++) await edit.run(i);
+      else
+        for (let i = 0; i < frames; i++) {
+          edit(i);
+          v.renderWindow.render();
+        }
+      const mid = performance.now();
+      await finish(v.view);
+      return [(mid - begin) / frames, (performance.now() - begin) / frames];
+    },
+    close: () => drop(v),
+  };
 }

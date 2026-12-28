@@ -23,7 +23,7 @@
   const $ = (id) => document.getElementById(id);
   const query = new URLSearchParams(location.search);
   const api = query.get('api') === 'webgpu' ? 'webgpu' : 'webgl';
-  const repeats = Number(query.get('repeats') ?? 2);
+  const repeats = query.get('set') === 'volumes' ? 1 : Number(query.get('repeats') ?? 2);
   const lines = [];
 
   async function gpuInfo() {
@@ -82,10 +82,16 @@
 
   async function comparePictures(base, fresh) {
     const result = {};
-    for (const [scene, pictures] of Object.entries(fresh)) {
-      for (const shot of Object.keys(pictures ?? {})) {
-        const other = base[scene]?.[shot];
-        if (!other) continue;
+    for (const scene of new Set([...Object.keys(fresh), ...Object.keys(base)])) {
+      const pictures = fresh[scene] ?? {};
+      const others = base[scene] ?? {};
+      for (const shot of new Set([...Object.keys(pictures), ...Object.keys(others)])) {
+        const other = others[shot];
+        if (!other || !pictures[shot]) {
+          // A build without the scene has no entry for it
+          if (base[scene] && fresh[scene]) lines.push(`${scene}/${shot}: only in ${other ? 'base' : 'new'}`);
+          continue;
+        }
         const [a, b] = await Promise.all([pixels(other), pixels(pictures[shot])]);
         let count = 0;
         let largest = 0;
@@ -124,9 +130,9 @@
     const t = document.createElement('table');
     t.innerHTML = '<tr><th>scene / step</th><th>CPU base</th><th>CPU new</th><th>ratio</th><th>frame base</th><th>frame new</th><th>ratio</th><th>GPU calls that differ</th></tr>';
     const slower = [];
-    for (const scene of Object.keys(fresh)) {
-      if (fresh[scene].error || base[scene]?.error) {
-        lines.push(`${scene}: ERROR base: ${base[scene]?.error ?? '-'} | new: ${fresh[scene].error ?? '-'}`);
+    for (const scene of new Set([...Object.keys(fresh), ...Object.keys(base)])) {
+      if (!fresh[scene] || fresh[scene].error || base[scene]?.error) {
+        lines.push(`${scene}: ERROR base: ${base[scene]?.error ?? '-'} | new: ${fresh[scene]?.error ?? '-'}`);
         t.insertAdjacentHTML('beforeend', `<tr class="slow"><td>${scene}</td><td colspan="7">${lines.at(-1).replaceAll('<', '&lt;')}</td></tr>`);
         continue;
       }
@@ -160,7 +166,9 @@
     const pictures = await comparePictures(runs.base[0].pictures, runs.new[0].pictures);
     lines.push('', 'pictures (pixels that differ, largest difference of 255):');
     Object.entries(pictures).forEach(([name, p]) => lines.push(`${name.padEnd(24)} ${p.pixels} ${p.largest} ${p.blank}`));
-    lines.push('', slower.length ? `slower than base: ${slower.join(', ')}` : 'nothing is slower than base');
+    lines.push('', `${Object.values(pictures).filter((p) => p.pixels).length} of ${Object.keys(pictures).length} pictures differ`);
+    // set=volumes has no times
+    if (Object.keys(runs.new[0].scenes).length) lines.push(slower.length ? `slower than base: ${slower.join(', ')}` : 'nothing is slower than base');
     $('status').textContent = lines.at(-1);
     window.benchReport = { api, info, commits, base: best(runs.base), new: best(runs.new), pictures, slower };
   } catch (error) {
