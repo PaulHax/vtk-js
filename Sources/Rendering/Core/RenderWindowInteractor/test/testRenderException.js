@@ -1,7 +1,6 @@
 import { it, expect, onTestFinished, vi } from 'vitest';
 import macro from 'vtk.js/Sources/macros';
 import vtkRenderWindowInteractor from 'vtk.js/Sources/Rendering/Core/RenderWindowInteractor';
-import { allowLogs } from 'vtk.js/Sources/Testing/logging';
 import testUtils from 'vtk.js/Sources/Testing/testUtils';
 import {
   createFailingScene,
@@ -10,24 +9,19 @@ import {
   renderToImage,
 } from 'vtk.js/Sources/Testing/renderTestUtils';
 
-function nextFrame() {
-  return new Promise((resolve) => {
-    requestAnimationFrame(resolve);
+// Animation frames that the test draws itself. A browser draws them less often,
+// or not at all, while it takes the page for hidden. An error in a frame is
+// thrown out of drawFrame().
+function takeOverFrames() {
+  vi.useFakeTimers({
+    toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'Date'],
   });
-}
-
-// An exception out of an animation frame is uncaught, so it reaches window
-// error listeners, where an application reports it.
-function collectUncaughtErrors() {
-  allowLogs('error', /filter failed/);
-  const messages = [];
-  const onError = (event) => {
-    messages.push(event.error.message);
-    event.preventDefault();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  return () => {
+    vi.advanceTimersToNextFrame();
   };
-  window.addEventListener('error', onError);
-  onTestFinished(() => window.removeEventListener('error', onError));
-  return messages;
 }
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
@@ -47,17 +41,16 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const { renderWindow, view, filter } = createFailingScene(gc);
     const expected = view.captureNextImage();
     renderWindow.render();
-    const errors = collectUncaughtErrors();
+    const drawFrame = takeOverFrames();
 
     const interactor = renderWindow.getInteractor();
     filter.setFailing(true);
     interactor.requestAnimation('test');
     onTestFinished(() => interactor.cancelAnimation('test', true));
-    await nextFrame();
-    expect(errors).toEqual(['filter failed']);
+    expect(drawFrame).toThrow('filter failed');
 
     filter.setFailing(false);
-    expect(await renderToImage(view, nextFrame)).toBe(await expected);
+    expect(await renderToImage(view, drawFrame)).toBe(await expected);
 
     interactor.cancelAnimation('test', true);
     gc.releaseResources();
@@ -71,23 +64,19 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const { renderWindow, view } = createFailingScene(gc);
     const expected = view.captureNextImage();
     renderWindow.render();
-    const errors = collectUncaughtErrors();
+    const drawFrame = takeOverFrames();
 
     const interactor = renderWindow.getInteractor();
     interactor.onAnimationFrameRateUpdate(() => {
       throw new Error('filter failed');
     });
-    // The interactor measures the frame rate once a second.
-    const now = vi.spyOn(Date, 'now');
-    onTestFinished(() => now.mockRestore());
-    now.mockReturnValue(1000);
     interactor.requestAnimation('test');
     onTestFinished(() => interactor.cancelAnimation('test', true));
-    await nextFrame();
-    now.mockReturnValue(3000);
-    await nextFrame();
-    expect(errors).toEqual(['filter failed']);
-    expect(await renderToImage(view, nextFrame)).toBe(await expected);
+    drawFrame();
+    // The interactor measures the frame rate once a second.
+    vi.setSystemTime(Date.now() + 2000);
+    expect(drawFrame).toThrow('filter failed');
+    expect(await renderToImage(view, drawFrame)).toBe(await expected);
 
     interactor.cancelAnimation('test', true);
     gc.releaseResources();
@@ -101,7 +90,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     const { renderWindow, view, filter } = createFailingScene(gc);
     const expected = view.captureNextImage();
     renderWindow.render();
-    const errors = collectUncaughtErrors();
+    const drawFrame = takeOverFrames();
 
     const interactor = renderWindow.getInteractor();
     let endedAnimations = 0;
@@ -113,8 +102,7 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     // Without a requester to hold it open, the first frame is also the last,
     // as when the interactor animates on after a mouse wheel.
     interactor.extendAnimation(0);
-    await nextFrame();
-    expect(errors).toEqual(['filter failed']);
+    expect(drawFrame).toThrow('filter failed');
     expect(endedAnimations).toBe(1);
     // the error that surfaces is the frame's own, not one from rendering again
     expect(filter.getFailures()).toBe(1);
@@ -145,19 +133,19 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'throws the error of a scene that stays broken once in an animation',
-  async () => {
+  () => {
     const gc = testUtils.createGarbageCollector();
     const { renderWindow, filter } = createFailingScene(gc);
-    const errors = collectUncaughtErrors();
+    const drawFrame = takeOverFrames();
 
     const interactor = renderWindow.getInteractor();
     filter.setFailing(true);
     interactor.requestAnimation('test');
     onTestFinished(() => interactor.cancelAnimation('test', true));
-    await nextFrame();
-    await nextFrame();
-    await nextFrame();
-    expect(errors).toEqual(['filter failed']);
+    expect(drawFrame).toThrow('filter failed');
+    drawFrame();
+    drawFrame();
+    expect(filter.getFailures()).toBe(3);
 
     interactor.cancelAnimation('test', true);
     gc.releaseResources();
@@ -166,10 +154,10 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
 
 it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'throws the error of a listener that fails in every frame once',
-  async () => {
+  () => {
     const gc = testUtils.createGarbageCollector();
     const { renderWindow } = createFailingScene(gc);
-    const errors = collectUncaughtErrors();
+    const drawFrame = takeOverFrames();
 
     const interactor = renderWindow.getInteractor();
     interactor.onAnimation(() => {
@@ -177,17 +165,17 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     });
     interactor.requestAnimation('test');
     onTestFinished(() => interactor.cancelAnimation('test', true));
-    await nextFrame();
-    await nextFrame();
-    await nextFrame();
-    expect(errors).toEqual(['filter failed']);
+    expect(drawFrame).toThrow('filter failed');
+    drawFrame();
+    drawFrame();
 
     interactor.cancelAnimation('test', true);
     gc.releaseResources();
   }
 );
 
-it('calls an own render() only when the animation has ended', async () => {
+it('calls an own render() only when the animation has ended', () => {
+  const drawFrame = takeOverFrames();
   const calls = [];
   const newInteractor = macro.newInstance((publicAPI, model, values) => {
     vtkRenderWindowInteractor.extend(publicAPI, model, values);
@@ -198,8 +186,8 @@ it('calls an own render() only when the animation has ended', async () => {
   interactor.onRenderEvent(() => calls.push('frame'));
 
   interactor.requestAnimation('test');
-  await nextFrame();
-  await nextFrame();
+  drawFrame();
+  drawFrame();
   interactor.cancelAnimation('test');
   expect(calls).toEqual(['frame', 'frame', 'render']);
   gc.releaseResources();
