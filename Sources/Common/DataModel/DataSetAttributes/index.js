@@ -153,28 +153,27 @@ function vtkDataSetAttributes(publicAPI, model) {
     return publicAPI[`get${cleanAttType}`]();
   };
 
-  function deactivateAttributes() {
-    attrTypes.forEach((attType) => {
-      model[`active${attType}`] = -1;
-    });
-  }
-
   // Override to allow proper handling of active attributes
   publicAPI.initializeFields = () => {
     attrTypes.forEach((attType) => {
+      if (model[`active${attType}`] === -1) {
+        return;
+      }
       const array = publicAPI[`get${attType}`]();
       if (array) {
         formerNames[attType] = array.getName();
       }
+      model[`active${attType}`] = -1;
     });
-    deactivateAttributes();
     superClass.initializeFields();
   };
 
   // Override to allow proper handling of active attributes
   publicAPI.removeAllArrays = () => {
     formerNames = {};
-    deactivateAttributes();
+    attrTypes.forEach((attType) => {
+      model[`active${attType}`] = -1;
+    });
     superClass.removeAllArrays();
   };
 
