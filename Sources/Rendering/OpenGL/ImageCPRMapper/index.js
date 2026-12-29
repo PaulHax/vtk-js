@@ -68,6 +68,8 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     // texture outlives the release
     model.VBOBuildTime.set({ mtime: 0 });
   };
+  // Called internally, because a subclass can replace the public method
+  const releaseOwnResources = publicAPI.releaseGraphicsResources;
 
   publicAPI.buildPass = (prepass) => {
     if (prepass) {
@@ -86,7 +88,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
         !oldOglRenderWindow.isDeleted() &&
         oldOglRenderWindow !== model._openGLRenderWindow
       ) {
-        publicAPI.releaseGraphicsResources(oldOglRenderWindow);
+        releaseOwnResources(oldOglRenderWindow);
       }
       model.context = model._openGLRenderWindow.getContext();
       model.openGLCamera = model._openGLRenderer.getViewNodeFor(
@@ -1442,10 +1444,7 @@ function vtkOpenGLImageCPRMapper(publicAPI, model) {
     publicAPI.setPropertyShaderParameters(cellBO, ren, actor);
   };
 
-  publicAPI.delete = macro.chain(
-    () => publicAPI.releaseGraphicsResources(),
-    publicAPI.delete
-  );
+  publicAPI.delete = macro.chain(() => releaseOwnResources(), publicAPI.delete);
 }
 
 // ----------------------------------------------------------------------------

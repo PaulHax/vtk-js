@@ -303,3 +303,33 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
   'renders the same image after releasing resources',
   () => expectSameImageAfterRelease(createCPRSlice)
 );
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'frees the resources of a subclass that has its own releaseGraphicsResources',
+  ({ onTestFinished }) => {
+    registerOverride(
+      'vtkImageCPRMapper',
+      macro.newInstance((publicAPI, model, initialValues) => {
+        vtkOpenGLImageCPRMapper.extend(publicAPI, model, initialValues);
+        publicAPI.releaseGraphicsResources = () => {};
+      })
+    );
+    onTestFinished(() =>
+      registerOverride('vtkImageCPRMapper', vtkOpenGLImageCPRMapper.newInstance)
+    );
+    const gc = testUtils.createGarbageCollector();
+    onTestFinished(() => gc.releaseResources());
+    const { tracker, renderer, renderWindow, emptySceneObjects } =
+      createTrackedRenderView(gc);
+
+    const slice = createCPRSlice(gc, createTransferFunctions(gc));
+    renderer.addActor(slice);
+    renderer.resetCamera();
+    renderWindow.render();
+    expect(tracker.count()).toBeGreaterThan(emptySceneObjects);
+
+    renderer.removeActor(slice);
+    renderWindow.render();
+    expect(tracker.count()).toBe(emptySceneObjects);
+  }
+);

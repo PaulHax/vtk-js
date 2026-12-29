@@ -1295,8 +1295,11 @@ function vtkOpenGLRenderWindow(publicAPI, model) {
     }
   };
 
-  publicAPI.getGraphicsResourceForObject = (coreObject) =>
-    model._graphicsResources.get(coreObject);
+  publicAPI.getGraphicsResourceForObject = (coreObject) => {
+    const sharedResource = model._graphicsResources.get(coreObject);
+    // An entry without a resource only remembers its users
+    return sharedResource?.oglObject ? sharedResource : undefined;
+  };
 
   publicAPI.setGraphicsResourceForObject = (coreObject, oglObject, hash) => {
     if (!coreObject) {

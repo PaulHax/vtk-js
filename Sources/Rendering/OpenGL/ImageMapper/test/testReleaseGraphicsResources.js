@@ -323,3 +323,36 @@ it.skipIf(__VTK_TEST_NO_WEBGL__)(
     expect(tracker.count()).toBe(emptySceneObjects);
   }
 );
+
+it.skipIf(__VTK_TEST_NO_WEBGL__)(
+  'frees the resources of a subclass that has its own releaseGraphicsResources',
+  ({ onTestFinished }) => {
+    registerOverride(
+      'vtkAbstractImageMapper',
+      macro.newInstance((publicAPI, model, initialValues) => {
+        vtkOpenGLImageMapper.extend(publicAPI, model, initialValues);
+        publicAPI.releaseGraphicsResources = () => {};
+      })
+    );
+    onTestFinished(() =>
+      registerOverride(
+        'vtkAbstractImageMapper',
+        vtkOpenGLImageMapper.newInstance
+      )
+    );
+    const gc = testUtils.createGarbageCollector();
+    onTestFinished(() => gc.releaseResources());
+    const { tracker, renderer, renderWindow, emptySceneObjects } =
+      createTrackedRenderView(gc);
+
+    const slice = createImageSlice(gc);
+    renderer.addActor(slice);
+    renderer.resetCamera();
+    renderWindow.render();
+    expect(tracker.count()).toBeGreaterThan(emptySceneObjects);
+
+    renderer.removeActor(slice);
+    renderWindow.render();
+    expect(tracker.count()).toBe(emptySceneObjects);
+  }
+);
