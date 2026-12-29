@@ -755,6 +755,23 @@ function vtkOpenGLTexture(publicAPI, model) {
   //----------------------------------------------------------------------------
 
   /**
+   * Converts the values a texture holds. Data that is too short leaves the rest
+   * of the texture zero.
+   *
+   * @param {TypedArray} data
+   * @param {number} numValues
+   * @param {TypedArrayConstructor} typedArrayConstructor
+   * @returns
+   */
+  function convertPixels(data, numValues, typedArrayConstructor) {
+    const pixels = new typedArrayConstructor(numValues);
+    pixels.set(data.length > numValues ? data.subarray(0, numValues) : data);
+    return pixels;
+  }
+
+  //----------------------------------------------------------------------------
+
+  /**
    * Updates the data array to match the required data type for OpenGL.
    *
    * This function takes the input data and converts it to the appropriate
@@ -791,11 +808,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           if (onlyUpdateExtents) {
             pixData.push(readExtents(data[idx], imageExtents, Float32Array));
           } else {
-            const dataArrayToCopy =
-              data[idx].length > pixCount
-                ? data[idx].subarray(0, pixCount)
-                : data[idx];
-            pixData.push(new Float32Array(dataArrayToCopy));
+            pixData.push(convertPixels(data[idx], pixCount, Float32Array));
           }
         } else {
           pixData.push(null);
@@ -814,11 +827,7 @@ function vtkOpenGLTexture(publicAPI, model) {
           if (onlyUpdateExtents) {
             pixData.push(readExtents(data[idx], imageExtents, Uint8Array));
           } else {
-            const dataArrayToCopy =
-              data[idx].length > pixCount
-                ? data[idx].subarray(0, pixCount)
-                : data[idx];
-            pixData.push(new Uint8Array(dataArrayToCopy));
+            pixData.push(convertPixels(data[idx], pixCount, Uint8Array));
           }
         } else {
           pixData.push(null);
@@ -1699,7 +1708,11 @@ function vtkOpenGLTexture(publicAPI, model) {
           new Uint8Array(
             extents.length
               ? readExtents(data, extents, Float32Array)
-              : new Float32Array(data)
+              : convertPixels(
+                  data,
+                  width * height * depth * numComps,
+                  Float32Array
+                )
           ),
         ]
       : publicAPI.updateArrayDataTypeForGL(
