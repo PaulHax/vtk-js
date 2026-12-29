@@ -479,6 +479,12 @@ function vtkOpenGLTexture(publicAPI, model) {
       );
     }
 
+    // Asking for the extension enables it, also for an application that sets
+    // linear filters with WebGL
+    if (model.openGLDataType === model.context.FLOAT) {
+      supportsFloatLinear();
+    }
+
     return model.internalFormat;
   };
 
